@@ -72,11 +72,12 @@
 | AH | 会话恢复（session/resume） | 新进程 `session/resume` 恢复历史会话后追问上一条要求 | 通过：模型准确复述上一轮用户消息（"只回复两个字：收到。不要调用任何工具。"），回放事件含完整 user/assistant 消息；脚本 `gateway/scripts/probe-resume.mjs` |
 | AI | 提示词版本化 | 模板抽到 `gateway/src/prompts/bid-review.mjs`（`bid-review/v1`），结果落盘前补齐 `promptVersion` | 通过：网关测试 8/8；`#buildPrompt` 统一走 `buildBidReviewPrompt`，`ctx.setResult` 前写入 `promptVersion` |
 | AJ | gateway-dsh 镜像与容器化 E2E | `docker build -f deploy/Dockerfile.gateway-dsh`（node:24-slim + DSH 0.2.2-rc.5 + 内置 profile patch）→ 起容器 → `probe-dsh` 握手 → `scripts/e2e-remote.mjs` 全链路 | 通过：镜像构建成功（2.39GB）；容器内模型目录列出 2 个模型；E2E 任务 COMPLETED，`clauses` 2 条、`promptVersion=bid-review/v1`、16 事件含 `RESULT_READY`，脚本结论 PASS |
-| AK | 文件沙箱策略 | 建任务时校验文件并落 scope 白名单；工具按 `sess_<taskId>` 取 scope，只允许根目录直接子文件，拒绝绝对路径/`..`/子目录/符号链接，读限 2MB/写限 1MB/结果原子写；DSH `sandbox-policy` 默认 `read-only` | 通过：`test/*.test.mjs` 39/39（12 项沙箱专项：跨项目/租户、白名单外文件、符号链接、超限、非法任务 ID、未审批写入等）；mock E2E、真实模型本地链路与容器 E2E 均 PASS（沙箱生效后结果仍正常落盘读回） |
+| AK | 文件沙箱策略 | 建任务时校验文件并落 scope 白名单；工具按 `sess_<taskId>` 取 scope，只允许根目录直接子文件，拒绝绝对路径/`..`/子目录/符号链接，读限 2MB/写限 1MB/结果原子写；DSH `sandbox-policy` 默认 `read-only` | 通过：`test/*.test.mjs` 42/42（12 项沙箱专项：跨项目/租户、白名单外文件、符号链接、超限、非法任务 ID、未审批写入等）；mock E2E、真实模型本地链路与容器 E2E 均 PASS（沙箱生效后结果仍正常落盘读回） |
 | AL | 任务级超时 | `context.deadlineAt`（须晚于当前、上限 `INLOE_MAX_DEADLINE_MS`，默认 24h）或 `INLOE_TASK_TIMEOUT_MS`（默认 300s）；QUEUED/RUNNING/WAITING_APPROVAL 到期转 TIMEOUT，发 `ERROR_RAISED(GW_TASK_TIMEOUT)`；在途审批自动拒绝；只中止对应会话的 `session/wait`，同进程其他任务不受影响；迟到结果与迟到审批帧均丢弃 | 通过：超时/竞态/审批等待中超时 3 项测试；本地与容器真实模型跑 3s 截止任务均转 TIMEOUT（`errorCode=GW_TASK_TIMEOUT`），同一容器内后续任务正常 COMPLETED |
 | AM | 配额 | 租户活跃任务上限 `INLOE_MAX_ACTIVE_TASKS_PER_TENANT`（默认 8，超限 429 `GW_QUOTA_EXCEEDED`）；每任务工具调用上限 `INLOE_MAX_TOOL_CALLS_PER_TASK`（默认 16，网关 ctx 与 DSH 插件树 WeakMap 双处计数，超限 `GW_TOOL_QUOTA_EXCEEDED`） | 通过：配额 2 项测试（429 拒建、工具超限任务 FAILED 且事件带错误码）；终态任务释放额度 |
-| AN | OpenAPI 契约 | `docs/openapi.json`（OpenAPI 3.0.3）：网关 8 个内部接口 + Java 4 个对外接口，含九态/九事件枚举、错误码、SSE 帧格式、请求响应示例；Java 建任务补 `context.deadlineAt` 与网关对齐 | 通过：swagger-cli 校验 `valid`；`test/openapi.test.mjs` 5 项漂移检查（路由全覆盖、枚举与实现一致、`$ref` 可解析、路径参数、示例符合 schema），全套测试 39/39；Java `mvn package` 通过 |
-| AO | 上传文件租户归属 | 上传必须带 `x-inloe-tenant`；归属元数据落 `INLOE_FILE_OWNER_ROOT`（默认 `data/file-owners`），与内容分离；建任务校验每个 fileId 归属租户与任务租户一致；缺失/损坏元数据 fail closed | 通过：新增 4 项测试（缺租户头 403、请求体租户不一致 403、跨租户引用 403 `GW_FILE_FORBIDDEN`、无归属元数据存量文件 403）；OpenAPI 同步补 `security`、403 与错误码；全套 39/39 |
+| AN | OpenAPI 契约 | `docs/openapi.json`（OpenAPI 3.0.3）：网关 8 个内部接口 + Java 4 个对外接口，含九态/九事件枚举、错误码、SSE 帧格式、请求响应示例；Java 建任务补 `context.deadlineAt` 与网关对齐 | 通过：swagger-cli 校验 `valid`；`test/openapi.test.mjs` 5 项漂移检查（路由全覆盖、枚举与实现一致、`$ref` 可解析、路径参数、示例符合 schema），全套测试 42/42；Java `mvn package` 通过 |
+| AO | 上传文件租户归属 | 上传必须带 `x-inloe-tenant`；归属元数据落 `INLOE_FILE_OWNER_ROOT`（默认 `data/file-owners`），与内容分离；建任务校验每个 fileId 归属租户与任务租户一致；缺失/损坏元数据 fail closed | 通过：新增 4 项测试（缺租户头 403、请求体租户不一致 403、跨租户引用 403 `GW_FILE_FORBIDDEN`、无归属元数据存量文件 403）；OpenAPI 同步补 `security`、403 与错误码；全套 42/42 |
+| AP | 超时/取消补偿 | 会话一建立即登记 sessionRef，超时/取消可立即生效；中止时关闭会话，丢弃迟到事件/审批/结果；进程内无其他活跃任务时终止 DSH 进程以停止模型轮次（`INLOE_DSH_ABORT_REAP=never` 可关闭）；多任务时只中止目标会话，不误杀同进程其他任务；后续任务自动拉起新进程 | 通过：新增 3 项测试（单任务超时后进程回收且迟到帧不进入事件流、双任务只中止目标会话、`never` 策略保留进程但仍丢帧）；全套 42/42；mock E2E PASS |
 
 说明：AA 项中 `api` 镜像因 Docker Hub 拉取 `maven` 基础镜像过慢，临时用本机已有的 JDK 17 镜像装载已构建 jar 完成验证；仓库内 `Dockerfile.api` 未改动，目标环境按原文件构建。
 
@@ -118,7 +119,7 @@ E2E 实测摘要：
 | 审批应答 | 通过 | 网关侧完整回合已跑通（E2E 第 3、4 步）；经 Java `/api/tasks/{id}/approve` 同样通过 |
 | 流式事件 | 通过 | SSE 25 事件、seq 连续、Last-Event-ID 续传逻辑已实现并有测试 |
 
-结论：**链路骨架成立，端到端契约可执行，真实模型闭环已打通**（AC 项）；插件树挂载后结构化结果可经 `inloe_result_submit` 落盘并读回（AD/AE/AG 项），SDK 会话的通用工具已通过 profile patch 关闭（AF 项），会话恢复与提示词版本化已补验（AH/AI 项），Node 24 镜像已构建并完成容器化全链路实测（AJ 项），文件沙箱、任务级超时与配额、OpenAPI 契约、上传文件租户归属均已落地并验证（AK/AL/AM/AN/AO 项）。剩余唯一限制为 DSH SDK 缺少会话取消接口（超时后轮次可能跑完并计费），不影响契约与链路。
+结论：**链路骨架成立，端到端契约可执行，真实模型闭环已打通**（AC 项）；插件树挂载后结构化结果可经 `inloe_result_submit` 落盘并读回（AD/AE/AG 项），SDK 会话的通用工具已通过 profile patch 关闭（AF 项），会话恢复与提示词版本化已补验（AH/AI 项），Node 24 镜像已构建并完成容器化全链路实测（AJ 项），文件沙箱、任务级超时与配额、OpenAPI 契约、上传文件租户归属、超时/取消补偿均已落地并验证（AK/AL/AM/AN/AO/AP 项）。剩余限制仅在并发任务场景：DSH SDK 无 `session/cancel`，被中止任务的轮次可能跑完；单任务场景已通过进程回收实际停止轮次，不影响契约与链路。
 
 ## 4. 过程中发现并修复的缺陷
 
@@ -144,7 +145,7 @@ E2E 实测摘要：
 
 | 项目 | 原因 | 补验方式 |
 | --- | --- | --- |
-| 超时后模型轮次终止 | SDK 无 `session/cancel`：网关只能中止本地等待、拒绝后续审批并丢弃结果，DSH 侧轮次可能继续跑到自然结束（继续计费） | 向 DSH 提取消接口需求，或超时后重启该会话所属进程 |
+| 并发任务下的轮次终止 | SDK 无 `session/cancel`：多任务共用同一 DSH 进程时无法只杀一个轮次；为保证其他任务不受影响，只能关闭目标会话并丢弃迟到帧，轮次可能跑完（继续计费） | 向 DSH 提取消接口需求；或改为每任务独立 DSH 进程（以进程隔离换取消能力与资源开销） |
 
 ## 6. 下一步（按优先级）
 
@@ -157,4 +158,5 @@ E2E 实测摘要：
 7. ~~任务级超时与配额~~：已完成（AL/AM 项）。截止时间、会话级中止、租户并发与每任务工具调用配额均已生效。
 8. ~~把 POC 接口固化为 OpenAPI 契约~~：已完成（AN 项）。`docs/openapi.json` + 漂移测试，覆盖网关内部 API 与 Java 对外 API。
 9. ~~上传文件租户归属校验~~：已完成（AO 项）。上传绑定租户、归属元数据落盘、建任务按租户校验，缺失归属 fail closed。
-10. 以 OpenAPI 契约进入正式工程排期；向 DSH 反馈 `session/cancel` 需求。
+10. ~~超时/取消补偿策略~~：已完成（AP 项）。会话关闭 + 迟到帧丢弃 + 无活跃会话时进程回收；并发场景保留本地中止并记录限制。
+11. 以 OpenAPI 契约进入正式工程排期；向 DSH 反馈 `session/cancel` 需求。

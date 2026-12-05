@@ -15,7 +15,7 @@ INLOE-DSH-POC/
 │   ├── src/runtime/mock.mjs  确定性模拟运行时（无凭据也能跑通）
 │   ├── src/runtime/dsh.mjs   真实 DSH stdio JSON-RPC 适配
 │   ├── src/scope.mjs         任务文件作用域（scope 文件 + 入队前文件校验）
-│   ├── test/                 契约 + 沙箱 + 超时/配额 + 上传归属 + OpenAPI 漂移测试（UDS 真实 HTTP 层）
+│   ├── test/                 契约 + 沙箱 + 超时/配额 + 上传归属 + 超时/取消补偿 + OpenAPI 漂移测试（UDS 真实 HTTP 层）
 │   └── scripts/e2e.mjs       端到端链路脚本（probe-tool.mjs 验证插件树工具）
 ├── plugins/inloe-demo-plugin/ 演示插件（T1/T1/T3 三个工具 + src/sandbox.mjs 路径围栏）
 ├── plugins/inloe-dsh-plugin/  DSH 插件树挂载版（cordis 插件，真实轮次调用）
@@ -41,7 +41,7 @@ INLOE-DSH-POC/
 
 ```bash
 cd gateway
-npm test          # 契约 + 沙箱 + 超时/配额 + 上传归属 + OpenAPI：39 项，全绿预期
+npm test          # 契约 + 沙箱 + 超时/配额 + 上传归属 + 补偿 + OpenAPI：42 项，全绿预期
 npm run e2e       # 端到端链路（UDS）：上传 → 建任务 → SSE → 审批 → 结果
 npm run e2e:tcp   # 同上，走 TCP 回环（本机/生产形态）
 npm start         # 启动网关，默认 8090
@@ -94,7 +94,7 @@ INLOE_RUNTIME=dsh npm start
 
 九种事件：`TASK_STATE_CHANGED`、`AGENT_STEP_STARTED/ENDED`、`TOOL_CALL_STARTED/ENDED`、`APPROVAL_REQUIRED/RESOLVED`、`RESULT_READY`、`ERROR_RAISED`。
 
-任务级超时：建任务可传 `context.deadlineAt`（必须是未来时间、距当前不超过 `INLOE_MAX_DEADLINE_MS`，默认 24h），未传则按 `INLOE_TASK_TIMEOUT_MS`（默认 300s）计时。到期后 `QUEUED/RUNNING/WAITING_APPROVAL` 均可转 `TIMEOUT`，在途审批自动拒绝，只中止对应会话的等待，同进程其他任务继续运行；迟到结果与迟到审批帧被丢弃。
+任务级超时：建任务可传 `context.deadlineAt`（必须是未来时间、距当前不超过 `INLOE_MAX_DEADLINE_MS`，默认 24h），未传则按 `INLOE_TASK_TIMEOUT_MS`（默认 300s）计时。到期后 `QUEUED/RUNNING/WAITING_APPROVAL` 均可转 `TIMEOUT`，在途审批自动拒绝，只中止对应会话的等待，同进程其他任务继续运行；迟到结果与迟到审批帧被丢弃。补偿策略：超时/取消会关闭会话并丢弃该会话全部迟到帧；若进程内已无其他活跃会话，则终止 DSH 进程以真正停掉模型轮次（`INLOE_DSH_ABORT_REAP=never` 可关闭，默认 `idle`）。
 
 配额：租户未终结任务数超过 `INLOE_MAX_ACTIVE_TASKS_PER_TENANT`（默认 8）时建任务返回 429 `GW_QUOTA_EXCEEDED`；单任务工具调用超过 `INLOE_MAX_TOOL_CALLS_PER_TASK`（默认 16）时报 `GW_TOOL_QUOTA_EXCEEDED`（网关 ctx 与 DSH 插件树双处计数）。
 
@@ -127,7 +127,7 @@ Java 侧只做业务：权限、任务落库、审批流、审计。不持有提
 - **插件树挂载**：已把 `plugins/inloe-dsh-plugin` 注册进 sdk profile（patch 层 insert 本地路径），真实轮次由模型直接调用 `inloe_project_query` / `inloe_result_submit`；T3 工具经 `approval/request` 回到客户端，`allowed-once` 后结果落盘 `INLOE_RESULT_ROOT/<taskId>.json`。
 - **agent profile**：已用 profile patch 关闭 bash/pwsh/fs/web 等通用工具（`deploy/cordis.patch.sdk.yml`），仅保留业务白名单与只读 `working_directory`；提示词已版本化（`gateway/src/prompts/bid-review.mjs`，`bid-review/v1`，结果携带 `promptVersion`）。
 - **文件沙箱**：DSH 自身 `sandbox-policy` 默认 `read-only`（纵深防御）；INLOE 工具走独立围栏——建任务时校验并落 `INLOE_SCOPE_ROOT/<taskId>.json` 白名单，工具按 `sess_<taskId>` 读取 scope，只允许存储根下的直接子文件，拒绝绝对路径/`..`/子目录/符号链接，读限 2MB、写限 1MB，结果原子写。相关环境变量：`INLOE_SCOPE_ROOT`、`INLOE_MAX_DOCUMENT_BYTES`、`INLOE_MAX_RESULT_BYTES`。
-- **超时后轮次终止**：DSH 0.2.2-rc.5 没有 `session/cancel`，超时只能中止本地等待、拒绝后续审批并丢弃结果，模型轮次可能继续跑到自然结束（继续计费）；同进程其他任务不受影响。超时/取消后的迟到审批帧在网关侧统一应答 `cancelled`，不会击穿进程。
+- **超时后轮次终止**：DSH 0.2.2-rc.5 没有 `session/cancel`。补偿策略：中止时关闭该会话（迟到事件、审批与结果全部丢弃），且当进程内无其他活跃会话时终止 DSH 进程，实际停止模型轮次、避免继续计费；有并发任务时只能本地中止，轮次可能跑完（`INLOE_DSH_ABORT_REAP=never` 可关闭进程回收）。后续任务会自动拉起新进程。
 - **上传归属**：上传必须携带 `x-inloe-tenant`，归属元数据落 `INLOE_FILE_OWNER_ROOT`（默认 `data/file-owners`）；建任务时校验 fileId 归属租户与任务租户一致，跨租户引用或缺失归属元数据一律 403 `GW_FILE_FORBIDDEN`。文件尚未绑定项目，生产建议改对象存储直传并在 ACL 中绑定租户+项目。
 - **Java 侧**：已验证 `mvn package`、启动、`/actuator/health` 与经 Java 的完整审批链路；MySQL 落库已启用（任务/事件/审批/审计，终态后补拉 `RESULT_READY`）。
 - **容器编排**：已用 docker compose 起 MySQL/Redis/网关/Java 四容器，建表、健康检查、跨容器 SSE 与审批链路均实测通过（验证时 api 镜像用本机 JDK17 基座装载已构建 jar，仓库 Dockerfile 未改）。

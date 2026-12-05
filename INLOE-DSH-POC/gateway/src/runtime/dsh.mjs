@@ -46,6 +46,14 @@ export class DshRuntime {
     this.turnErrors = new Map();
     this.lastAssistantText = new Map();
     this.currentSessionId = null;
+    // 超时/取消/完成后的会话不再接收 DSH 迟到帧，避免污染其他任务或已终结任务
+    this.closedSessions = new Set();
+    // 当前仍在执行的会话；为空时可在中止后终止进程，真正停掉模型轮次
+    this.activeSessions = new Set();
+    this.abortReap = process.env.INLOE_DSH_ABORT_REAP ?? 'idle';
+    this.reaping = false;
+    this.exitPromise = null;
+    this.resolveExit = null;
   }
 
   async invokeTool(name, args, ctx) {
@@ -95,16 +103,18 @@ export class DshRuntime {
   }
 
   async boot(ctx) {
+    if (this.reaping && this.exitPromise) await this.exitPromise;
     if (this.proc) return this.proc;
-    this.proc = spawn(process.execPath, [this.dshBin, '--profile', 'sdk'], {
+    const proc = spawn(process.execPath, [this.dshBin, '--profile', 'sdk'], {
       cwd: this.cwd,
       env: { ...process.env, DSH_HOME: this.dshHome },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+    this.proc = proc;
 
     let buffer = '';
-    this.proc.stdout.setEncoding('utf8');
-    this.proc.stdout.on('data', (chunk) => {
+    proc.stdout.setEncoding('utf8');
+    proc.stdout.on('data', (chunk) => {
       buffer += chunk;
       let idx;
       while ((idx = buffer.indexOf('\n')) >= 0) {
@@ -120,19 +130,24 @@ export class DshRuntime {
         this.#dispatch(frame, ctx);
       }
     });
-    this.proc.stderr.setEncoding('utf8');
-    this.proc.stderr.on('data', (d) => {
+    proc.stderr.setEncoding('utf8');
+    proc.stderr.on('data', (d) => {
       const text = String(d).trim();
       if (text) process.stderr.write(`[dsh] ${text}\n`);
     });
-    this.proc.on('exit', (code) => {
+    proc.on('exit', (code) => {
       for (const [, p] of this.pending) {
         clearTimeout(p.timer);
         p.reject(Object.assign(new Error(`DSH 进程退出 code=${code}`), { code: 'GW_UPSTREAM_ERROR' }));
       }
       this.pending.clear();
       this.sessionWaits.clear();
-      this.proc = null;
+      this.closedSessions.clear();
+      if (this.proc === proc) this.proc = null;
+      this.reaping = false;
+      this.resolveExit?.();
+      this.resolveExit = null;
+      this.exitPromise = null;
     });
 
     await this.#request('initialize', {
@@ -177,6 +192,11 @@ export class DshRuntime {
 
     // 2) 服务端发来的请求：审批必须应答，否则该工具调用被判 unavailable
     if (frame.id != null && frame.method === 'approval/request') {
+      if (this.closedSessions.has(frame.params?.sessionId)) {
+        // 任务已超时/取消/完成：迟到审批直接应答 cancelled
+        this.#safeWrite({ jsonrpc: '2.0', id: frame.id, result: { outcome: 'cancelled' } });
+        return;
+      }
       const target = sessionCtx(frame.params?.sessionId);
       const reason = frame.params?.reason ?? frame.params?.description ?? '';
       const tool = frame.params?.toolName ?? frame.params?.tool ?? 'unknown';
@@ -203,6 +223,7 @@ export class DshRuntime {
     if (frame.method === 'session.event') {
       const evt = frame.params?.event ?? {};
       const sid = frame.params?.sessionId ?? this.currentSessionId;
+      if (this.closedSessions.has(sid)) return;
       const target = sessionCtx(sid);
       if (process.env.DSH_DEBUG_EVENTS === '1') {
         process.stderr.write(`[dsh:event] ${evt.type} ${JSON.stringify(evt.data ?? null).slice(0, 600)}\n`);
@@ -223,20 +244,25 @@ export class DshRuntime {
       return;
     }
     if (frame.method === 'session.status') {
+      if (this.closedSessions.has(frame.params?.sessionId)) return;
       sessionCtx(frame.params?.sessionId).emit('AGENT_STEP_STARTED', { step: 'session.status', status: frame.params?.status });
       return;
     }
     if (frame.method === 'subagent.started' || frame.method === 'subagent.finished') {
+      if (this.closedSessions.has(frame.params?.sessionId)) return;
       sessionCtx(frame.params?.sessionId).emit('AGENT_STEP_STARTED', { step: frame.method, subagent: frame.params?.id ?? null });
     }
   }
 
   async start(ctx) {
-    this.sessions.set(ctx.task.taskId, ctx);
     await this.boot(ctx);
     // 会话 id 由 INLOE 生成并复用：同一任务重试不会新建会话（DSH 会拒绝重复创建）
     const sessionId = `sess_${ctx.task.taskId}`;
     this.currentSessionId = sessionId;
+    this.closedSessions.delete(sessionId);
+    this.activeSessions.add(sessionId);
+    this.sessions.set(ctx.task.taskId, ctx);
+    ctx.onSessionStart?.(sessionId);
     try {
       await this.#request('session/prompt', {
         sessionId,
@@ -247,6 +273,9 @@ export class DshRuntime {
           },
         ],
       }, 30000);
+      if (this.closedSessions.has(sessionId)) {
+        throw Object.assign(new Error(`会话已中止：${sessionId}`), { code: 'GW_TASK_CANCELLED' });
+      }
 
       // 等待本轮结束；期间事件由 session.event 通知实时推送。
       // 等待上限与任务截止时间对齐，避免本地等待先于任务超时误判。
@@ -254,7 +283,12 @@ export class DshRuntime {
       const waitMs = Number.isFinite(deadline) ? Math.max(1000, deadline - Date.now()) : 120000;
       const settled = await this.#waitForSession(sessionId, waitMs).catch((err) => ({ error: err.message, code: err.code }));
       if (settled?.error) {
-        throw Object.assign(new Error(settled.error), { code: settled.code === 'GW_TURN_WAIT_TIMEOUT' ? 'GW_TASK_TIMEOUT' : 'GW_TURN_WAIT_FAILED' });
+        const code = ['GW_TASK_TIMEOUT', 'GW_TASK_CANCELLED'].includes(settled.code)
+          ? settled.code
+          : settled.code === 'GW_TURN_WAIT_TIMEOUT'
+            ? 'GW_TASK_TIMEOUT'
+            : 'GW_TURN_WAIT_FAILED';
+        throw Object.assign(new Error(settled.error), { code });
       }
 
       const turnError = this.turnErrors.get(sessionId);
@@ -288,6 +322,12 @@ export class DshRuntime {
     } catch (err) {
       // ERROR_RAISED 由 server.runTask 统一上报，避免同一失败重复发事件
       throw Object.assign(err, { code: err.code ?? 'GW_UPSTREAM_ERROR' });
+    } finally {
+      this.activeSessions.delete(sessionId);
+      this.closedSessions.add(sessionId);
+      this.sessions.delete(ctx.task.taskId);
+      this.lastAssistantText.delete(sessionId);
+      this.turnErrors.delete(sessionId);
     }
   }
 
@@ -317,14 +357,21 @@ export class DshRuntime {
     }
   }
 
-  // 指定 sessionId 时只中止该会话的等待（多任务共用进程，不能整体 kill）；
-  // 不传参为探针/停机路径，整进程退出。
+  // 指定 sessionId 时只中止该会话的等待并丢弃其迟到帧；不传参为探针/停机路径，整进程退出。
+  // DSH 无 session/cancel：若进程内已无其他活跃会话，终止进程才能真正停掉模型轮次（可计费）。
   cancel(sessionId, reason = 'cancelled') {
     if (!sessionId) {
       if (this.proc) this.proc.kill('SIGTERM');
       this.proc = null;
       return;
     }
+    this.closedSessions.add(sessionId);
+    this.activeSessions.delete(sessionId);
+    const taskId = String(sessionId).replace(/^sess_/, '');
+    this.sessions.delete(taskId);
+    this.lastAssistantText.delete(sessionId);
+    this.turnErrors.delete(sessionId);
+
     const wait = this.sessionWaits.get(sessionId);
     if (wait) {
       this.sessionWaits.delete(sessionId);
@@ -336,6 +383,26 @@ export class DshRuntime {
         }),
       );
     }
+    if (this.abortReap !== 'never' && this.activeSessions.size === 0) this.#reapIdle(reason);
+  }
+
+  #reapIdle(reason) {
+    if (!this.proc || this.reaping) return;
+    const proc = this.proc;
+    if (proc.exitCode !== null) {
+      this.proc = null;
+      return;
+    }
+    this.reaping = true;
+    this.exitPromise = new Promise((resolve) => {
+      this.resolveExit = resolve;
+    });
+    process.stderr.write(`[dsh] 无活跃会话，终止进程以停止模型轮次（${reason}）\n`);
+    proc.kill('SIGTERM');
+    const timer = setTimeout(() => {
+      if (proc.exitCode === null) proc.kill('SIGKILL');
+    }, 3000);
+    timer.unref?.();
   }
 }
 

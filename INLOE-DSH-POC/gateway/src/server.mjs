@@ -194,6 +194,11 @@ export function createGateway({
     setSessionRef(ref) {
       return store.setSessionRef(task.taskId, ref);
     },
+    onSessionStart(sessionId) {
+      // 会话一建立就登记，超时/取消才能在轮次结束前中止等待或回收进程
+      store.setSessionRef(task.taskId, sessionId);
+      executions.set(sessionId, { sessionId, taskId: task.taskId, startedAt: new Date().toISOString() });
+    },
   });
 
   async function runTask(taskId) {

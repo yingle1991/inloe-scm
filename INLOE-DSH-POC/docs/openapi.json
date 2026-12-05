@@ -39,6 +39,10 @@
     {
       "name": "business-tasks",
       "description": "Java 业务任务 API（对外）"
+    },
+    {
+      "name": "business-files",
+      "description": "Java 业务文件直传 API（对象存储预签名，需 INLOE_OBJECT_STORAGE_ENABLED=true）"
     }
   ],
   "paths": {
@@ -915,6 +919,180 @@
           }
         }
       }
+    },
+    "/api/files/presign": {
+      "servers": [
+        {
+          "url": "http://127.0.0.1:8080",
+          "description": "Java 业务 API"
+        }
+      ],
+      "post": {
+        "tags": [
+          "business-files"
+        ],
+        "operationId": "presignFileUpload",
+        "summary": "签发文件直传预签名 URL",
+        "description": "要求提交人或管理员；projectId 必须与登录主体一致（管理员可跨项目）。服务端登记 PARSING 元数据并按 `{tenant}/{project}/_incoming/{fileId}` 生成对象键，返回限时 PUT URL。客户端不得接触存储凭据。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PresignUploadRequest"
+              },
+              "example": {
+                "projectId": "project_001",
+                "filename": "招标文件.pdf",
+                "contentType": "application/pdf",
+                "sizeBytes": 2097152,
+                "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "预签名结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PresignedUpload"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/files/{fileId}/complete": {
+      "servers": [
+        {
+          "url": "http://127.0.0.1:8080",
+          "description": "Java 业务 API"
+        }
+      ],
+      "post": {
+        "tags": [
+          "business-files"
+        ],
+        "operationId": "completeFileUpload",
+        "summary": "完成上传并校验",
+        "description": "要求上传人或管理员。对对象存储做 HEAD 与流式 SHA-256 校验，大小/类型/指纹任一不符即删除对象并置 FAILED，返回 4xx；校验通过置 READY 并回填 ETag。重复调用幂等。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/FileId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "文件元数据（校验通过）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/files/{fileId}": {
+      "servers": [
+        {
+          "url": "http://127.0.0.1:8080",
+          "description": "Java 业务 API"
+        }
+      ],
+      "get": {
+        "tags": [
+          "business-files"
+        ],
+        "operationId": "getFileDocument",
+        "summary": "查询文件元数据",
+        "description": "要求上传人或管理员；返回对象键与归集状态，不返回存储凭据。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/FileId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "文件元数据",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -941,6 +1119,16 @@
         "schema": {
           "type": "string",
           "example": "task_4e2789807c0740cba1e0"
+        }
+      },
+      "FileId": {
+        "name": "fileId",
+        "in": "path",
+        "required": true,
+        "description": "直传文件 ID（bid_document.document_id，形如 doc_xxx）",
+        "schema": {
+          "type": "string",
+          "example": "doc_1f0f3c0a9d8e4b7f8c2d6a"
         }
       },
       "TenantHeader": {
@@ -1046,6 +1234,38 @@
               "error": {
                 "code": "GW_FILE_TOO_LARGE",
                 "message": "文件超过上限 2097152 字节"
+              }
+            }
+          }
+        }
+      },
+      "UnsupportedMediaType": {
+        "description": "文件类型不受支持（FILE_TYPE_UNSUPPORTED）",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            },
+            "example": {
+              "error": {
+                "code": "FILE_TYPE_UNSUPPORTED",
+                "message": "仅支持 PDF、Word（.doc/.docx）和纯文本（.txt/.md）：application/zip"
+              }
+            }
+          }
+        }
+      },
+      "UnprocessableEntity": {
+        "description": "上传校验失败（OBJECT_SIZE_MISMATCH / OBJECT_CONTENT_TYPE_MISMATCH / OBJECT_HASH_MISMATCH，对象已删除）",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            },
+            "example": {
+              "error": {
+                "code": "OBJECT_HASH_MISMATCH",
+                "message": "SHA-256 不一致：9f86d0..."
               }
             }
           }
@@ -1919,6 +2139,146 @@
           },
           "lastEventId": {
             "type": "string"
+          }
+        }
+      },
+      "PresignUploadRequest": {
+        "type": "object",
+        "required": [
+          "projectId",
+          "filename",
+          "contentType",
+          "sizeBytes",
+          "sha256"
+        ],
+        "properties": {
+          "projectId": {
+            "type": "string",
+            "maxLength": 26,
+            "description": "项目 ID，须与登录主体一致（管理员可跨项目）"
+          },
+          "filename": {
+            "type": "string",
+            "maxLength": 255,
+            "description": "原始文件名（服务端只保留基名）"
+          },
+          "contentType": {
+            "type": "string",
+            "maxLength": 128,
+            "enum": [
+              "application/pdf",
+              "application/msword",
+              "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+              "text/plain",
+              "text/markdown"
+            ]
+          },
+          "sizeBytes": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "声明字节数；不得超过 INLOE_OBJECT_STORAGE_MAX_BYTES"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{64}$",
+            "description": "声明内容 SHA-256，完成上传时强制校验"
+          }
+        }
+      },
+      "PresignedUpload": {
+        "type": "object",
+        "required": [
+          "fileId",
+          "storageKey",
+          "method",
+          "uploadUrl",
+          "expiresAt",
+          "status"
+        ],
+        "properties": {
+          "fileId": {
+            "type": "string",
+            "description": "直传文件 ID（bid_document.document_id）"
+          },
+          "storageKey": {
+            "type": "string",
+            "description": "对象键 `{tenant}/{project}/_incoming/{fileId}`"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "PUT"
+            ]
+          },
+          "uploadUrl": {
+            "type": "string",
+            "description": "限时预签名 PUT URL，客户端直接上传原始文件"
+          },
+          "expiresAt": {
+            "type": "string",
+            "description": "URL 失效时间（ISO-8601）"
+          },
+          "headers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "上传时必须携带的请求头（如 Content-Type）"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "PARSING"
+            ]
+          }
+        }
+      },
+      "DocumentInfo": {
+        "type": "object",
+        "required": [
+          "fileId",
+          "status",
+          "filename",
+          "contentType",
+          "sizeBytes",
+          "sha256",
+          "storageKey"
+        ],
+        "properties": {
+          "fileId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "PARSING",
+              "READY",
+              "FAILED"
+            ]
+          },
+          "filename": {
+            "type": "string"
+          },
+          "contentType": {
+            "type": "string"
+          },
+          "sizeBytes": {
+            "type": "integer"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "etag": {
+            "type": "string",
+            "nullable": true
+          },
+          "storageKey": {
+            "type": "string"
+          },
+          "taskId": {
+            "type": "string",
+            "nullable": true,
+            "description": "首个引用该文件的任务；建任务桥接后回填"
           }
         }
       },

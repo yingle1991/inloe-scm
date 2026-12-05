@@ -29,6 +29,16 @@ inloe:
     base-url: ${INLOE_GATEWAY_URL:http://127.0.0.1:8090}
     tenant-id: ${INLOE_TENANT:tenant_001}
     timeout-seconds: 10
+  object-storage:
+    enabled: ${INLOE_OBJECT_STORAGE_ENABLED:false}
+    endpoint: ${INLOE_OBJECT_STORAGE_ENDPOINT:http://127.0.0.1:9000}
+    region: ${INLOE_OBJECT_STORAGE_REGION:us-east-1}
+    bucket: ${INLOE_OBJECT_STORAGE_BUCKET:inloe-staging}
+    access-key: ${INLOE_OBJECT_STORAGE_ACCESS_KEY:}
+    secret-key: ${INLOE_OBJECT_STORAGE_SECRET_KEY:}
+    path-style: ${INLOE_OBJECT_STORAGE_PATH_STYLE:true}
+    presign-ttl-seconds: ${INLOE_OBJECT_STORAGE_PRESIGN_TTL_SECONDS:600}
+    max-object-bytes: ${INLOE_OBJECT_STORAGE_MAX_BYTES:20971520}
   auth:
     max-failed-attempts: ${INLOE_AUTH_MAX_FAILED_ATTEMPTS:5}
     lock-minutes: ${INLOE_AUTH_LOCK_MINUTES:15}

@@ -42,19 +42,29 @@ public class DocumentTextExtractor {
         if (file.getSize() > MAX_INPUT_BYTES) {
             throw new IllegalArgumentException("文件超过 10MB 上限");
         }
-        String filename = safeFilename(file);
         byte[] bytes;
         try {
             bytes = file.getBytes();
         } catch (IOException e) {
             throw new IllegalArgumentException("读取上传文件失败，请重试", e);
         }
+        return extract(bytes, safeFilename(file));
+    }
 
-        String extension = extensionOf(filename);
-        String mediaType = detect(bytes, filename);
+    /** 直传链路：对象存储取回的原始字节与文件名，解析规则与表单上传一致。 */
+    public String extract(byte[] bytes, String filename) {
+        if (bytes == null || bytes.length == 0) {
+            throw new IllegalArgumentException("请选择招标文件");
+        }
+        if (bytes.length > MAX_INPUT_BYTES) {
+            throw new IllegalArgumentException("文件超过 10MB 上限");
+        }
+        String name = safeFilename(filename);
+        String extension = extensionOf(name);
+        String mediaType = detect(bytes, name);
         requireCompatible(extension, mediaType);
 
-        String text = parse(bytes, filename);
+        String text = parse(bytes, name);
         text = text.replace("\r\n", "\n").replace('\r', '\n').replace("\u0000", "").strip();
         if (text.isBlank()) {
             throw new IllegalArgumentException(
@@ -118,7 +128,10 @@ public class DocumentTextExtractor {
     }
 
     private static String safeFilename(MultipartFile file) {
-        String original = file.getOriginalFilename();
+        return safeFilename(file.getOriginalFilename());
+    }
+
+    private static String safeFilename(String original) {
         if (original == null || original.isBlank()) {
             return "招标文件";
         }

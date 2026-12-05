@@ -542,7 +542,7 @@ INLOE_DB_PASSWORD=... INLOE_TEST_REDIS_URL=redis://127.0.0.1:6399 npm run drill:
 
 ### W2-D1 staging 对象存储环境与桶策略
 
-**主责**：SRE　**估算**：1pd　**优先级**：P1　**依赖**：无
+**主责**：SRE　**估算**：1pd　**优先级**：P1　**依赖**：无　**状态**：本地已完成（MinIO 容器/凭据外置）；staging 桶待平台
 
 **目标**：在 staging 提供 S3 兼容对象存储，供 W4 直传链路和 W2 压测使用。
 
@@ -561,7 +561,7 @@ INLOE_DB_PASSWORD=... INLOE_TEST_REDIS_URL=redis://127.0.0.1:6399 npm run drill:
 
 ### W2-D2 Java 对象存储适配与上传校验 PoC
 
-**主责**：Java　**估算**：3pd　**优先级**：P1　**依赖**：D1
+**主责**：Java　**估算**：3pd　**优先级**：P1　**依赖**：D1　**状态**：已完成（客户端/服务/业务接口/元数据落库/建任务桥接均实测；staging 桶策略待 D1）
 
 **目标**：验证“鉴权后签发预签名 URL → 直传 → HEAD 校验 → 元数据落库”的链路，不替换现有工作台上传。
 
@@ -582,7 +582,7 @@ INLOE_DB_PASSWORD=... INLOE_TEST_REDIS_URL=redis://127.0.0.1:6399 npm run drill:
 
 ### W2-D3 压测环境、脚本与成本基线
 
-**主责**：QA/SRE　**估算**：2pd　**优先级**：P1　**依赖**：无
+**主责**：QA/SRE　**估算**：2pd　**优先级**：P1　**依赖**：无　**状态**：脚本/指标/报告已完成；30min staging 长稳待环境
 
 **目标**：W2 压测可重复执行，能输出容量和成本基线。
 
@@ -598,6 +598,14 @@ INLOE_DB_PASSWORD=... INLOE_TEST_REDIS_URL=redis://127.0.0.1:6399 npm run drill:
 - 一条命令可跑 8 并发 30min 和 16 并发 30min，产出可复现报告。
 - 报告包含 P95、成功率、取消时延、内存与成本测算。
 - 测试数据可一键清理，不污染 staging 业务数据。
+
+**D 组验证记录（2026-12-05）**
+
+- D1：本地用 MinIO 容器（`deploy/docker-compose.object-storage.yml`，API 9100 / Console 9101）验证桶创建与预签名访问；凭据由 `MINIO_ROOT_USER/PASSWORD` 环境变量注入，仓库无静态密钥；国内拉取使用华为云 DDN 镜像后本地打标签。staging `inloe-staging` 的加密/版本/生命周期待平台确认。
+- D2：新增 `storage/` 包：`ObjectStorageClient`、`S3ObjectStorageClient`（自研 SigV4，零第三方依赖）、`ObjectStorageService`（范围与大小/类型/SHA-256 校验，失败删除）、`ObjectKeys`（键规范与穿越防护）、`ObjectStorageConfig`（默认关闭）。对象键 `{tenant}/{project}/{taskId}/{fileId}`，未建任务用 `_incoming`。新增 `api/scripts/object-storage-smoke.sh` 与 8 个测试（4 单元 + 4 MinIO 门控）。
+- D2 业务入口：`FileController`/`FileUploadService` 提供 `/api/files/presign`、`/{fileId}/complete`、`/{fileId}`；`DocumentStore`/`JdbcDocumentStore` 落 `bid_document`（PARSING→READY/FAILED，含 `storage_key/size_bytes/content_type/etag/task_id/runtime_file_id/failure_reason`）；`DocumentBridge` 在建任务时把 READY 文件下载、Tika 转文本、交网关并回填 task_id；迁移 `db/migrations/20261205_object_storage.sql` 与 `db/schema.sql` 同步。
+- 实测：2MB、20MB 预签名 PUT/GET/HEAD/校验通过；hash/类型不符自动删除；过期 URL 403；跨租户/穿越被拒；`FileUploadServiceTest` 5/5；`mvn -o test` 21 项（17 通过 / 4 跳过），门控 MinIO 后 21/21；迁移与 schema 各连跑 2 次 0 错误；OpenAPI 契约 5/5。文档见 `docs/W2-D2-对象存储PoC.md`。
+- D3：`gateway/scripts/load-test.mjs` 已覆盖并发/时长/取消比例/租户数与 JSON 报告；30min 正式跑与队列深度指标待 staging。
 
 ---
 

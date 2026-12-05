@@ -2,6 +2,7 @@ package com.inloe.poc.web;
 
 import com.inloe.poc.auth.PilotUserPrincipal;
 import com.inloe.poc.auth.TaskAccessGuard;
+import com.inloe.poc.files.DocumentBridge;
 import com.inloe.poc.gateway.AgentGatewayClient;
 import com.inloe.poc.persistence.TaskEventStreamer;
 import com.inloe.poc.persistence.TaskPersistence;
@@ -9,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 
@@ -24,30 +26,42 @@ public class TaskService {
     private final TaskPersistence persistence;
     private final TaskEventStreamer eventStreamer;
     private final TaskAccessGuard accessGuard;
+    private final ObjectProvider<DocumentBridge> documentBridge;
 
     public TaskService(
             AgentGatewayClient gateway,
             TaskPersistence persistence,
             TaskEventStreamer eventStreamer,
-            TaskAccessGuard accessGuard) {
+            TaskAccessGuard accessGuard,
+            ObjectProvider<DocumentBridge> documentBridge) {
         this.gateway = gateway;
         this.persistence = persistence;
         this.eventStreamer = eventStreamer;
         this.accessGuard = accessGuard;
+        this.documentBridge = documentBridge;
     }
 
     public Map<String, Object> create(ApiDtos.CreateTaskRequest request, PilotUserPrincipal user) {
         accessGuard.requireCreate(user, request.tenantId(), request.projectId());
-        Map<String, Object> response = gateway.createTask(request, user.tenantId());
+        DocumentBridge bridge = documentBridge.getIfAvailable();
+        DocumentBridge.Resolved resolved = bridge == null
+                ? new DocumentBridge.Resolved(request, Map.of())
+                : bridge.resolve(request, user);
+        ApiDtos.CreateTaskRequest effective = resolved.request();
+
+        Map<String, Object> response = gateway.createTask(effective, user.tenantId());
         String taskId = String.valueOf(response.get("taskId"));
         boolean replayed = Boolean.TRUE.equals(response.get("replayed"));
         try {
-            persistence.recordTask(request, response, user.userId());
+            persistence.recordTask(effective, response, user.userId());
             if (!replayed) {
                 persistence.recordAudit(user.tenantId(), user.userId(), "HUMAN", "TASK_CREATED", taskId,
-                        details("taskType", request.taskType(), "agentProfile", request.agentProfile()));
+                        details("taskType", effective.taskType(), "agentProfile", effective.agentProfile()));
             }
             eventStreamer.start(taskId, user.tenantId());
+            if (bridge != null && !resolved.links().isEmpty()) {
+                bridge.link(taskId, resolved.links());
+            }
         } catch (RuntimeException e) {
             log.warn("persist create of task {} failed: {}", taskId, e.getMessage());
         }

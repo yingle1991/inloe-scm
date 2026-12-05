@@ -179,6 +179,16 @@ export INLOE_DRAIN_TIMEOUT_MS=30000      # SIGTERM 后等待在途任务的上�
 - 本地 45s 冒烟：8 并发 0 失败、P95 368ms、取消 P95 52ms；16 并发双租户 0 失败、P95 1035ms、取消 P95 52ms、僵尸 0；单子进程约 46MB，网关 105–120MB。
 - 报告（含 30min 命令、池与内存建议、成本测算模板）见 [docs/W2-压测报告.md](docs/W2-压测报告.md)。真实 DSH 冒烟需运行环境注入 `DEEPSEEK_API_KEY`，不落盘。
 
+### 4.8 对象存储直传 PoC（W2-D2）
+
+- Java 侧新增 `storage/` 包：`ObjectStorageClient` / `S3ObjectStorageClient`（自研 SigV4，零新依赖）/ `ObjectStorageService`（租户范围与大小、类型、SHA-256 校验，失败删除）/ `ObjectKeys`；默认关闭，`INLOE_OBJECT_STORAGE_ENABLED=true` 才装配。
+- 业务入口：`POST /api/files/presign` 鉴权后签发 PUT URL，`POST /api/files/{fileId}/complete` 做 HEAD/SHA-256 校验；`GET /api/files/{fileId}` 查询元数据。仅提交人/管理员可上传，项目边界在服务端收紧。
+- 元数据：`bid_document` 落 `storage_key / size_bytes / content_type / etag / task_id / runtime_file_id`；全新库用 `db/schema.sql`，存量库执行 `db/migrations/20261205_object_storage.sql`（可重复执行）。
+- 建任务桥接：`/api/tasks` 的 `fileIds` 可直接引用 READY 文件，Java 下载对象、Tika 转文本后交网关，并回写 `task_id / runtime_file_id`。
+- 对象键 `{tenantId}/{projectId}/{taskId}/{fileId}`，未建任务用 `_incoming`；跨租户、`..`、前导 `/` 一律拒绝。
+- 本地 MinIO：`docker compose -f deploy/docker-compose.object-storage.yml up -d`（凭据走环境变量），冒烟 `api/scripts/object-storage-smoke.sh`；实测 2MB/20MB 预签名直传、下载、HEAD 与 hash/类型校验，异常自动删除，过期 URL 403；Java 测试 21 项（17 通过 / 4 项 MinIO 门控）。
+- 说明与限制见 [docs/W2-D2-对象存储PoC.md](docs/W2-D2-对象存储PoC.md)。
+
 ## 5. 内部 API
 
 | 接口 | 方法 | 说明 |

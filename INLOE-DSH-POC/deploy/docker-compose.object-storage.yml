@@ -1,0 +1,20 @@
+# W2-D1/D2：本地 S3 兼容对象存储（MinIO）
+# 凭据只通过环境变量注入，不写入仓库：
+#   export MINIO_ROOT_USER=... MINIO_ROOT_PASSWORD=...
+#   docker compose -f deploy/docker-compose.object-storage.yml up -d
+services:
+  minio:
+    image: ${MINIO_IMAGE:-minio/minio:latest}
+    command: server /data --address ':9000' --console-address ':9001'
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?请设置 MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?请设置 MINIO_ROOT_PASSWORD}
+    ports:
+      - "${MINIO_API_PORT:-9100}:9000"
+      - "${MINIO_CONSOLE_PORT:-9101}:9001"
+    volumes:
+      - minio-data:/data
+    restart: unless-stopped
+
+volumes:
+  minio-data:

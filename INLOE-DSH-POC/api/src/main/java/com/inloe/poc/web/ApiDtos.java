@@ -1,6 +1,7 @@
 package com.inloe.poc.web;
 
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
@@ -42,6 +43,15 @@ public final class ApiDtos {
             @NotBlank @Pattern(regexp = "approve|reject") String decision,
             @Size(max = 64) String reviewerId,
             @Size(max = 2000) String reason) {
+    }
+
+    /** 直传预签名：客户端先声明文件元数据，服务端签发 PUT URL 并登记元数据。 */
+    public record PresignRequest(
+            @NotBlank @Size(max = 26) String projectId,
+            @NotBlank @Size(max = 255) String filename,
+            @NotBlank @Size(max = 128) String contentType,
+            @NotNull @Min(1) Long sizeBytes,
+            @NotBlank @Pattern(regexp = "[0-9a-fA-F]{64}") String sha256) {
     }
 
     public record CreateTaskResponse(String taskId, String state, boolean replayed, String eventsUrl) {

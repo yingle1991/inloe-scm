@@ -5,10 +5,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.inloe.poc.config.GatewayProperties;
 import com.inloe.poc.web.ApiDtos;
 import java.security.MessageDigest;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -77,34 +80,137 @@ public class JdbcTaskPersistence implements TaskPersistence {
     }
 
     @Override
+    public Optional<TaskProjection> findTask(String taskId) {
+        List<TaskProjection> rows = jdbc.query("""
+                SELECT t.task_id, t.project_id, t.task_type, t.agent_id, t.state,
+                       t.state_changed_at, t.approval_required, t.error_code, t.result_json,
+                       (SELECT COUNT(*) FROM bid_task_event e
+                         WHERE e.task_id = t.task_id AND e.type = 'TOOL_CALL_STARTED') AS tool_call_count
+                FROM bid_task t WHERE t.task_id = ?
+                """,
+                (rs, rowNum) -> new TaskProjection(
+                        rs.getString("task_id"),
+                        rs.getString("project_id"),
+                        rs.getString("task_type"),
+                        rs.getString("agent_id"),
+                        rs.getString("state"),
+                        rs.getTimestamp("state_changed_at").toInstant(),
+                        rs.getBoolean("approval_required"),
+                        rs.getString("error_code"),
+                        parseJsonMap(rs.getString("result_json")),
+                        rs.getInt("tool_call_count")),
+                taskId);
+        return rows.stream().findFirst();
+    }
+
+    @Override
+    public List<TaskEventRecord> recentEvents(String taskId, int limit) {
+        List<TaskEventRecord> rows = new ArrayList<>(jdbc.query("""
+                SELECT event_id, seq, type, payload, at FROM bid_task_event
+                WHERE task_id = ? ORDER BY seq DESC LIMIT ?
+                """,
+                (rs, rowNum) -> new TaskEventRecord(
+                        rs.getString("event_id"),
+                        rs.getInt("seq"),
+                        rs.getString("type"),
+                        parseJsonMap(rs.getString("payload")),
+                        rs.getTimestamp("at").toInstant()),
+                taskId, limit));
+        Collections.reverse(rows);
+        return rows;
+    }
+
+    @Override
+    public List<ReviewRecord> resolvedReviews(String taskId) {
+        return jdbc.query("""
+                SELECT review_id, reviewer_id, decision, reason, at FROM bid_review
+                WHERE task_id = ? ORDER BY at ASC, review_id ASC
+                """,
+                (rs, rowNum) -> new ReviewRecord(
+                        rs.getString("review_id"),
+                        rs.getString("reviewer_id"),
+                        rs.getString("decision"),
+                        rs.getString("reason"),
+                        rs.getTimestamp("at").toInstant()),
+                taskId);
+    }
+
+    @Override
     public List<TaskSummary> listTasks(String tenantId, String projectId, String createdBy, int limit) {
-        StringBuilder sql = new StringBuilder("""
-                SELECT t.task_id, t.project_id, t.task_type, t.state,
+        return queryTasks(new TaskQuery(
+                tenantId, projectId, createdBy, List.of(), null, null, null, 1, limit)).items();
+    }
+
+    @Override
+    public TaskPage queryTasks(TaskQuery query) {
+        StringBuilder where = new StringBuilder(" WHERE t.tenant_id = ?");
+        List<Object> args = new ArrayList<>();
+        args.add(query.tenantId());
+        if (query.projectId() != null) {
+            where.append(" AND t.project_id = ?");
+            args.add(query.projectId());
+        }
+        if (query.createdBy() != null) {
+            where.append(" AND t.created_by = ?");
+            args.add(query.createdBy());
+        }
+        if (query.states() != null && !query.states().isEmpty()) {
+            where.append(" AND t.state IN (")
+                    .append(String.join(",", Collections.nCopies(query.states().size(), "?")))
+                    .append(")");
+            args.addAll(query.states());
+        }
+        if (query.from() != null) {
+            where.append(" AND t.created_at >= ?");
+            args.add(Timestamp.valueOf(query.from().atStartOfDay()));
+        }
+        if (query.to() != null) {
+            where.append(" AND t.created_at < ?");
+            args.add(Timestamp.valueOf(query.to().plusDays(1).atStartOfDay()));
+        }
+        if (query.taskIdPrefix() != null) {
+            where.append(" AND t.task_id LIKE ? ESCAPE '!'");
+            args.add(escapeLike(query.taskIdPrefix()) + "%");
+        }
+
+        Long total = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM bid_task t" + where, Long.class, args.toArray());
+        List<Object> pageArgs = new ArrayList<>(args);
+        pageArgs.add(query.size());
+        pageArgs.add(query.offset());
+        List<TaskSummary> items = jdbc.query("""
+                SELECT t.task_id, t.project_id, t.task_type, t.agent_id, t.state,
+                       DATE_FORMAT(t.state_changed_at, '%Y-%m-%d %H:%i:%s') AS state_changed_at,
+                       t.error_code, t.approval_required, (t.result_json IS NOT NULL) AS result_available,
                        DATE_FORMAT(t.created_at, '%Y-%m-%d %H:%i') AS created_at,
                        u.username AS creator
                 FROM bid_task t
                 LEFT JOIN sys_user u ON u.user_id = t.created_by
-                WHERE t.tenant_id = ?
-                """);
-        List<Object> args = new ArrayList<>();
-        args.add(tenantId);
-        if (projectId != null) {
-            sql.append(" AND t.project_id = ?");
-            args.add(projectId);
-        }
-        if (createdBy != null) {
-            sql.append(" AND t.created_by = ?");
-            args.add(createdBy);
-        }
-        sql.append(" ORDER BY t.created_at DESC LIMIT ?");
-        args.add(limit);
-        return jdbc.query(sql.toString(), (rs, rowNum) -> new TaskSummary(
+                """ + where + " ORDER BY t.created_at DESC, t.task_id DESC LIMIT ? OFFSET ?",
+                (rs, rowNum) -> mapSummary(rs), pageArgs.toArray());
+
+        long count = total == null ? 0 : total;
+        return new TaskPage(items, query.page(), query.size(), count,
+                (long) query.offset() + items.size() < count);
+    }
+
+    private static TaskSummary mapSummary(ResultSet rs) throws SQLException {
+        return new TaskSummary(
                 rs.getString("task_id"),
                 rs.getString("project_id"),
                 rs.getString("task_type"),
+                rs.getString("agent_id"),
                 rs.getString("state"),
+                rs.getString("state_changed_at"),
+                rs.getString("error_code"),
+                rs.getBoolean("approval_required"),
+                rs.getBoolean("result_available"),
                 rs.getString("created_at"),
-                rs.getString("creator")), args.toArray());
+                rs.getString("creator"));
+    }
+
+    private static String escapeLike(String value) {
+        return value.replace("!", "!!").replace("%", "!%").replace("_", "!_");
     }
 
     @Override
@@ -117,7 +223,7 @@ public class JdbcTaskPersistence implements TaskPersistence {
                 """
                 UPDATE bid_task SET
                   state = ?,
-                  state_changed_at = CURRENT_TIMESTAMP(3),
+                  state_changed_at = COALESCE(?, CURRENT_TIMESTAMP(3)),
                   session_ref = COALESCE(?, session_ref),
                   error_code = ?,
                   approval_required = COALESCE(?, approval_required),
@@ -125,6 +231,7 @@ public class JdbcTaskPersistence implements TaskPersistence {
                 WHERE task_id = ?
                 """,
                 state,
+                timestampOrNull(snapshot.get("stateChangedAt")),
                 text(snapshot.get("sessionRef"), null),
                 text(snapshot.get("errorCode"), null),
                 snapshot.get("approvalRequired") == null ? null : boolInt(snapshot.get("approvalRequired")),
@@ -203,6 +310,87 @@ public class JdbcTaskPersistence implements TaskPersistence {
                 action,
                 object,
                 jsonOrNull(detail));
+    }
+
+    @Override
+    public AuditPage queryAudit(AuditQuery query) {
+        StringBuilder where = new StringBuilder(" WHERE tenant_id = ?");
+        List<Object> args = new ArrayList<>();
+        args.add(query.tenantId());
+        if (query.actor() != null) {
+            where.append(" AND actor = ?");
+            args.add(query.actor());
+        }
+        if (query.action() != null) {
+            where.append(" AND action = ?");
+            args.add(query.action());
+        }
+        if (query.object() != null) {
+            where.append(" AND object = ?");
+            args.add(query.object());
+        }
+        if (query.from() != null) {
+            where.append(" AND at >= ?");
+            args.add(Timestamp.valueOf(query.from().atStartOfDay()));
+        }
+        if (query.to() != null) {
+            where.append(" AND at < ?");
+            args.add(Timestamp.valueOf(query.to().plusDays(1).atStartOfDay()));
+        }
+
+        Long total = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM sys_audit_log" + where, Long.class, args.toArray());
+        List<Object> pageArgs = new ArrayList<>(args);
+        pageArgs.add(query.size());
+        pageArgs.add(query.offset());
+        List<AuditEntry> items = jdbc.query(
+                "SELECT audit_id, actor, actor_type, action, object, detail, at FROM sys_audit_log"
+                        + where + " ORDER BY at DESC, audit_id DESC LIMIT ? OFFSET ?",
+                (rs, rowNum) -> new AuditEntry(
+                        rs.getString("audit_id"),
+                        rs.getString("actor"),
+                        rs.getString("actor_type"),
+                        rs.getString("action"),
+                        rs.getString("object"),
+                        parseDetail(rs.getString("detail")),
+                        rs.getTimestamp("at").toInstant()),
+                pageArgs.toArray());
+        return new AuditPage(items, query.page(), query.size(), total == null ? 0 : total);
+    }
+
+    private Map<String, Object> parseDetail(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return Map.of();
+        }
+        try {
+            return mapper.readValue(raw, new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
+        } catch (JsonProcessingException e) {
+            log.warn("audit detail is not a JSON object, dropped", e);
+            return Map.of();
+        }
+    }
+
+    private Map<String, Object> parseJsonMap(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return mapper.readValue(raw, new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
+        } catch (JsonProcessingException e) {
+            log.warn("projected json is not an object, dropped", e);
+            return null;
+        }
+    }
+
+    private static Timestamp timestampOrNull(Object value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return Timestamp.from(Instant.parse(String.valueOf(value)));
+        } catch (DateTimeParseException e) {
+            return null;
+        }
     }
 
     private static String newId(String prefix) {

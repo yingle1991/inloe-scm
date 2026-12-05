@@ -63,6 +63,7 @@ export class TaskStore {
       taskType: payload.taskType,
       agentProfile: payload.agentProfile,
       clientRequestId: clientRequestId ?? null,
+      createdBy: payload.createdBy ?? null,
       state: S.CREATED,
       stateChangedAt: at,
       approvalRequired: Boolean(payload.context?.approvalRequired),

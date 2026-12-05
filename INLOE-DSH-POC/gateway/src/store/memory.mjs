@@ -161,6 +161,54 @@ export class MemoryTaskRepository {
       .map(clone);
   }
 
+  async listApprovals({
+    tenantId,
+    projectId = null,
+    taskId = null,
+    status = 'PENDING',
+    excludeCreator = null,
+    requestedAfter = null,
+    after = null,
+    limit = 20,
+  } = {}) {
+    const items = [];
+    for (const task of this.tasks.values()) {
+      if (task.tenantId !== tenantId) continue;
+      if (projectId && task.projectId !== projectId) continue;
+      if (taskId && task.taskId !== taskId) continue;
+      if (excludeCreator && task.createdBy === excludeCreator) continue;
+      for (const approval of task.approvals ?? []) {
+        const state = !approval.resolved ? 'PENDING' : approval.decision === 'approve' ? 'APPROVED' : 'REJECTED';
+        if (state !== status) continue;
+        items.push({
+          approvalId: approval.approvalId,
+          taskId: task.taskId,
+          projectId: task.projectId,
+          taskType: task.taskType,
+          taskState: task.state,
+          tool: approval.tool,
+          level: approval.level,
+          reason: approval.reason ?? null,
+          requestedAt: approval.requestedAt,
+          createdBy: task.createdBy ?? null,
+        });
+      }
+    }
+    items.sort((a, b) => (a.requestedAt === b.requestedAt
+      ? a.approvalId.localeCompare(b.approvalId)
+      : a.requestedAt.localeCompare(b.requestedAt)));
+    const filtered = after
+      ? items.filter((i) =>
+          i.requestedAt > after.requestedAt
+          || (i.requestedAt === after.requestedAt && i.approvalId > after.approvalId))
+      : items;
+    const bounded = requestedAfter
+      ? filtered.filter((i) => i.requestedAt > requestedAfter)
+      : filtered;
+    const page = bounded.slice(0, limit);
+    return { items: page.map(clone), hasMore: bounded.length > limit };
+  }
+
   async listUnfinished() {
     const ACTIVE = ['AUTHORIZED', 'QUEUED', 'RUNNING', 'WAITING_APPROVAL'];
     return [...this.tasks.values()].filter((t) => ACTIVE.includes(t.state)).map(clone);

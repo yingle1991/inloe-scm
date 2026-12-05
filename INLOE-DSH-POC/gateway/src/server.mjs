@@ -14,6 +14,7 @@ import { TaskEventBus } from './events.mjs';
 import { RedisBroadcaster } from './broadcast/redis.mjs';
 import { S, isTerminal } from './stateMachine.mjs';
 import { assertTenant, assertProject, resolveToolAllowlist, assertAgentProfile } from './auth.mjs';
+import { parseApprovalQuery, encodeCursor } from './approvals.mjs';
 import { LIMITS } from '../../plugins/inloe-demo-plugin/src/sandbox.mjs';
 import { loadScopeForTask, validateTaskFiles, writeFileOwner, writeScopeForTask } from './scope.mjs';
 
@@ -770,6 +771,11 @@ export function createGateway({
         assertTenant(callerTenant, body.tenantId);
         assertProject(body.tenantId, body.projectId);
         assertAgentProfile(body.agentProfile);
+        const creatorRaw = req.headers['x-inloe-creator'];
+        const createdBy = typeof creatorRaw === 'string' && creatorRaw.trim() ? creatorRaw.trim() : null;
+        if (createdBy && (createdBy.length > 64 || !/^[A-Za-z0-9_.@-]+$/.test(createdBy))) {
+          throw new GatewayError('GW_BAD_REQUEST', 400, 'x-inloe-creator 格式非法');
+        }
         const allowlist = resolveToolAllowlist(body.context?.toolAllowlist);
 
         // 幂等重放不再校验文件与截止时间（可能已被清理/时间已过）；新任务在入队前完成校验
@@ -802,6 +808,7 @@ export function createGateway({
 
         let { task, replayed } = await store.create({
           ...body,
+          createdBy,
           input: { ...input, fileIds },
           context: { ...(body.context ?? {}), toolAllowlist: allowlist, deadlineAt },
         });
@@ -829,6 +836,18 @@ export function createGateway({
           state: task.state,
           replayed,
           eventsUrl: `/internal/agent/tasks/${task.taskId}/events`,
+        });
+      }
+
+      if (req.method === 'GET' && p === '/internal/agent/approvals') {
+        const query = parseApprovalQuery(url.searchParams);
+        assertTenant(req.headers['x-inloe-tenant'], query.tenantId);
+        if (query.projectId) assertProject(query.tenantId, query.projectId);
+        const { items, hasMore } = await taskRepository.listApprovals(query);
+        return send(res, 200, {
+          items,
+          hasMore,
+          nextCursor: hasMore && items.length > 0 ? encodeCursor(items[items.length - 1]) : null,
         });
       }
 

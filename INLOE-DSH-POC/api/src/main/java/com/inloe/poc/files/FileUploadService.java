@@ -164,6 +164,9 @@ public class FileUploadService {
 
     private static String resolveProject(PilotUserPrincipal user, String requested) {
         if (isAdmin(user)) {
+            if (requested == null || requested.isBlank()) {
+                throw new FileApiException(400, "PROJECT_REQUIRED", "管理员上传文件须指定项目编号");
+            }
             return requested;
         }
         if (user.projectId() == null) {

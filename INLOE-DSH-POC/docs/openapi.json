@@ -3,7 +3,7 @@
   "info": {
     "title": "INLOE × DSH POC API",
     "version": "1.0.0-poc",
-    "description": "INLOE 招采数字员工可行性 POC 的接口契约。\n\n包含两层：\n1. `/internal/**`：DSH 集成网关内部 API（Node，默认 8090），供 Java 业务侧调用。\n2. `/api/tasks/**`：Java 业务 API（默认 8080），供前端/业务系统调用，负责权限、落库、审批审计与事件投影。\n\n统一约定：\n- 任务状态为九态封闭状态机：CREATED → AUTHORIZED → QUEUED → RUNNING ⇄ WAITING_APPROVAL → COMPLETED，另有 FAILED / CANCELLED / TIMEOUT 终态；终态不可迁出，迟到结果被丢弃。\n- 建任务 `clientRequestId` 幂等；审批 `approvalId` 幂等；重复请求返回 `replayed: true`。\n- 错误统一为 `{\"error\":{\"code\",\"message\"}}`，HTTP 状态码随错误语义返回。\n- 事件流 `seq` 单调连续，支持 `Last-Event-ID` 续传；事件体不含模型思维链。\n- 任务超时：建任务可传 `context.deadlineAt`（ISO 8601，须晚于当前且不超过 24h），否则按 `INLOE_TASK_TIMEOUT_MS`（默认 300s）；到期转 `TIMEOUT` 并在途审批自动拒绝。每任务独立 DSH 子进程，超时/取消先拒绝未决审批并落终态，再 `SIGTERM` 终止所属进程，3s 未退出升级 `SIGKILL`；迟到事件、审批帧与结果文件全部丢弃，`gw_task_execution.cancel_requested_at/process_exited_at/exit_code` 记录真实取消时延。网关重启时扫描未终结任务：QUEUED 未过期则重新入队、过期转 TIMEOUT；RUNNING 与待审批任务转 FAILED（GW_RECOVERED_ORPHAN），不自动重跑。\n- 进程池：`INLOE_DSH_MAX_PROCESSES`（默认 8）、`INLOE_DSH_MAX_PROCESSES_PER_TENANT`（默认 4）限制并发，超出 FIFO 排队；`INLOE_DSH_QUEUE_TIMEOUT_MS`（默认 30s）排队超时任务失败并标记 `GW_QUEUE_TIMEOUT`（进程池内部 `GW_DSH_QUEUE_TIMEOUT` 统一映射）；启动失败/握手超时/异常退出映射 GW_DSH_SPAWN_FAILED / GW_DSH_STARTUP_TIMEOUT / GW_DSH_HANDSHAKE_FAILED / GW_DSH_PROCESS_EXITED。\n- 配额：租户活跃任务超限返回 429 `GW_QUOTA_EXCEEDED`（按 `gw_task` 非终态计数，多副本口径一致）；单任务工具调用超限报 `GW_TOOL_QUOTA_EXCEEDED`。\n- 状态外置故障：`INLOE_STATE_STORE=mysql` 时数据库不可用返回 503 `GW_DB_UNAVAILABLE`（不静默成功）；Redis 仅做实时通知，不可用时降级为按 `seq` 从 MySQL 回放，事件不丢。\n\nPOC 已知边界（生产需补）：文件归属仅绑定租户，尚未绑定项目；除建任务外的内部读取接口依赖内网可信，未逐请求校验租户。\n\n主要错误码：GW_BAD_REQUEST / GW_BAD_JSON / GW_INVALID_FILENAME / GW_FILE_TOO_LARGE / GW_FILE_FORBIDDEN / GW_FILE_OWNER_WRITE_FAILED / GW_PAYLOAD_TOO_LARGE / GW_TENANT_MISMATCH / GW_PROJECT_FORBIDDEN / GW_TOOL_NOT_ALLOWED / GW_AGENT_PROFILE_UNKNOWN / GW_INVALID_DEADLINE / GW_QUOTA_EXCEEDED / GW_TOOL_QUOTA_EXCEEDED / GW_TASK_NOT_FOUND / GW_STATE_CONFLICT / GW_TASK_TERMINAL / GW_APPROVAL_NOT_FOUND / GW_SESSION_NOT_FOUND / GW_TASK_TIMEOUT / GW_QUEUE_TIMEOUT / GW_RECOVERED_ORPHAN / GW_DB_UNAVAILABLE / GW_DSH_QUEUE_TIMEOUT / GW_DSH_STARTUP_TIMEOUT / GW_DSH_SPAWN_FAILED / GW_DSH_HANDSHAKE_FAILED / GW_DSH_PROCESS_EXITED / GW_UPSTREAM_ERROR / GW_UNREACHABLE / SANDBOX_INVALID_FILE_ID / SANDBOX_FILE_NOT_FOUND。"
+    "description": "INLOE 招采数字员工可行性 POC 的接口契约。\n\n包含两层：\n1. `/internal/**`：DSH 集成网关内部 API（Node，默认 8090），供 Java 业务侧调用。\n2. `/api/tasks/**`：Java 业务 API（默认 8080），供前端/业务系统调用，负责权限、落库、审批审计与事件投影。\n\n统一约定：\n- 任务状态为九态封闭状态机：CREATED → AUTHORIZED → QUEUED → RUNNING ⇄ WAITING_APPROVAL → COMPLETED，另有 FAILED / CANCELLED / TIMEOUT 终态；终态不可迁出，迟到结果被丢弃。\n- 建任务 `clientRequestId` 幂等；审批 `approvalId` 幂等；重复请求返回 `replayed: true`。\n- 错误统一为 `{\"error\":{\"code\",\"message\"}}`，HTTP 状态码随错误语义返回。\n- 事件流 `seq` 单调连续，支持 `Last-Event-ID` 续传；事件体不含模型思维链。\n- 任务超时：建任务可传 `context.deadlineAt`（ISO 8601，须晚于当前且不超过 24h），否则按 `INLOE_TASK_TIMEOUT_MS`（默认 300s）；到期转 `TIMEOUT` 并在途审批自动拒绝。每任务独立 DSH 子进程，超时/取消先拒绝未决审批并落终态，再 `SIGTERM` 终止所属进程，3s 未退出升级 `SIGKILL`；迟到事件、审批帧与结果文件全部丢弃，`gw_task_execution.cancel_requested_at/process_exited_at/exit_code` 记录真实取消时延。网关重启时扫描未终结任务：QUEUED 未过期则重新入队、过期转 TIMEOUT；RUNNING 与待审批任务转 FAILED（GW_RECOVERED_ORPHAN），不自动重跑。\n- 进程池：`INLOE_DSH_MAX_PROCESSES`（默认 8）、`INLOE_DSH_MAX_PROCESSES_PER_TENANT`（默认 4）限制并发，超出 FIFO 排队；`INLOE_DSH_QUEUE_TIMEOUT_MS`（默认 30s）排队超时任务失败并标记 `GW_QUEUE_TIMEOUT`（进程池内部 `GW_DSH_QUEUE_TIMEOUT` 统一映射）；启动失败/握手超时/异常退出映射 GW_DSH_SPAWN_FAILED / GW_DSH_STARTUP_TIMEOUT / GW_DSH_HANDSHAKE_FAILED / GW_DSH_PROCESS_EXITED。\n- 配额：租户活跃任务超限返回 429 `GW_QUOTA_EXCEEDED`（按 `gw_task` 非终态计数，多副本口径一致）；单任务工具调用超限报 `GW_TOOL_QUOTA_EXCEEDED`。\n- 状态外置故障：`INLOE_STATE_STORE=mysql` 时数据库不可用返回 503 `GW_DB_UNAVAILABLE`（不静默成功）；Redis 仅做实时通知，不可用时降级为按 `seq` 从 MySQL 回放，事件不丢。\n\nPOC 已知边界（生产需补）：文件归属仅绑定租户，尚未绑定项目；除建任务与审批待办外的内部读取接口依赖内网可信，未逐请求校验租户。\n\n主要错误码：GW_BAD_REQUEST / GW_BAD_JSON / GW_INVALID_FILENAME / GW_FILE_TOO_LARGE / GW_FILE_FORBIDDEN / GW_FILE_OWNER_WRITE_FAILED / GW_PAYLOAD_TOO_LARGE / GW_TENANT_MISMATCH / GW_PROJECT_FORBIDDEN / GW_TOOL_NOT_ALLOWED / GW_AGENT_PROFILE_UNKNOWN / GW_INVALID_DEADLINE / GW_QUOTA_EXCEEDED / GW_TOOL_QUOTA_EXCEEDED / GW_TASK_NOT_FOUND / GW_STATE_CONFLICT / GW_TASK_TERMINAL / GW_APPROVAL_NOT_FOUND / GW_SESSION_NOT_FOUND / GW_TASK_TIMEOUT / GW_QUEUE_TIMEOUT / GW_RECOVERED_ORPHAN / GW_DB_UNAVAILABLE / GW_DSH_QUEUE_TIMEOUT / GW_DSH_STARTUP_TIMEOUT / GW_DSH_SPAWN_FAILED / GW_DSH_HANDSHAKE_FAILED / GW_DSH_PROCESS_EXITED / GW_UPSTREAM_ERROR / GW_UNREACHABLE / SANDBOX_INVALID_FILE_ID / SANDBOX_FILE_NOT_FOUND。"
   },
   "servers": [
     {
@@ -33,12 +33,24 @@
       "description": "网关内部会话 API"
     },
     {
+      "name": "internal-approvals",
+      "description": "内部审批待办查询"
+    },
+    {
       "name": "business-auth",
       "description": "Java 试点登录与当前用户"
     },
     {
       "name": "business-tasks",
       "description": "Java 业务任务 API（对外）"
+    },
+    {
+      "name": "business-audit",
+      "description": "Java 业务审计查询 API（本租户，管理员全量/其他角色本人）"
+    },
+    {
+      "name": "business-approvals",
+      "description": "审批待办查询"
     },
     {
       "name": "business-files",
@@ -184,7 +196,7 @@
         ],
         "operationId": "createTask",
         "summary": "创建任务",
-        "description": "建任务前完成租户/项目/数字员工校验、工具白名单校验、上传文件存在性与大小校验、租户活跃任务配额校验，并写入任务文件 scope（`INLOE_SCOPE_ROOT/<taskId>.json`）。新任务返回 202 并异步执行；`clientRequestId` 重放返回 200。",
+        "description": "建任务前完成租户/项目/数字员工校验、工具白名单校验、上传文件存在性与大小校验、租户活跃任务配额校验，并写入任务文件 scope（`INLOE_SCOPE_ROOT/<taskId>.json`）。新任务返回 202 并异步执行；`clientRequestId` 重放返回 200。 可选请求头 `x-inloe-creator` 记录创建人，供审批待办排除本人创建。",
         "security": [
           {
             "tenantHeader": []
@@ -193,6 +205,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/TenantHeader"
+          },
+          {
+            "$ref": "#/components/parameters/CreatorHeader"
           }
         ],
         "requestBody": {
@@ -674,6 +689,122 @@
           "description": "Java 业务 API"
         }
       ],
+      "get": {
+        "tags": [
+          "business-tasks"
+        ],
+        "operationId": "listBusinessTasks",
+        "summary": "任务列表（本地投影，分页）",
+        "description": "只读 Java 侧 bid_task 投影，不依赖网关在线。数据范围：管理员本租户全部；审批人本租户本项目；提交人本租户本项目且仅本人创建。非管理员未绑定项目或指定其他项目返回 403；参数非法返回 400。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "页码，从 1 开始",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "required": false,
+            "description": "每页条数，上限 100",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "description": "任务状态过滤，可重复或逗号分隔",
+            "style": "form",
+            "explode": true,
+            "schema": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/TaskState"
+              }
+            }
+          },
+          {
+            "name": "projectId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "创建时间起（含），yyyy-MM-dd",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "description": "创建时间止（含），yyyy-MM-dd",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "keyword",
+            "in": "query",
+            "required": false,
+            "description": "taskId 前缀",
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "任务分页",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      },
       "post": {
         "tags": [
           "business-tasks"
@@ -760,8 +891,8 @@
           "business-tasks"
         ],
         "operationId": "getBusinessTask",
-        "summary": "查询任务快照",
-        "description": "要求任务已投影到业务库，且与登录主体同租户、同项目（管理员可跨项目）。转发网关查询，并同步落库快照、确保事件投影在跑。",
+        "summary": "查询任务详情（本地投影优先）",
+        "description": "任务必须已投影到业务库，且与登录主体同租户、同项目（管理员可跨项目），未投影返回 404。终态任务只读本地投影，不访问网关；非终态任务以 2 秒超时尝试刷新网关快照，成功后按 stateChangedAt 较新者同步投影，失败则返回本地数据并带 degraded=true、degradedReason=GATEWAY_UNREACHABLE（HTTP 仍为 200）。待审批明细经内部审批接口获取；网关不可达时 approvalsAvailable=false，已决审批与最近事件始终来自本地。",
         "security": [
           {
             "cookieAuth": []
@@ -774,11 +905,11 @@
         ],
         "responses": {
           "200": {
-            "description": "任务快照",
+            "description": "任务详情（degraded=true 时网关不可达，数据为本地投影）",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TaskDetail"
+                  "$ref": "#/components/schemas/BusinessTaskDetail"
                 }
               }
             }
@@ -790,10 +921,14 @@
             "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "502": {
-            "$ref": "#/components/responses/BadGateway"
+            "description": "任务不存在或尚未投影（TASK_NOT_FOUND）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
@@ -913,6 +1048,126 @@
           },
           "502": {
             "$ref": "#/components/responses/BadGateway"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/audit": {
+      "servers": [
+        {
+          "url": "http://127.0.0.1:8080",
+          "description": "Java 业务 API"
+        }
+      ],
+      "get": {
+        "tags": [
+          "business-audit"
+        ],
+        "operationId": "listAuditLogs",
+        "summary": "审计日志查询（本地 sys_audit_log）",
+        "description": "管理员可查本租户全部审计记录；其他角色只能查 actor=本人，传入他人 actor 返回 403。detail 原样返回 JSON，不包含文件正文、模型输入原文或密钥。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "页码，从 1 开始",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "required": false,
+            "description": "每页条数，上限 100",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "actor",
+            "in": "query",
+            "required": false,
+            "description": "操作人标识；非管理员只能省略或填本人",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "action",
+            "in": "query",
+            "required": false,
+            "description": "审计动作，大小写不敏感，返回大写形式",
+            "schema": {
+              "type": "string",
+              "maxLength": 48
+            }
+          },
+          {
+            "name": "object",
+            "in": "query",
+            "required": false,
+            "description": "审计对象精确匹配（如 taskId、fileId、AUTH）",
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "时间起（含），yyyy-MM-dd",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "description": "时间止（含），yyyy-MM-dd",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "审计记录分页",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
@@ -1093,6 +1348,223 @@
           }
         }
       }
+    },
+    "/internal/agent/approvals": {
+      "get": {
+        "tags": [
+          "internal-approvals"
+        ],
+        "operationId": "listGatewayApprovals",
+        "summary": "审批待办查询（内部）",
+        "description": "按租户/项目/状态查询审批记录，JOIN 任务返回项目、任务类型与创建人；按 requested_at, approval_id 升序分页。cursor 为上一页 nextCursor，保证翻页无重复、无遗漏。仅内网可达，须与 x-inloe-tenant 租户一致。",
+        "security": [
+          {
+            "tenantHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/TenantHeader"
+          },
+          {
+            "name": "tenantId",
+            "in": "query",
+            "required": true,
+            "description": "租户标识，须与 x-inloe-tenant 一致",
+            "schema": {
+              "type": "string",
+              "example": "tenant_001"
+            }
+          },
+          {
+            "name": "projectId",
+            "in": "query",
+            "required": false,
+            "description": "项目过滤；跨项目查询返回 403 GW_PROJECT_FORBIDDEN",
+            "schema": {
+              "type": "string",
+              "example": "project_001"
+            }
+          },
+          {
+            "name": "taskId",
+            "in": "query",
+            "required": false,
+            "description": "任务过滤；用于按任务取待审批/审批历史",
+            "schema": {
+              "type": "string",
+              "example": "task_4e2789807c0740cba1e0"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "审批状态，默认 PENDING",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "PENDING",
+                "APPROVED",
+                "REJECTED",
+                "CANCELLED"
+              ],
+              "default": "PENDING"
+            }
+          },
+          {
+            "name": "excludeCreator",
+            "in": "query",
+            "required": false,
+            "description": "排除该创建人发起的审批（审批人自审排除）",
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "example": "usr_approver"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "每页条数，上限 100",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "requestedAfter",
+            "in": "query",
+            "required": false,
+            "description": "仅返回 requested_at 晚于该时间的审批（ISO 8601）",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "上一页返回的 nextCursor（`requestedAt|approvalId`）",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "审批记录分页（按等待时间升序）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/api/approvals": {
+      "servers": [
+        {
+          "url": "http://127.0.0.1:8080",
+          "description": "Java 业务 API"
+        }
+      ],
+      "get": {
+        "tags": [
+          "business-approvals"
+        ],
+        "operationId": "listApprovals",
+        "summary": "审批待办查询",
+        "description": "仅 APPROVER / ADMIN 可调用。APPROVER 固定本人项目并排除本人创建的任务；ADMIN 可按 projectId 过滤或查询全部。数据直读网关，不做本地缓存；网关不可用时返回 502 GW_UNREACHABLE。waitingMinutes 由 Java 按 requestedAt 计算。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "每页条数，上限 100",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "projectId",
+            "in": "query",
+            "required": false,
+            "description": "项目过滤；APPROVER 只能填本人项目，ADMIN 可任意",
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "example": "project_001"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "上一页返回的 nextCursor",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "审批待办分页",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessApprovalListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "无权限（非审批人/管理员、跨项目或范围非法）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/GatewayUnreachable"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1139,6 +1611,17 @@
         "schema": {
           "type": "string",
           "example": "tenant_001"
+        }
+      },
+      "CreatorHeader": {
+        "name": "x-inloe-creator",
+        "in": "header",
+        "required": false,
+        "description": "创建人业务标识（如登录 userId），用于审批待办的自审排除；未传时统一按空创建人处理",
+        "schema": {
+          "type": "string",
+          "maxLength": 64,
+          "example": "usr_zhangsan"
         }
       }
     },
@@ -1330,6 +1813,22 @@
               "error": {
                 "code": "GW_DB_UNAVAILABLE",
                 "message": "状态存储不可用，请稍后重试"
+              }
+            }
+          }
+        }
+      },
+      "GatewayUnreachable": {
+        "description": "网关不可达或网络错误（GW_UNREACHABLE）",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            },
+            "example": {
+              "error": {
+                "code": "GW_UNREACHABLE",
+                "message": "Connection refused"
               }
             }
           }
@@ -1944,6 +2443,340 @@
           }
         }
       },
+      "AuditEntry": {
+        "type": "object",
+        "required": [
+          "auditId",
+          "actor",
+          "actorType",
+          "action",
+          "object",
+          "detail",
+          "at"
+        ],
+        "properties": {
+          "auditId": {
+            "type": "string",
+            "example": "aud_0123456789abcdefghijklmn"
+          },
+          "actor": {
+            "type": "string",
+            "description": "用户标识、数字员工或 SYSTEM"
+          },
+          "actorType": {
+            "type": "string",
+            "enum": [
+              "HUMAN",
+              "AGENT",
+              "SYSTEM"
+            ]
+          },
+          "action": {
+            "type": "string",
+            "example": "TASK_CREATED"
+          },
+          "object": {
+            "type": "string",
+            "example": "task_01HX..."
+          },
+          "detail": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "动作明细，固定包含 result（SUCCESS/DENIED/FAILED）；失败时含 reason"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AuditResponse": {
+        "type": "object",
+        "required": [
+          "items",
+          "page",
+          "size",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditEntry"
+            }
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "TaskListItem": {
+        "type": "object",
+        "required": [
+          "taskId",
+          "projectId",
+          "taskType",
+          "agentId",
+          "state",
+          "approvalRequired",
+          "resultAvailable",
+          "createdAt"
+        ],
+        "properties": {
+          "taskId": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "taskType": {
+            "type": "string"
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/TaskState"
+          },
+          "stateChangedAt": {
+            "type": "string",
+            "nullable": true,
+            "description": "状态变更时间，yyyy-MM-dd HH:mm:ss"
+          },
+          "errorCode": {
+            "type": "string",
+            "nullable": true
+          },
+          "approvalRequired": {
+            "type": "boolean"
+          },
+          "resultAvailable": {
+            "type": "boolean"
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "创建时间，yyyy-MM-dd HH:mm"
+          },
+          "creator": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "TaskListResponse": {
+        "type": "object",
+        "required": [
+          "items",
+          "page",
+          "size",
+          "total",
+          "hasMore"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskListItem"
+            }
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "hasMore": {
+            "type": "boolean"
+          }
+        }
+      },
+      "BusinessApproval": {
+        "type": "object",
+        "required": [
+          "approvalId",
+          "resolved"
+        ],
+        "properties": {
+          "approvalId": {
+            "type": "string",
+            "description": "待审批为网关 approvalId；已决记录为本地 reviewId"
+          },
+          "tool": {
+            "type": "string",
+            "nullable": true
+          },
+          "level": {
+            "type": "string",
+            "nullable": true,
+            "description": "T1/T2/T3；本地已决记录不保留等级，可能为空"
+          },
+          "reason": {
+            "type": "string",
+            "nullable": true
+          },
+          "requestedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "本地已决记录不保留申请时间，可能为空"
+          },
+          "resolved": {
+            "type": "boolean"
+          },
+          "decision": {
+            "type": "string",
+            "enum": ["approve", "reject"]
+          },
+          "reviewerId": {
+            "type": "string"
+          },
+          "resolvedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "BusinessTaskEvent": {
+        "type": "object",
+        "required": [
+          "taskId",
+          "eventId",
+          "seq",
+          "type",
+          "at"
+        ],
+        "properties": {
+          "taskId": {
+            "type": "string"
+          },
+          "eventId": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "type": {
+            "$ref": "#/components/schemas/EventType"
+          },
+          "payload": {
+            "type": "object",
+            "additionalProperties": true,
+            "nullable": true
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "BusinessTaskDetail": {
+        "type": "object",
+        "required": [
+          "taskId",
+          "projectId",
+          "taskType",
+          "state",
+          "approvalRequired",
+          "toolCallCount",
+          "events",
+          "approvals",
+          "degraded",
+          "approvalsAvailable"
+        ],
+        "properties": {
+          "taskId": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "taskType": {
+            "type": "string"
+          },
+          "agentProfile": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/TaskState"
+          },
+          "stateChangedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "approvalRequired": {
+            "type": "boolean"
+          },
+          "toolCallCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "lastEventId": {
+            "type": "string",
+            "nullable": true,
+            "description": "最近一条本地投影事件；无事件时为空"
+          },
+          "errorCode": {
+            "type": "string",
+            "nullable": true
+          },
+          "result": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AgentResult"
+              }
+            ]
+          },
+          "events": {
+            "type": "array",
+            "description": "本地最近 50 条事件，按 seq 升序",
+            "items": {
+              "$ref": "#/components/schemas/BusinessTaskEvent"
+            }
+          },
+          "approvals": {
+            "type": "array",
+            "description": "待审批（网关可用时）+ 已决审批（本地审核记录）",
+            "items": {
+              "$ref": "#/components/schemas/BusinessApproval"
+            }
+          },
+          "degraded": {
+            "type": "boolean",
+            "description": "true 表示网关刷新失败，本次响应为本地投影"
+          },
+          "degradedReason": {
+            "type": "string",
+            "nullable": true,
+            "description": "降级原因码，当前为 GATEWAY_UNREACHABLE"
+          },
+          "approvalsAvailable": {
+            "type": "boolean",
+            "description": "false 表示网关不可达，待审批明细缺失"
+          }
+        }
+      },
       "TaskDetail": {
         "type": "object",
         "required": [
@@ -2372,6 +3205,131 @@
             "type": "string"
           }
         }
+      },
+      "ApprovalListItem": {
+        "type": "object",
+        "required": [
+          "approvalId",
+          "taskId",
+          "projectId",
+          "taskType",
+          "taskState",
+          "tool",
+          "level",
+          "requestedAt"
+        ],
+        "properties": {
+          "approvalId": {
+            "type": "string",
+            "example": "apr_eefa59f08b3d"
+          },
+          "taskId": {
+            "type": "string",
+            "example": "task_4e2789807c0740cba1e0"
+          },
+          "projectId": {
+            "type": "string",
+            "example": "project_001"
+          },
+          "taskType": {
+            "type": "string",
+            "example": "BID_DOCUMENT_ANALYSIS"
+          },
+          "taskState": {
+            "$ref": "#/components/schemas/TaskState"
+          },
+          "tool": {
+            "type": "string",
+            "example": "inloe_result_submit"
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "T1",
+              "T2",
+              "T3"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "nullable": true
+          },
+          "requestedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "createdBy": {
+            "type": "string",
+            "nullable": true,
+            "description": "任务创建人；为空表示历史任务未记录"
+          }
+        }
+      },
+      "ApprovalListResponse": {
+        "type": "object",
+        "required": [
+          "items",
+          "hasMore"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApprovalListItem"
+            }
+          },
+          "hasMore": {
+            "type": "boolean"
+          },
+          "nextCursor": {
+            "type": "string",
+            "nullable": true,
+            "description": "无更多数据时为 null"
+          }
+        }
+      },
+      "BusinessApprovalListResponse": {
+        "type": "object",
+        "required": [
+          "items",
+          "hasMore"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BusinessApprovalListItem"
+            }
+          },
+          "hasMore": {
+            "type": "boolean"
+          },
+          "nextCursor": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "BusinessApprovalListItem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ApprovalListItem"
+          },
+          {
+            "type": "object",
+            "required": [
+              "waitingMinutes"
+            ],
+            "properties": {
+              "waitingMinutes": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "已等待分钟数，由 Java 按 requestedAt 计算"
+              }
+            }
+          }
+        ]
       }
     }
   }

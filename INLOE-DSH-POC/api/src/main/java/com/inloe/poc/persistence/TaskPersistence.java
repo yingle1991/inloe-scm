@@ -14,7 +14,15 @@ public interface TaskPersistence {
 
     Optional<TaskAccess> findTaskAccess(String taskId);
 
+    Optional<TaskProjection> findTask(String taskId);
+
+    List<TaskEventRecord> recentEvents(String taskId, int limit);
+
+    List<ReviewRecord> resolvedReviews(String taskId);
+
     List<TaskSummary> listTasks(String tenantId, String projectId, String createdBy, int limit);
+
+    TaskPage queryTasks(TaskQuery query);
 
     void syncSnapshot(String taskId, Map<String, Object> snapshot);
 
@@ -25,4 +33,6 @@ public interface TaskPersistence {
     void recordEvent(String taskId, Map<String, Object> event);
 
     void recordAudit(String tenantId, String actor, String actorType, String action, String object, Map<String, Object> detail);
+
+    AuditPage queryAudit(AuditQuery query);
 }

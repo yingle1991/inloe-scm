@@ -25,7 +25,8 @@ public class LogoutAuditHandler implements LogoutHandler {
             return;
         }
         try {
-            repository.auditLogin(user.username(), "LOGOUT", "{\"source\":\"form-logout\"}");
+            repository.auditLogin(user.username(), "LOGOUT",
+                    "{\"source\":\"form-logout\",\"result\":\"SUCCESS\"}");
         } catch (RuntimeException e) {
             log.warn("logout audit failed for {}: {}", user.username(), e.getMessage());
         }

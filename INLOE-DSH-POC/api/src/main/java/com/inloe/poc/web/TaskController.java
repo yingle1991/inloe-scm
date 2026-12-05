@@ -1,15 +1,19 @@
 package com.inloe.poc.web;
 
 import com.inloe.poc.auth.PilotUserPrincipal;
+import com.inloe.poc.persistence.TaskPage;
 import jakarta.validation.Valid;
+import java.util.List;
 import java.util.Map;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -30,6 +34,32 @@ public class TaskController {
             @Valid @RequestBody ApiDtos.CreateTaskRequest request,
             @AuthenticationPrincipal PilotUserPrincipal user) {
         return ResponseEntity.accepted().body(tasks.create(request, user));
+    }
+
+    @GetMapping
+    public TaskPage list(
+            @RequestParam(value = "page", required = false) Integer page,
+            @RequestParam(value = "size", required = false) Integer size,
+            @RequestParam(value = "state", required = false) List<String> state,
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @RequestParam(value = "from", required = false) String from,
+            @RequestParam(value = "to", required = false) String to,
+            @RequestParam(value = "keyword", required = false) String keyword,
+            @AuthenticationPrincipal PilotUserPrincipal user) {
+        return tasks.list(
+                TaskQueryParser.parse(page, size, state, projectId, from, to, keyword), user);
+    }
+
+    @ExceptionHandler(TaskQueryParser.InvalidQueryException.class)
+    public ResponseEntity<Map<String, Object>> invalidQuery(TaskQueryParser.InvalidQueryException e) {
+        return ResponseEntity.badRequest()
+                .body(Map.of("error", Map.of("code", "BAD_REQUEST", "message", e.getMessage())));
+    }
+
+    @ExceptionHandler(TaskNotFoundException.class)
+    public ResponseEntity<Map<String, Object>> notFound(TaskNotFoundException e) {
+        return ResponseEntity.status(404)
+                .body(Map.of("error", Map.of("code", "TASK_NOT_FOUND", "message", e.getMessage())));
     }
 
     @GetMapping("/{taskId}")

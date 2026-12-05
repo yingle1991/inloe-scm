@@ -135,6 +135,72 @@ test('MySQL 仓储：幂等建任务、原子迁移、审批/结果落库并可�
   assert.equal(latest.state, 'AUTHORIZED');
 });
 
+test('MySQL 仓储：审批待办过滤、游标分页与跨项目隔离', { skip: !ENABLED }, async (t) => {
+  const repository = new MySqlTaskRepository({ env });
+  const ids = [task().taskId, task().taskId, task().taskId];
+  t.after(async () => {
+    await cleanup(ids);
+    await repository.close();
+  });
+
+  const seeded = [
+    { id: ids[0], projectId: 'project_g1_a', createdBy: 'alice', at: '2026-12-05T01:00:00.000Z' },
+    { id: ids[1], projectId: 'project_g1_a', createdBy: 'bob', at: '2026-12-05T01:00:01.000Z' },
+    { id: ids[2], projectId: 'project_g1_b', createdBy: 'carol', at: '2026-12-05T01:00:02.000Z' },
+  ];
+  for (const item of seeded) {
+    await repository.createTask(task({ taskId: item.id, projectId: item.projectId, createdBy: item.createdBy }));
+    await repository.addApproval(item.id, {
+      approvalId: `apr_g1_${item.id.slice(-6)}`,
+      tool: 'inloe_result_submit',
+      level: 'T3',
+      reason: '结果入库确认',
+      requestedAt: item.at,
+      resolved: false,
+    });
+  }
+
+  const tenant = seeded[0] ? task().tenantId : '';
+  const p1Pending = await repository.listApprovals({
+    tenantId: tenant,
+    projectId: 'project_g1_a',
+    excludeCreator: 'bob',
+  });
+  assert.deepEqual(p1Pending.items.map((i) => i.approvalId), [`apr_g1_${ids[0].slice(-6)}`]);
+  assert.equal(p1Pending.items[0].createdBy, 'alice');
+
+  const page1 = await repository.listApprovals({ tenantId: tenant, projectId: 'project_g1_a', limit: 1 });
+  assert.equal(page1.hasMore, true);
+  const page2 = await repository.listApprovals({
+    tenantId: tenant,
+    projectId: 'project_g1_a',
+    limit: 1,
+    after: { requestedAt: page1.items[0].requestedAt, approvalId: page1.items[0].approvalId },
+  });
+  assert.equal(page2.hasMore, false);
+  assert.notEqual(page2.items[0].approvalId, page1.items[0].approvalId);
+  assert.deepEqual(
+    [...page1.items, ...page2.items].map((i) => i.approvalId).sort(),
+    [`apr_g1_${ids[0].slice(-6)}`, `apr_g1_${ids[1].slice(-6)}`].sort(),
+  );
+
+  const otherProject = await repository.listApprovals({ tenantId: tenant, projectId: 'project_g1_b' });
+  assert.deepEqual(otherProject.items.map((i) => i.approvalId), [`apr_g1_${ids[2].slice(-6)}`]);
+
+  const byTask = await repository.listApprovals({ tenantId: tenant, taskId: ids[1] });
+  assert.deepEqual(byTask.items.map((i) => i.approvalId), [`apr_g1_${ids[1].slice(-6)}`]);
+  assert.equal(byTask.items[0].taskId, ids[1]);
+
+  const afterTime = await repository.listApprovals({
+    tenantId: tenant,
+    requestedAfter: '2026-12-05T01:00:01.000Z',
+  });
+  assert.deepEqual(afterTime.items.map((i) => i.approvalId), [`apr_g1_${ids[2].slice(-6)}`]);
+
+  const otherTenant = await repository.listApprovals({ tenantId: 'tenant_g1_other' });
+  assert.equal(otherTenant.items.length, 0);
+});
+
 test('MySQL 仓储：任务归属原子认领、心跳续约与按任务关闭执行记录', { skip: !ENABLED }, async (t) => {
   const repository = new MySqlTaskRepository({ env });
   const ids = [task().taskId, task().taskId];

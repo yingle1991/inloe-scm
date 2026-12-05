@@ -208,7 +208,9 @@ CREATE TABLE IF NOT EXISTS bid_task (
   created_at        DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (task_id),
   UNIQUE KEY uk_task_request (client_request_id),
-  KEY idx_task_board (tenant_id, project_id, state, state_changed_at)
+  KEY idx_task_board (tenant_id, project_id, state, state_changed_at),
+  KEY idx_task_creator_time (tenant_id, created_by, created_at),
+  KEY idx_task_project_time (tenant_id, project_id, created_at)
 ) COMMENT '数字员工任务（业务状态由 INLOE 管理）';
 
 -- 兼容已存在的库：早期版本没有 result_json，初始化脚本需要可重复执行
@@ -230,6 +232,29 @@ SET @has_created_by := (
 );
 SET @ddl := IF(@has_created_by = 0,
   'ALTER TABLE bid_task ADD COLUMN created_by VARCHAR(26) NULL COMMENT ''创建人 sys_user.user_id'' AFTER client_request_id',
+  'SELECT 1');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- 兼容已存在的库：W3-F1 任务列表查询索引（新建表已内联，旧表在此补齐）
+SET @has_idx := (
+  SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = 'inloe' AND TABLE_NAME = 'bid_task' AND INDEX_NAME = 'idx_task_creator_time'
+);
+SET @ddl := IF(@has_idx = 0,
+  'ALTER TABLE bid_task ADD KEY idx_task_creator_time (tenant_id, created_by, created_at)',
+  'SELECT 1');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @has_idx := (
+  SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = 'inloe' AND TABLE_NAME = 'bid_task' AND INDEX_NAME = 'idx_task_project_time'
+);
+SET @ddl := IF(@has_idx = 0,
+  'ALTER TABLE bid_task ADD KEY idx_task_project_time (tenant_id, project_id, created_at)',
   'SELECT 1');
 PREPARE stmt FROM @ddl;
 EXECUTE stmt;
@@ -321,8 +346,33 @@ CREATE TABLE IF NOT EXISTS sys_audit_log (
   detail    JSON        NULL,
   at        DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (audit_id),
-  KEY idx_audit_tenant_time (tenant_id, at)
+  KEY idx_audit_tenant_time (tenant_id, at),
+  KEY idx_audit_action_time (tenant_id, action, at),
+  KEY idx_audit_object_time (tenant_id, object, at)
 ) COMMENT '审计日志（七项基线：谁/何时/对什么/做什么/依据/结果/为什么）';
+
+-- 兼容已存在的库：W3-F1 审计查询索引（新建表已内联，旧表在此补齐）
+SET @has_idx := (
+  SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = 'inloe' AND TABLE_NAME = 'sys_audit_log' AND INDEX_NAME = 'idx_audit_action_time'
+);
+SET @ddl := IF(@has_idx = 0,
+  'ALTER TABLE sys_audit_log ADD KEY idx_audit_action_time (tenant_id, action, at)',
+  'SELECT 1');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @has_idx := (
+  SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = 'inloe' AND TABLE_NAME = 'sys_audit_log' AND INDEX_NAME = 'idx_audit_object_time'
+);
+SET @ddl := IF(@has_idx = 0,
+  'ALTER TABLE sys_audit_log ADD KEY idx_audit_object_time (tenant_id, object, at)',
+  'SELECT 1');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
 -- ---------------------------------------------------------------------------
 -- 网关运行态组（W2-A1；与 db/migrations/20261205_runtime_state.sql 保持一致）
@@ -336,6 +386,7 @@ CREATE TABLE IF NOT EXISTS gw_task (
   task_type         VARCHAR(48)  NOT NULL COMMENT '任务类型',
   agent_profile     VARCHAR(64)  NOT NULL COMMENT '数字员工标识',
   client_request_id VARCHAR(64)  NULL COMMENT '幂等键；同一租户内唯一',
+  created_by        VARCHAR(64)  NULL COMMENT '创建人（业务侧用户标识，用于审批自审排除）',
   state             VARCHAR(24)  NOT NULL COMMENT '九态',
   state_changed_at  DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   approval_required TINYINT(1)   NOT NULL DEFAULT 0,
@@ -377,9 +428,33 @@ CREATE TABLE IF NOT EXISTS gw_task_approval (
   created_at      DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at      DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   PRIMARY KEY (approval_id),
-  KEY idx_gw_approval_task (task_id, status, requested_at)
+  KEY idx_gw_approval_task (task_id, status, requested_at),
+  KEY idx_gw_approval_pending_time (status, requested_at, approval_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
   COMMENT='网关运行态审批';
+
+-- 兼容已存在的库：W3-G1 审批待办查询所需列与索引
+SET @has_col := (
+  SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = 'inloe' AND TABLE_NAME = 'gw_task' AND COLUMN_NAME = 'created_by'
+);
+SET @ddl := IF(@has_col = 0,
+  'ALTER TABLE gw_task ADD COLUMN created_by VARCHAR(64) NULL AFTER client_request_id',
+  'SELECT 1');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @has_idx := (
+  SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = 'inloe' AND TABLE_NAME = 'gw_task_approval' AND INDEX_NAME = 'idx_gw_approval_pending_time'
+);
+SET @ddl := IF(@has_idx = 0,
+  'ALTER TABLE gw_task_approval ADD KEY idx_gw_approval_pending_time (status, requested_at, approval_id)',
+  'SELECT 1');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
 CREATE TABLE IF NOT EXISTS gw_task_event (
   event_id   VARCHAR(48) NOT NULL COMMENT '形如 evt_<task>_<seq>',

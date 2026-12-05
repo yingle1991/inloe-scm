@@ -18,7 +18,10 @@ public class TaskAccessGuard {
     }
 
     public TaskAccess requireView(String taskId, PilotUserPrincipal user) {
-        TaskAccess access = access(taskId);
+        return requireView(access(taskId), user);
+    }
+
+    public TaskAccess requireView(TaskAccess access, PilotUserPrincipal user) {
         if (!user.tenantId().equals(access.tenantId())) {
             deny();
         }

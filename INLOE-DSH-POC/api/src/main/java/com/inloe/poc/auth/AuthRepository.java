@@ -35,7 +35,7 @@ public class AuthRepository {
         return users.stream().findFirst();
     }
 
-    public void recordFailure(String username, int maxFailedAttempts, int lockMinutes) {
+    public boolean recordFailure(String username, int maxFailedAttempts, int lockMinutes) {
         Timestamp lockedUntil = Timestamp.from(Instant.now().plus(lockMinutes, ChronoUnit.MINUTES));
         jdbc.update(
                 """
@@ -47,6 +47,13 @@ public class AuthRepository {
                 maxFailedAttempts,
                 lockedUntil,
                 username);
+        return jdbc.query(
+                        "SELECT locked_until IS NOT NULL AND locked_until > CURRENT_TIMESTAMP(3) FROM sys_user WHERE username = ?",
+                        (rs, rowNum) -> rs.getBoolean(1),
+                        username)
+                .stream()
+                .findFirst()
+                .orElse(false);
     }
 
     public void recordSuccess(String username) {

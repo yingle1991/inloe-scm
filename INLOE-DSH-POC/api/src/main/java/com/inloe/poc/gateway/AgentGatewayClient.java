@@ -19,14 +19,19 @@ import org.springframework.web.client.RestClient;
 public class AgentGatewayClient {
 
     private final RestClient client;
+    private final RestClient detailClient;
 
     public AgentGatewayClient(GatewayProperties props) {
-        Duration timeout = Duration.ofSeconds(props.timeoutSeconds());
+        this.client = build(props.baseUrl(), Duration.ofSeconds(props.timeoutSeconds()));
+        this.detailClient = build(props.baseUrl(), Duration.ofSeconds(props.detailTimeoutSeconds()));
+    }
+
+    private static RestClient build(String baseUrl, Duration timeout) {
         HttpClient httpClient = HttpClient.newBuilder().connectTimeout(timeout).build();
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
         factory.setReadTimeout(timeout);
-        this.client = RestClient.builder()
-                .baseUrl(props.baseUrl())
+        return RestClient.builder()
+                .baseUrl(baseUrl)
                 .requestFactory(factory)
                 .defaultHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
                 .build();
@@ -41,18 +46,54 @@ public class AgentGatewayClient {
                 .body(Map.class);
     }
 
-    public Map<String, Object> createTask(ApiDtos.CreateTaskRequest request, String tenantId) {
-        return client.post()
+    public Map<String, Object> createTask(ApiDtos.CreateTaskRequest request, String tenantId, String createdBy) {
+        RestClient.RequestBodySpec spec = client.post()
                 .uri("/internal/agent/tasks")
+                .header("x-inloe-tenant", tenantId);
+        if (createdBy != null) {
+            spec = spec.header("x-inloe-creator", createdBy);
+        }
+        return spec.body(request).retrieve().body(Map.class);
+    }
+
+    public Map<String, Object> listApprovals(
+            String tenantId, String projectId, String cursor, int limit, String excludeCreator) {
+        return client.get()
+                .uri(builder -> {
+                    builder.path("/internal/agent/approvals")
+                            .queryParam("tenantId", tenantId)
+                            .queryParam("limit", limit);
+                    if (projectId != null) {
+                        builder.queryParam("projectId", projectId);
+                    }
+                    if (excludeCreator != null) {
+                        builder.queryParam("excludeCreator", excludeCreator);
+                    }
+                    if (cursor != null) {
+                        builder.queryParam("cursor", cursor);
+                    }
+                    return builder.build();
+                })
                 .header("x-inloe-tenant", tenantId)
-                .body(request)
                 .retrieve()
                 .body(Map.class);
     }
 
     public Map<String, Object> getTask(String taskId, String tenantId) {
-        return client.get()
+        return detailClient.get()
                 .uri("/internal/agent/tasks/{id}", taskId)
+                .header("x-inloe-tenant", tenantId)
+                .retrieve()
+                .body(Map.class);
+    }
+
+    public Map<String, Object> listTaskApprovals(String tenantId, String taskId) {
+        return detailClient.get()
+                .uri(builder -> builder.path("/internal/agent/approvals")
+                        .queryParam("tenantId", tenantId)
+                        .queryParam("taskId", taskId)
+                        .queryParam("limit", 50)
+                        .build())
                 .header("x-inloe-tenant", tenantId)
                 .retrieve()
                 .body(Map.class);

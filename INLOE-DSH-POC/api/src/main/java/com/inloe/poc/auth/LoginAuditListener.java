@@ -31,7 +31,8 @@ public class LoginAuditListener {
         }
         try {
             repository.recordSuccess(user.username());
-            repository.auditLogin(user.username(), "LOGIN_SUCCEEDED", "{\"source\":\"form-login\"}");
+            repository.auditLogin(user.username(), "LOGIN_SUCCEEDED",
+                    "{\"source\":\"form-login\",\"result\":\"SUCCESS\"}");
         } catch (RuntimeException e) {
             log.warn("login success bookkeeping failed for {}: {}", user.username(), e.getMessage());
         }
@@ -42,11 +43,16 @@ public class LoginAuditListener {
         String username = event.getAuthentication() == null ? "unknown" : event.getAuthentication().getName();
         try {
             if (event.getException() instanceof BadCredentialsException) {
-                repository.recordFailure(username, props.maxFailedAttempts(), props.lockMinutes());
-                repository.auditLogin(username, "LOGIN_FAILED", "{\"source\":\"form-login\"}");
+                boolean locked = repository.recordFailure(username, props.maxFailedAttempts(), props.lockMinutes());
+                repository.auditLogin(username, "LOGIN_FAILED",
+                        "{\"source\":\"form-login\",\"result\":\"FAILED\",\"reason\":\"BAD_CREDENTIALS\"}");
+                if (locked) {
+                    repository.auditLogin(username, "LOGIN_LOCKED",
+                            "{\"result\":\"FAILED\",\"reason\":\"LOCKED\",\"lockMinutes\":" + props.lockMinutes() + "}");
+                }
             } else {
                 repository.auditLogin(username, "LOGIN_REJECTED",
-                        "{\"reason\":\"" + event.getException().getClass().getSimpleName() + "\"}");
+                        "{\"result\":\"FAILED\",\"reason\":\"" + event.getException().getClass().getSimpleName() + "\"}");
             }
         } catch (RuntimeException e) {
             log.warn("login failure bookkeeping failed for {}: {}", username, e.getMessage());

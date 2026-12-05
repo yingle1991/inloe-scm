@@ -98,6 +98,29 @@ class FileUploadServiceTest {
     }
 
     @Test
+    void adminReadsTenantFilesButNotOtherTenant() {
+        byte[] content = "abcd".getBytes(StandardCharsets.UTF_8);
+        String fileId = String.valueOf(service.presign(submitter("project_001"), request(content, "a.pdf")).get("fileId"));
+
+        assertThat(service.get(admin(), fileId).get("fileId")).isEqualTo(fileId);
+        assertThatThrownBy(() -> service.get(approver(), fileId))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> service.get(admin("tenant_002"), fileId))
+                .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    void adminPresignRequiresProject() {
+        assertThatThrownBy(() -> service.presign(admin(), request("abcd".getBytes(StandardCharsets.UTF_8), "a.pdf", null)))
+                .isInstanceOfSatisfying(FileApiException.class, e -> {
+                    assertThat(e.status()).isEqualTo(400);
+                    assertThat(e.code()).isEqualTo("PROJECT_REQUIRED");
+                });
+        assertThat(service.presign(admin(), request("abcd".getBytes(StandardCharsets.UTF_8), "a.pdf", "project_101"))
+                .get("storageKey")).asString().startsWith("tenant_001/project_101/_incoming/");
+    }
+
+    @Test
     void completeRejectsOtherSubmitterAndMissingObject() {
         byte[] content = "abcd".getBytes(StandardCharsets.UTF_8);
         String fileId = String.valueOf(service.presign(submitter("project_001"), request(content, "a.pdf")).get("fileId"));
@@ -133,6 +156,15 @@ class FileUploadServiceTest {
     private static PilotUserPrincipal approver() {
         return new PilotUserPrincipal(
                 "u_approver", "approver1", "x", "审批人", "tenant_001", "project_001", "APPROVER", true, null);
+    }
+
+    private static PilotUserPrincipal admin() {
+        return admin("tenant_001");
+    }
+
+    private static PilotUserPrincipal admin(String tenantId) {
+        return new PilotUserPrincipal(
+                "u_admin", "admin", "x", "管理员", tenantId, null, "ADMIN", true, null);
     }
 
     private static ObjectStorageProperties props() {

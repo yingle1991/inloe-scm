@@ -73,6 +73,7 @@ public class WorkbenchController {
             .msg { padding: 11px 14px; border-radius: 9px; font-size: 13px; line-height: 1.5; }
             .msg.error { background: #fff1f0; color: #a3281d; border: 1px solid #f3ceca; }
             .msg.ok { background: #eefaf5; color: #12664f; border: 1px solid #c9ecdf; }
+            .msg.warn { background: #fff5e0; color: #8a5a00; border: 1px solid #f0dcb4; }
             table { width: 100%; border-collapse: collapse; font-size: 14px; }
             th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid #edf2f0; vertical-align: middle; }
             th { color: #6b817c; font-weight: 500; font-size: 13px; }
@@ -90,6 +91,8 @@ public class WorkbenchController {
             dt { color: #6b817c; }
             dd { margin: 0; font-weight: 600; word-break: break-all; }
             .hint { color: #6b817c; font-size: 13px; line-height: 1.7; margin: 10px 0 0; }
+            .event { padding: 7px 0; border-bottom: 1px dashed #e3ece9; font-size: 13px; }
+            .event:last-child { border-bottom: 0; }
             .approval { border: 1px solid #e3ebe8; border-radius: 11px; padding: 14px 16px; margin-top: 12px; }
             .approval p { margin: 6px 0; font-size: 14px; }
             .tag { display: inline-block; background: #eef2f1; color: #4f6a64; border-radius: 6px; padding: 1px 7px; font-size: 12px; }
@@ -200,6 +203,8 @@ public class WorkbenchController {
         try {
             snapshot = tasks.get(taskId, user);
             access = persistence.findTaskAccess(taskId).orElse(null);
+        } catch (TaskNotFoundException e) {
+            return html(errorPage("任务不存在", message(e), user, csrfToken), HttpServletResponse.SC_NOT_FOUND);
         } catch (Exception e) {
             return html(errorPage("任务详情加载失败", message(e), user, csrfToken), HttpServletResponse.SC_OK);
         }
@@ -235,6 +240,10 @@ public class WorkbenchController {
                     __APPROVALS__
                   </section>
                   <section class="card">
+                    <h2>最近事件</h2>
+                    __EVENTS__
+                  </section>
+                  <section class="card">
                     <h2>分析结果</h2>
                     <pre>__RESULT__</pre>
                   </section>
@@ -256,8 +265,9 @@ public class WorkbenchController {
                         "__LAST_EVENT__", esc(str(snapshot.get("lastEventId"))),
                         "__ERROR_CODE__", esc(str(snapshot.get("errorCode"))),
                         "__CANCEL_FORM__", cancelForm(taskId, snapshot, access, user, csrfToken),
-                        "__DETAIL_MESSAGE__", "",
+                        "__DETAIL_MESSAGE__", detailNotice(snapshot),
                         "__APPROVALS__", approvals(taskId, snapshot, access, user, csrfToken),
+                        "__EVENTS__", events(snapshot),
                         "__RESULT__", result(snapshot)));
         return html(html);
     }
@@ -411,11 +421,44 @@ public class WorkbenchController {
                 .replace("__CSRF_TOKEN__", esc(token.getToken()));
     }
 
+    private static String detailNotice(Map<String, Object> snapshot) {
+        if (!Boolean.TRUE.equals(snapshot.get("degraded"))) {
+            return "";
+        }
+        String reason = str(snapshot.get("degradedReason"));
+        String label = "GATEWAY_UNREACHABLE".equals(reason) ? "网关不可达" : "网关暂不可用";
+        return "<p class=\"msg warn\">" + esc(label)
+                + "，当前展示本地最近投影；待审批明细暂不可查，可稍后刷新。</p>";
+    }
+
+    private static String events(Map<String, Object> snapshot) {
+        if (!(snapshot.get("events") instanceof List<?> list) || list.isEmpty()) {
+            return "<p class=\"hint\">暂无本地事件。</p>";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> event)) {
+                continue;
+            }
+            sb.append("<div class=\"event\"><span class=\"tag\">#")
+                    .append(esc(str(event.get("seq"))))
+                    .append("</span> <strong>")
+                    .append(esc(str(event.get("type"))))
+                    .append("</strong> <span class=\"hint\">")
+                    .append(esc(str(event.get("at"))))
+                    .append("</span></div>");
+        }
+        return sb.toString();
+    }
+
     private static String approvals(
             String taskId, Map<String, Object> snapshot, TaskAccess access,
             PilotUserPrincipal user, CsrfToken token) {
         if (!(snapshot.get("approvals") instanceof List<?> list) || list.isEmpty()) {
-            return "<p class=\"hint\">暂无审批记录。</p>";
+            boolean available = !Boolean.FALSE.equals(snapshot.get("approvalsAvailable"));
+            return available
+                    ? "<p class=\"hint\">暂无审批记录。</p>"
+                    : "<p class=\"hint\">网关暂不可用，待审批明细暂不可查。</p>";
         }
         boolean approver = "APPROVER".equals(user.role()) || "ADMIN".equals(user.role());
         boolean notCreator = access == null || access.createdBy() == null

@@ -189,6 +189,33 @@ export INLOE_DRAIN_TIMEOUT_MS=30000      # SIGTERM 后等待在途任务的上�
 - 本地 MinIO：`docker compose -f deploy/docker-compose.object-storage.yml up -d`（凭据走环境变量），冒烟 `api/scripts/object-storage-smoke.sh`；实测 2MB/20MB 预签名直传、下载、HEAD 与 hash/类型校验，异常自动删除，过期 URL 403；Java 测试 21 项（17 通过 / 4 项 MinIO 门控）。
 - 说明与限制见 [docs/W2-D2-对象存储PoC.md](docs/W2-D2-对象存储PoC.md)。
 
+### 4.9 任务列表查询（W3-F1）
+
+- `GET /api/tasks`：分页查询本地 `bid_task` 投影，不依赖网关在线；支持 `page/size/state/projectId/from/to/keyword`，`size` 上限 100。
+- 数据范围在服务端收敛：管理员本租户全部；审批人本租户本项目；提交人本租户本项目且仅本人创建；非管理员未绑定项目或指定其他项目返回 403。
+- 存量库执行 `db/migrations/20261206_w3_query_indexes.sql`（可重复执行）补任务/审计查询索引；契约与分页用例见 `docs/W3-Tickets.md` 的 W3-F1 验证记录。
+- 角色 × 动作 × 数据范围的完整规则见 [docs/W3-权限矩阵.md](docs/W3-权限矩阵.md)；越权统一 403，未投影任务与无权任务表现一致。
+
+### 4.10 审计查询（W3-E2）
+
+- 所有审计 `detail` 固定包含 `result`（`SUCCESS`/`FAILED`），失败附带 `reason`；动作覆盖登录成功/失败/锁定/登出、任务创建/审批/取消、文件预签名与上传校验。
+- `GET /api/audit`：`page/size/actor/action/object/from/to`；管理员查本租户全部，其他角色只能查本人（传他人 `actor` 返回 403）；`action` 大小写不敏感，非法参数 400。
+- 审计不含文件正文、模型输入原文或密钥；查询走参数化 SQL，按 `at DESC` 排序，每页上限 100。契约见 `docs/openapi.json` 的 `listAuditLogs`。
+
+### 4.11 审批待办（W3-G1）
+
+- `GET /api/approvals`：APPROVER 固定本人项目且排除本人创建的任务；ADMIN 可跨项目（可选 `projectId`）；`limit` 上限 100，`cursor` 翻页。网关内部接口另支持 `status`、`excludeCreator`、`requestedAfter`。
+- 待办直读网关 `GET /internal/agent/approvals`，Java 不做本地缓存或双写；网关不可达返回 502 `GW_UNREACHABLE`，不会用空列表冒充“无待办”。`waitingMinutes` 由 Java 按 `requestedAt` 计算。
+- 返回字段：`approvalId/taskId/projectId/taskType/taskState/tool/level/reason/requestedAt/waitingMinutes`。
+- 存量库执行 `db/migrations/20261207_w3_approvals.sql`（可重复执行）补 `gw_task.created_by` 与待办索引；建任务可选请求头 `x-inloe-creator` 记录创建人。角色范围见 [docs/W3-权限矩阵.md](docs/W3-权限矩阵.md)。
+
+### 4.12 任务详情降级（W3-F2）
+
+- `GET /api/tasks/{taskId}` 以本地投影为准：`bid_task` + 最近 50 条 `bid_task_event` + 本地已决审批 + `result_json`；未投影返回 404 `TASK_NOT_FOUND`。
+- 终态任务只读本地，不访问网关；非终态以 2s 超时刷新网关快照，按 `stateChangedAt` 较新者同步，本地较新时只记 warn、不反向覆盖网关运行态。
+- 网关不可达时 HTTP 仍为 200，响应带 `degraded=true`、`degradedReason=GATEWAY_UNREACHABLE`、`approvalsAvailable=false`；待审批明细经内部审批接口按 `taskId` 获取，已决审批始终来自本地。
+- 工作台详情展示降级横幅、审批不可查提示与最近事件；“刷新状态/取消/审批”行为不变。
+
 ## 5. 内部 API
 
 | 接口 | 方法 | 说明 |
@@ -199,6 +226,7 @@ export INLOE_DRAIN_TIMEOUT_MS=30000      # SIGTERM 后等待在途任务的上�
 | /internal/agent/tasks/{id}/cancel | POST | 取消 |
 | /internal/agent/tasks/{id}/approve | POST | 提交审批，`approvalId` 幂等 |
 | /internal/agent/sessions/{id} | GET | 会话元信息 |
+| /internal/agent/approvals | GET | 审批待办查询（租户必填，可选项目/状态/创建人排除/时间/游标） |
 | /healthz | GET | 存活检查：实例 ID、Pod 名、进程数 |
 | /readyz | GET | 就绪检查：恢复完成、MySQL、Redis、进程池、draining |
 | /internal/agent/tasks/{id}/events | GET | SSE 事件流，支持 `Last-Event-ID`/`afterSeq`；`format=json&afterSeq=N` 返回补拉快照 |

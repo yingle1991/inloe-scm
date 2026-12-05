@@ -36,6 +36,7 @@ function mapTask(row) {
     taskType: row.task_type,
     agentProfile: row.agent_profile,
     clientRequestId: row.client_request_id,
+    createdBy: row.created_by ?? null,
     state: row.state,
     stateChangedAt: toIso(row.state_changed_at),
     approvalRequired: Boolean(row.approval_required),
@@ -167,11 +168,11 @@ export class MySqlTaskRepository {
       await conn.beginTransaction();
       await conn.execute(
         `INSERT INTO gw_task
-          (task_id, tenant_id, project_id, task_type, agent_profile, client_request_id, state,
+          (task_id, tenant_id, project_id, task_type, agent_profile, client_request_id, created_by, state,
            state_changed_at, approval_required, tool_allowlist, knowledge_scope, deadline_at,
            timeout_at, tool_call_count, input, result, error_code, session_ref,
            owner_instance_id, owner_heartbeat_at, version)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
         [
           task.taskId,
           task.tenantId,
@@ -179,6 +180,7 @@ export class MySqlTaskRepository {
           task.taskType,
           task.agentProfile,
           task.clientRequestId ?? null,
+          task.createdBy ?? null,
           task.state,
           toSqlDate(task.stateChangedAt),
           task.approvalRequired ? 1 : 0,
@@ -512,6 +514,70 @@ export class MySqlTaskRepository {
       params,
     );
     return rows.map(mapTask);
+  }
+
+  async listApprovals({
+    tenantId,
+    projectId = null,
+    taskId = null,
+    status = 'PENDING',
+    excludeCreator = null,
+    requestedAfter = null,
+    after = null,
+    limit = 20,
+  } = {}) {
+    const pool = await this.#pool();
+    const where = ['t.tenant_id = ?', 'a.status = ?'];
+    const params = [tenantId, status];
+    if (projectId) {
+      where.push('t.project_id = ?');
+      params.push(projectId);
+    }
+    if (taskId) {
+      where.push('a.task_id = ?');
+      params.push(taskId);
+    }
+    if (excludeCreator) {
+      where.push('(t.created_by IS NULL OR t.created_by <> ?)');
+      params.push(excludeCreator);
+    }
+    if (requestedAfter) {
+      where.push('a.requested_at > ?');
+      params.push(toSqlDate(requestedAfter));
+    }
+    if (after) {
+      where.push('(a.requested_at > ? OR (a.requested_at = ? AND a.approval_id > ?))');
+      const at = toSqlDate(after.requestedAt);
+      params.push(at, at, after.approvalId);
+    }
+    params.push(Number(limit) + 1);
+    const [rows] = await pool.execute(
+      `SELECT a.approval_id, a.task_id, a.tool_name, a.approval_level, a.reason,
+              a.requested_at, t.project_id, t.task_type, t.state AS task_state, t.created_by
+         FROM gw_task_approval a
+         JOIN gw_task t ON t.task_id = a.task_id
+        WHERE ${where.join(' AND ')}
+        ORDER BY a.requested_at ASC, a.approval_id ASC
+        LIMIT ?`,
+      params,
+    );
+    const hasMore = rows.length > limit;
+    const page = hasMore ? rows.slice(0, limit) : rows;
+    return {
+      items: page.map((row) => ({
+        approvalId: row.approval_id,
+        taskId: row.task_id,
+        projectId: row.project_id,
+        taskType: row.task_type,
+        taskState: row.task_state,
+        tool: row.tool_name,
+        level: row.approval_level,
+        reason: row.reason ?? null,
+        requestedAt: toIso(row.requested_at),
+        createdBy: row.created_by ?? null,
+      })),
+      hasMore,
+    };
   }
 
   async countActive(tenantId) {

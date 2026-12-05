@@ -1,9 +1,13 @@
 package com.inloe.poc.files;
 
 import com.inloe.poc.auth.PilotUserPrincipal;
+import com.inloe.poc.persistence.TaskPersistence;
 import com.inloe.poc.web.ApiDtos;
 import jakarta.validation.Valid;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -25,24 +29,59 @@ import org.springframework.web.bind.annotation.RestController;
 @ConditionalOnProperty(prefix = "inloe.object-storage", name = "enabled", havingValue = "true")
 public class FileController {
 
-    private final FileUploadService files;
+    private static final Logger log = LoggerFactory.getLogger(FileController.class);
 
-    public FileController(FileUploadService files) {
+    private final FileUploadService files;
+    private final TaskPersistence persistence;
+
+    public FileController(FileUploadService files, TaskPersistence persistence) {
         this.files = files;
+        this.persistence = persistence;
     }
 
     @PostMapping("/presign")
     public Map<String, Object> presign(
             @Valid @RequestBody ApiDtos.PresignRequest request,
             @AuthenticationPrincipal PilotUserPrincipal user) {
-        return files.presign(user, request);
+        Map<String, Object> response = files.presign(user, request);
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("projectId", request.projectId());
+        detail.put("filename", request.filename());
+        detail.put("sizeBytes", request.sizeBytes());
+        detail.put("contentType", request.contentType());
+        detail.put("result", "SUCCESS");
+        audit(user, "FILE_PRESIGNED", String.valueOf(response.get("fileId")), detail);
+        return response;
     }
 
     @PostMapping("/{fileId}/complete")
     public Map<String, Object> complete(
             @PathVariable String fileId,
             @AuthenticationPrincipal PilotUserPrincipal user) {
-        return files.complete(user, fileId);
+        try {
+            Map<String, Object> response = files.complete(user, fileId);
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("status", response.get("status"));
+            detail.put("sizeBytes", response.get("sizeBytes"));
+            detail.put("result", "SUCCESS");
+            audit(user, "FILE_READY", fileId, detail);
+            return response;
+        } catch (FileApiException e) {
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("code", e.code());
+            detail.put("result", "FAILED");
+            detail.put("reason", e.code());
+            audit(user, "FILE_READY", fileId, detail);
+            throw e;
+        }
+    }
+
+    private void audit(PilotUserPrincipal user, String action, String object, Map<String, Object> detail) {
+        try {
+            persistence.recordAudit(user.tenantId(), user.userId(), "HUMAN", action, object, detail);
+        } catch (RuntimeException e) {
+            log.warn("audit {} of {} failed: {}", action, object, e.getMessage());
+        }
     }
 
     @GetMapping("/{fileId}")

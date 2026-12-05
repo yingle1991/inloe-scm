@@ -29,6 +29,7 @@ inloe:
     base-url: ${INLOE_GATEWAY_URL:http://127.0.0.1:8090}
     tenant-id: ${INLOE_TENANT:tenant_001}
     timeout-seconds: 10
+    detail-timeout-seconds: ${INLOE_GATEWAY_DETAIL_TIMEOUT_SECONDS:2}
   object-storage:
     enabled: ${INLOE_OBJECT_STORAGE_ENABLED:false}
     endpoint: ${INLOE_OBJECT_STORAGE_ENDPOINT:http://127.0.0.1:9000}

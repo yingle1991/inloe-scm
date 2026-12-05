@@ -1,21 +1,45 @@
 /**
  * DSH Gateway HTTP 服务
  * 实现文档 4.2 的六个内部接口 + 文件接入 + SSE 事件流 + 审批应答。
- * 零第三方依赖，Node 18+ 即可跑。
+ * 默认内存仓储；INLOE_STATE_STORE=mysql 时动态加载 mysql2。
  */
 import http from 'node:http';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
-import { TaskStore, GatewayError } from './tasks.mjs';
+import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { TaskStore } from './tasks.mjs';
+import { GatewayError } from './errors.mjs';
+import { createTaskRepository } from './store/index.mjs';
 import { TaskEventBus } from './events.mjs';
+import { RedisBroadcaster } from './broadcast/redis.mjs';
 import { S, isTerminal } from './stateMachine.mjs';
 import { assertTenant, assertProject, resolveToolAllowlist, assertAgentProfile } from './auth.mjs';
 import { LIMITS } from '../../plugins/inloe-demo-plugin/src/sandbox.mjs';
 import { loadScopeForTask, validateTaskFiles, writeFileOwner, writeScopeForTask } from './scope.mjs';
 
-const JSON_LIMIT = 4 * 1024 * 1024;
+// JSON 承载文件文本，按 10MB 文件转义后约 2 倍预留
+const JSON_LIMIT = 32 * 1024 * 1024;
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+// MySQL 不可用时必须显式 503，不能把连接错误混成 500 或静默成功
+const DB_UNAVAILABLE_CODES = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'ENOTFOUND',
+  'EHOSTUNREACH',
+  'EPIPE',
+  'PROTOCOL_CONNECTION_LOST',
+  'ER_ACCESS_DENIED_ERROR',
+  'ER_BAD_DB_ERROR',
+  'ER_CON_COUNT_ERROR',
+  'ER_SERVER_SHUTDOWN',
+  'ER_QUERY_INTERRUPTED',
+]);
+
+function isDbUnavailable(err) {
+  return err?.code === 'GW_DB_UNAVAILABLE' || DB_UNAVAILABLE_CODES.has(err?.code);
+}
 
 function positiveInt(value, fallback) {
   const n = Number(value);
@@ -53,6 +77,16 @@ function send(res, status, body) {
   res.end(data);
 }
 
+function readAfterSeq(url) {
+  const raw = url.searchParams.get('afterSeq');
+  if (raw == null || raw === '') return undefined;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 0) {
+    throw new GatewayError('GW_BAD_REQUEST', 400, 'afterSeq 必须是非负整数');
+  }
+  return value;
+}
+
 export function createGateway({
   runtime,
   storageRoot = path.resolve(process.cwd(), 'data/files'),
@@ -62,61 +96,126 @@ export function createGateway({
   maxActiveTasksPerTenant = positiveInt(process.env.INLOE_MAX_ACTIVE_TASKS_PER_TENANT, 8),
   maxToolCallsPerTask = positiveInt(process.env.INLOE_MAX_TOOL_CALLS_PER_TASK, 16),
   maxDeadlineMs = positiveInt(process.env.INLOE_MAX_DEADLINE_MS, DAY_MS),
+  stateStore = process.env.INLOE_STATE_STORE ?? 'memory',
+  repository = null,
+  dbEnv = process.env,
+  redisUrl = process.env.INLOE_REDIS_URL ?? null,
+  instanceId = process.env.INLOE_INSTANCE_ID ?? null,
+  broadcaster = null,
+  resultRoot = process.env.INLOE_RESULT_ROOT ?? path.resolve(process.cwd(), 'data/results'),
+  recoverOnStart = false,
 } = {}) {
-  const bus = new TaskEventBus();
+  const taskRepository = repository ?? createTaskRepository({ mode: stateStore, env: dbEnv });
+  const busInstanceId = instanceId ?? `gw_${process.pid}_${randomUUID().replace(/-/g, '').slice(0, 8)}`;
+  const eventBroadcaster = broadcaster ?? (
+    redisUrl ? new RedisBroadcaster({ url: redisUrl, instanceId: busInstanceId }) : null
+  );
+  const bus = new TaskEventBus({
+    repository: taskRepository,
+    broadcaster: eventBroadcaster,
+    instanceId: busInstanceId,
+  });
   const taskTimeouts = new Map();
+  const taskExecutions = new Map();
   const store = new TaskStore({
     bus,
-    onTransition(task, _from, to) {
+    repository: taskRepository,
+    async onTransition(task, _from, to) {
       if (!isTerminal(to)) return;
       const timer = taskTimeouts.get(task.taskId);
       if (timer) clearTimeout(timer);
       taskTimeouts.delete(task.taskId);
+      const executionId = taskExecutions.get(task.taskId);
+      if (!executionId) return;
+      const endedAt = new Date().toISOString();
+      // 取消/超时且进程仍存活：先记取消时间，等进程真正退出后由 onProcessExit 收口，
+      // 使 cancel_requested_at → process_exited_at 反映真实取消时延。
+      const liveProcess =
+        (to === S.TIMEOUT || to === S.CANCELLED) &&
+        Boolean(runtime.onProcessExit) &&
+        Boolean(task.sessionRef) &&
+        Boolean(runtime.pidFor?.(task.sessionRef));
+      if (liveProcess) {
+        try {
+          await taskRepository.markCancelRequested(executionId, endedAt);
+        } catch (err) {
+          console.error('[gateway] markCancelRequested', err.code ?? err.message);
+        }
+        return;
+      }
+      taskExecutions.delete(task.taskId);
+      try {
+        await taskRepository.finishExecution(executionId, {
+          endedAt,
+          exitCode: to === S.COMPLETED ? 0 : 1,
+          cancelRequestedAt: to === S.TIMEOUT || to === S.CANCELLED ? endedAt : null,
+          processExitedAt: endedAt,
+        });
+      } catch (err) {
+        console.error('[gateway] finishExecution', err.code ?? err.message);
+      }
     },
   });
   const pendingApprovals = new Map();
   const executions = new Map();
   const taskScopes = new Map();
 
-  function armTaskTimeout(task) {
+  // 超时/取消时统一处理未决审批：先落库为拒绝，返回唤醒函数。
+  // 唤醒必须等终态落库后再执行，否则运行时可能抢先写入失败结果，导致终态迁移非法。
+  async function rejectPendingApprovals(task, reason) {
+    const notify = [];
+    for (const approval of task.approvals) {
+      if (approval.resolved) continue;
+      await store.resolveApproval(task.taskId, {
+        approvalId: approval.approvalId,
+        decision: 'reject',
+        reviewerId: 'system',
+        reason,
+      });
+      const resolver = pendingApprovals.get(approval.approvalId);
+      pendingApprovals.delete(approval.approvalId);
+      if (resolver) notify.push(() => resolver({ decision: 'reject', reviewerId: 'system', reason }));
+    }
+    return notify;
+  }
+
+  // 恢复时沿用落库的 timeout_at，避免重启把截止时间重新往后推
+  function resolveTimeoutAt(task) {
+    const stored = task.timeoutAt ? Date.parse(task.timeoutAt) : NaN;
+    if (Number.isFinite(stored)) return stored;
+    const deadline = task.deadlineAt ? Date.parse(task.deadlineAt) : NaN;
+    return Number.isFinite(deadline) ? deadline : Date.now() + taskTimeoutMs;
+  }
+
+  async function armTaskTimeout(task) {
     if (taskTimeouts.has(task.taskId)) return;
-    const requested = task.deadlineAt ? Date.parse(task.deadlineAt) : NaN;
-    const timeoutAt = Number.isFinite(requested) ? requested : Date.now() + taskTimeoutMs;
-    task.timeoutAt = new Date(timeoutAt).toISOString();
-    const timer = setTimeout(() => onTaskTimeout(task.taskId), Math.max(0, timeoutAt - Date.now()));
+    const timeoutAt = resolveTimeoutAt(task);
+    const timeoutAtIso = new Date(timeoutAt).toISOString();
+    const saved = await store.setTimeoutAt(task.taskId, timeoutAtIso);
+    task.timeoutAt = saved.timeoutAt ?? timeoutAtIso;
+    const timer = setTimeout(() => {
+      onTaskTimeout(task.taskId).catch((err) => console.error('[gateway] timeout handler', err.code ?? err.message));
+    }, Math.max(0, timeoutAt - Date.now()));
     timer.unref?.();
     taskTimeouts.set(task.taskId, timer);
   }
 
-  function onTaskTimeout(taskId) {
+  async function onTaskTimeout(taskId) {
     const timer = taskTimeouts.get(taskId);
     if (timer) clearTimeout(timer);
     taskTimeouts.delete(taskId);
-    const task = store.tasks.get(taskId);
+    const task = await store.get(taskId);
     if (!task || isTerminal(task.state)) return;
     if (![S.QUEUED, S.RUNNING, S.WAITING_APPROVAL].includes(task.state)) return;
 
-    for (const approval of task.approvals) {
-      if (approval.resolved) continue;
-      approval.resolved = true;
-      approval.decision = 'reject';
-      approval.reviewerId = 'system';
-      approval.reason = '任务超时，自动拒绝';
-      approval.resolvedAt = new Date().toISOString();
-      const resolver = pendingApprovals.get(approval.approvalId);
-      pendingApprovals.delete(approval.approvalId);
-      resolver?.({ decision: 'reject', reviewerId: 'system', reason: '任务超时' });
-      bus.emit(taskId, 'APPROVAL_RESOLVED', {
-        approvalId: approval.approvalId,
-        decision: 'reject',
-        reviewerId: 'system',
-        reason: approval.reason,
-      });
-    }
+    const notify = await rejectPendingApprovals(task, '任务超时，自动拒绝');
 
-    store.transition(taskId, S.TIMEOUT, { errorCode: 'GW_TASK_TIMEOUT' });
-    bus.emit(taskId, 'ERROR_RAISED', { code: 'GW_TASK_TIMEOUT', message: `任务超过截止时间 ${task.timeoutAt}` });
-    if (task.sessionRef) runtime.cancel?.(task.sessionRef, 'timeout');
+    await store.transition(taskId, S.TIMEOUT, { errorCode: 'GW_TASK_TIMEOUT' });
+    await store.emit(taskId, 'ERROR_RAISED', { code: 'GW_TASK_TIMEOUT', message: `任务超过截止时间 ${task.timeoutAt}` });
+    for (const fn of notify) fn();
+    // 排队中的任务还没有 sessionRef，按 taskId 让进程池出队/终止；旧运行时退化为会话级取消
+    if (runtime.cancelTask) runtime.cancelTask(taskId, 'timeout');
+    else if (task.sessionRef) runtime.cancel?.(task.sessionRef, 'timeout');
   }
 
   function resolveDeadlineAt(raw) {
@@ -131,16 +230,39 @@ export function createGateway({
     return new Date(ts).toISOString();
   }
 
+  // 真实 DSH 在会话建立时回调 onSessionStart；mock 不回调，由 runTask 兜底，保证执行记录不缺失
+  async function registerExecution(taskId, sessionId, startedAt = new Date().toISOString()) {
+    if (taskExecutions.has(taskId)) return;
+    const executionId = `exec_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const pid = runtime.pidFor?.(sessionId) ?? runtime.pid ?? null;
+    taskExecutions.set(taskId, executionId);
+    try {
+      await taskRepository.startExecution({
+        executionId,
+        taskId,
+        sessionRef: sessionId,
+        runtime: runtime.name,
+        pid,
+        startedAt,
+      });
+    } catch (err) {
+      console.error('[gateway] startExecution', err.code ?? err.message);
+    }
+  }
+
   const ctxFor = (task) => ({
     task,
     emit(type, payload) {
-      return bus.emit(task.taskId, type, payload);
+      return store.emit(task.taskId, type, payload);
     },
     async tool(name, args) {
-      task.toolCallCount += 1;
-      const started = bus.emit(task.taskId, 'TOOL_CALL_STARTED', { toolName: name, toolLevel: levelOf(name), caller: task.agentProfile });
+      // 审批可能由另一条 HTTP 请求完成；调用工具前刷新任务，避免用旧 approvals 快照误拒 T3
+      const current = await store.get(task.taskId);
+      Object.assign(task, current);
+      task.toolCallCount = await store.incrementToolCall(task.taskId);
+      const started = await store.emit(task.taskId, 'TOOL_CALL_STARTED', { toolName: name, toolLevel: levelOf(name), caller: task.agentProfile });
       if (task.toolCallCount > maxToolCallsPerTask) {
-        bus.emit(task.taskId, 'TOOL_CALL_ENDED', {
+        await store.emit(task.taskId, 'TOOL_CALL_ENDED', {
           toolName: name,
           toolLevel: levelOf(name),
           ok: false,
@@ -158,7 +280,7 @@ export function createGateway({
           scope: taskScopes.get(task.taskId) ?? null,
           approvalResolved: task.approvals.some((a) => a.resolved && a.decision === 'approve'),
         });
-        bus.emit(task.taskId, 'TOOL_CALL_ENDED', {
+        await store.emit(task.taskId, 'TOOL_CALL_ENDED', {
           toolName: name,
           toolLevel: out.level,
           durationMs: out.durationMs,
@@ -167,7 +289,7 @@ export function createGateway({
         });
         return out.output;
       } catch (err) {
-        bus.emit(task.taskId, 'TOOL_CALL_ENDED', {
+        await store.emit(task.taskId, 'TOOL_CALL_ENDED', {
           toolName: name,
           toolLevel: levelOf(name),
           ok: false,
@@ -177,52 +299,188 @@ export function createGateway({
         throw err;
       }
     },
-    awaitApproval({ tool, level, reason }) {
+    async awaitApproval({ tool, level, reason }) {
       // 任务已超时/取消后，DSH 侧可能仍发起审批：直接拒绝，禁止终态迁出
-      if (isTerminal(task.state)) {
-        throw new GatewayError('GW_TASK_TERMINAL', 409, `任务已进入终态 ${task.state}，拒绝新的审批请求`);
+      const current = await store.get(task.taskId);
+      if (isTerminal(current.state)) {
+        throw new GatewayError('GW_TASK_TERMINAL', 409, `任务已进入终态 ${current.state}，拒绝新的审批请求`);
       }
       const approvalId = `apr_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
       const promise = new Promise((resolve) => pendingApprovals.set(approvalId, resolve));
-      store.addApproval(task.taskId, { approvalId, tool, level, reason, requestedAt: new Date().toISOString(), resolved: false });
-      store.transition(task.taskId, S.WAITING_APPROVAL);
+      const approval = await store.addApproval(task.taskId, {
+        approvalId,
+        tool,
+        level,
+        reason,
+        requestedAt: new Date().toISOString(),
+        resolved: false,
+      });
+      task.approvals.push(approval);
+      const updated = await store.transition(task.taskId, S.WAITING_APPROVAL);
+      Object.assign(task, updated);
       return { approvalId, promise };
     },
-    setResult(result) {
+    async setResult(result) {
       return store.setResult(task.taskId, result);
     },
-    setSessionRef(ref) {
+    async setSessionRef(ref) {
       return store.setSessionRef(task.taskId, ref);
     },
-    onSessionStart(sessionId) {
+    async countToolCall() {
+      task.toolCallCount = await store.incrementToolCall(task.taskId);
+      return task.toolCallCount;
+    },
+    async onSessionStart(sessionId) {
       // 会话一建立就登记，超时/取消才能在轮次结束前中止等待或回收进程
-      store.setSessionRef(task.taskId, sessionId);
-      executions.set(sessionId, { sessionId, taskId: task.taskId, startedAt: new Date().toISOString() });
+      const startedAt = new Date().toISOString();
+      executions.set(sessionId, { sessionId, taskId: task.taskId, startedAt });
+      await store.setSessionRef(task.taskId, sessionId);
+      await registerExecution(task.taskId, sessionId, startedAt);
     },
   });
 
   async function runTask(taskId) {
-    const task = store.get(taskId);
     try {
+      let task = await store.get(taskId);
       if (isTerminal(task.state)) return;
-      store.transition(taskId, S.RUNNING);
+      task = await store.transition(taskId, S.RUNNING);
+      const startedAt = new Date().toISOString();
       const exec = await runtime.start(ctxFor(task));
-      executions.set(exec.sessionId, { sessionId: exec.sessionId, taskId, startedAt: new Date().toISOString() });
-      store.setSessionRef(taskId, exec.sessionId);
-      bus.emit(taskId, 'AGENT_STEP_STARTED', { step: 'runtime-attached', sessionId: exec.sessionId });
+      executions.set(exec.sessionId, { sessionId: exec.sessionId, taskId, startedAt });
+      await store.setSessionRef(taskId, exec.sessionId);
+      await registerExecution(taskId, exec.sessionId, startedAt);
+      await store.emit(taskId, 'AGENT_STEP_STARTED', { step: 'runtime-attached', sessionId: exec.sessionId });
     } catch (err) {
       // 超时/取消已写入终态并上报过 ERROR_RAISED，迟到的运行时失败不再重复推进
-      const current = store.get(taskId);
+      const current = await store.get(taskId);
       if (isTerminal(current.state)) return;
       // 运行时侧的等待超时可能早于网关计时器毫秒级触发，统一收敛为 TIMEOUT
       if (err.code === 'GW_TASK_TIMEOUT') {
-        onTaskTimeout(taskId);
+        await onTaskTimeout(taskId);
         return;
       }
       const code = err.code ?? 'GW_UPSTREAM_ERROR';
-      bus.emit(taskId, 'ERROR_RAISED', { code, message: err.message });
-      if (!isTerminal(store.get(taskId).state)) store.transition(taskId, S.FAILED, { errorCode: code });
+      await store.emit(taskId, 'ERROR_RAISED', { code, message: err.message });
+      const latest = await store.get(taskId);
+      if (!isTerminal(latest.state)) await store.transition(taskId, S.FAILED, { errorCode: code });
     }
+  }
+
+  // 结果原子写的临时文件：`.<name>.<pid>.<hex>.tmp`，进程崩溃后可能残留
+  async function cleanupResultTempFiles() {
+    let entries;
+    try {
+      entries = await readdir(resultRoot, { withFileTypes: true });
+    } catch (err) {
+      if (err.code !== 'ENOENT') console.error('[gateway] cleanup temp scan', err.code ?? err.message);
+      return 0;
+    }
+    let removed = 0;
+    for (const entry of entries) {
+      if (!entry.isFile() || !/^\..+\.\d+\.[0-9a-f]+\.tmp$/.test(entry.name)) continue;
+      try {
+        await rm(path.join(resultRoot, entry.name), { force: true });
+        removed += 1;
+      } catch (err) {
+        console.error('[gateway] cleanup temp file', entry.name, err.code ?? err.message);
+      }
+    }
+    return removed;
+  }
+
+  // DSH 进程真正退出后收口执行记录：取消/超时任务在此才写入 process_exited_at，
+  // 同时丢弃已进终态任务迟到的结果文件，避免被后续查询误读。
+  async function onRuntimeProcessExit(info) {
+    const executionId = taskExecutions.get(info.taskId);
+    if (executionId) {
+      taskExecutions.delete(info.taskId);
+      try {
+        await taskRepository.finishExecution(executionId, {
+          endedAt: info.processExitedAt ?? new Date().toISOString(),
+          exitCode: info.exitCode ?? (info.signal ? null : 0),
+          cancelRequestedAt: info.cancelRequestedAt ?? null,
+          processExitedAt: info.processExitedAt ?? null,
+        });
+      } catch (err) {
+        console.error('[gateway] finishExecution(exit)', err.code ?? err.message);
+      }
+    }
+    try {
+      const task = await store.get(info.taskId);
+      if (!task || (task.state !== S.CANCELLED && task.state !== S.TIMEOUT)) return;
+      await rm(path.join(resultRoot, `${path.basename(info.taskId)}.json`), { force: true });
+    } catch (err) {
+      console.error('[gateway] discard late result', err.code ?? err.message);
+    }
+  }
+
+  if (runtime && 'onProcessExit' in runtime) runtime.onProcessExit = onRuntimeProcessExit;
+
+  // 重启恢复：只处理未终结任务；RUNNING/待审批不自动重跑，避免重复调用模型与重复计费
+  async function recoverTasks() {
+    const summary = { scanned: 0, requeued: [], timedOut: [], failed: [], executionsClosed: 0, tempFilesRemoved: 0 };
+    const unfinished = await taskRepository.listUnfinished();
+    summary.scanned = unfinished.length;
+    try {
+      summary.executionsClosed = await taskRepository.closeOpenExecutions(new Date().toISOString());
+    } catch (err) {
+      console.error('[gateway] closeOpenExecutions', err.code ?? err.message);
+    }
+
+    for (const task of unfinished) {
+      try {
+        if (task.state === S.AUTHORIZED || task.state === S.QUEUED) {
+          let current = task;
+          if (current.state === S.AUTHORIZED) current = await store.transition(current.taskId, S.QUEUED);
+          if (resolveTimeoutAt(current) <= Date.now()) {
+            await onTaskTimeout(current.taskId);
+            summary.timedOut.push(current.taskId);
+            continue;
+          }
+          // 新进程没有建任务时的内存 scope，重新入队前从磁盘加载，避免工具侧误判越界
+          if (!taskScopes.has(current.taskId)) {
+            const scope = await loadScopeForTask(current.taskId, scopeRoot);
+            if (scope) taskScopes.set(current.taskId, scope);
+          }
+          await armTaskTimeout(current);
+          await store.emit(current.taskId, 'TASK_STATE_CHANGED', {
+            from: current.state,
+            to: current.state,
+            recovered: true,
+            reason: 'GATEWAY_RESTART_REQUEUED',
+          });
+          setImmediate(() => {
+            runTask(current.taskId).catch((err) => console.error('[gateway] recovered runTask', err.code ?? err.message));
+          });
+          summary.requeued.push(current.taskId);
+          continue;
+        }
+
+        if (task.state === S.WAITING_APPROVAL) {
+          for (const approval of task.approvals) {
+            if (approval.resolved) continue;
+            await store.resolveApproval(task.taskId, {
+              approvalId: approval.approvalId,
+              decision: 'reject',
+              reviewerId: 'system',
+              reason: '网关重启，未决审批自动失效',
+            });
+          }
+        }
+        await store.transition(task.taskId, S.FAILED, { errorCode: 'GW_RECOVERED_ORPHAN' });
+        await store.emit(task.taskId, 'ERROR_RAISED', {
+          code: 'GW_RECOVERED_ORPHAN',
+          message: `网关重启，${task.state} 任务的原运行进程已丢失，无法自动恢复；如需重跑请新建任务`,
+          previousState: task.state,
+        });
+        summary.failed.push(task.taskId);
+      } catch (err) {
+        console.error('[gateway] recover task', task.taskId, err.code ?? err.message);
+      }
+    }
+
+    summary.tempFilesRemoved = await cleanupResultTempFiles();
+    return summary;
   }
 
   const server = http.createServer(async (req, res) => {
@@ -231,7 +489,8 @@ export function createGateway({
 
     try {
       if (req.method === 'GET' && p === '/healthz') {
-        return send(res, 200, { ok: true, runtime: runtime.name, tasks: store.list().length });
+        const tasks = await store.list();
+        return send(res, 200, { ok: true, runtime: runtime.name, tasks: tasks.length });
       }
 
       // 文件接入（POC 用 JSON 承载内容，生产改为对象存储直传）
@@ -272,7 +531,10 @@ export function createGateway({
         const allowlist = resolveToolAllowlist(body.context?.toolAllowlist);
 
         // 幂等重放不再校验文件与截止时间（可能已被清理/时间已过）；新任务在入队前完成校验
-        const willReplay = Boolean(body.clientRequestId) && store.byRequestId.has(body.clientRequestId);
+        const existing = body.clientRequestId
+          ? await store.findByRequestId(body.tenantId, body.clientRequestId)
+          : null;
+        const willReplay = Boolean(existing);
         const input = body.input ?? {};
         const deadlineAt = willReplay ? null : resolveDeadlineAt(body.context?.deadlineAt);
         const fileIds = willReplay
@@ -286,7 +548,7 @@ export function createGateway({
 
         // 租户并发配额：只统计未进入终态的任务
         if (!willReplay) {
-          const active = store.list({ tenantId: body.tenantId }).filter((t) => !isTerminal(t.state)).length;
+          const active = (await store.list({ tenantId: body.tenantId })).filter((t) => !isTerminal(t.state)).length;
           if (active >= maxActiveTasksPerTenant) {
             throw new GatewayError(
               'GW_QUOTA_EXCEEDED',
@@ -296,23 +558,25 @@ export function createGateway({
           }
         }
 
-        const { task, replayed } = store.create({
+        let { task, replayed } = await store.create({
           ...body,
           input: { ...input, fileIds },
           context: { ...(body.context ?? {}), toolAllowlist: allowlist, deadlineAt },
         });
         if (!replayed) {
           taskScopes.set(task.taskId, await writeScopeForTask({ task, fileIds, scopeRoot }));
-          store.transition(task.taskId, S.AUTHORIZED);
-          store.transition(task.taskId, S.QUEUED);
-          armTaskTimeout(task);
-          setImmediate(() => runTask(task.taskId));
+          task = await store.transition(task.taskId, S.AUTHORIZED);
+          task = await store.transition(task.taskId, S.QUEUED);
+          await armTaskTimeout(task);
+          setImmediate(() => {
+            runTask(task.taskId).catch((err) => console.error('[gateway] runTask', err.code ?? err.message));
+          });
         } else {
           if (!taskScopes.has(task.taskId)) {
             const scope = await loadScopeForTask(task.taskId, scopeRoot);
             if (scope) taskScopes.set(task.taskId, scope);
           }
-          if (!isTerminal(task.state)) armTaskTimeout(task);
+          if (!isTerminal(task.state)) await armTaskTimeout(task);
         }
         return send(res, replayed ? 200 : 202, {
           taskId: task.taskId,
@@ -324,7 +588,8 @@ export function createGateway({
 
       let m = p.match(/^\/internal\/agent\/tasks\/([^/]+)$/);
       if (req.method === 'GET' && m) {
-        const task = store.get(m[1]);
+        const task = await store.get(m[1]);
+        const lastSeq = await bus.lastSeq(task.taskId);
         return send(res, 200, {
           taskId: task.taskId,
           state: task.state,
@@ -338,24 +603,26 @@ export function createGateway({
           toolCallCount: task.toolCallCount,
           errorCode: task.errorCode,
           result: task.result,
-          lastEventId: `evt_${task.taskId}_${String(bus.lastSeq(task.taskId)).padStart(6, '0')}`,
+          lastEventId: `evt_${task.taskId}_${String(lastSeq).padStart(6, '0')}`,
         });
       }
 
       m = p.match(/^\/internal\/agent\/tasks\/([^/]+)\/events$/);
       if (req.method === 'GET' && m) {
-        const task = store.get(m[1]);
+        const task = await store.get(m[1]);
+        const afterSeq = readAfterSeq(url);
         // JSON 形态：供业务侧落库/断点补拉使用；SSE 形态走下面的流式分支
         if (url.searchParams.get('format') === 'json') {
-          const afterSeq = Number(url.searchParams.get('afterSeq') ?? 0) || 0;
-          const lastSeq = bus.lastSeq(task.taskId);
+          const cursor = afterSeq ?? 0;
+          const lastSeq = await bus.lastSeq(task.taskId);
           return send(res, 200, {
             taskId: task.taskId,
             state: task.state,
-            events: bus.history(task.taskId, { afterSeq }),
+            events: await bus.history(task.taskId, { afterSeq: cursor }),
             lastEventId: `evt_${task.taskId}_${String(lastSeq).padStart(6, '0')}`,
           });
         }
+        const lastEventId = req.headers['last-event-id'] ?? url.searchParams.get('lastEventId');
         res.writeHead(200, {
           'content-type': 'text/event-stream; charset=utf-8',
           'cache-control': 'no-cache',
@@ -363,37 +630,49 @@ export function createGateway({
           'x-accel-buffering': 'no',
         });
         res.write(`: connected ${task.taskId}\n\n`);
-        const lastEventId = req.headers['last-event-id'] ?? url.searchParams.get('lastEventId');
-        const unsubscribe = bus.subscribe(
+
+        let closed = false;
+        let unsubscribe = () => {};
+        const hb = setInterval(() => {
+          if (!closed) res.write(': hb\n\n');
+        }, 15000);
+        req.on('close', () => {
+          closed = true;
+          clearInterval(hb);
+          unsubscribe();
+        });
+
+        unsubscribe = await bus.subscribe(
           task.taskId,
           (evt) => {
+            if (closed) return;
             res.write(`id: ${evt.eventId}\n`);
             res.write(`event: ${evt.type}\n`);
             res.write(`data: ${JSON.stringify(evt)}\n\n`);
           },
-          { lastEventId },
+          { lastEventId, afterSeq },
         );
-        const hb = setInterval(() => res.write(': hb\n\n'), 15000);
-        req.on('close', () => {
-          clearInterval(hb);
-          unsubscribe();
-        });
+        if (closed) unsubscribe();
         return undefined;
       }
 
       m = p.match(/^\/internal\/agent\/tasks\/([^/]+)\/cancel$/);
       if (req.method === 'POST' && m) {
-        const task = store.get(m[1]);
+        let task = await store.get(m[1]);
         if (!isTerminal(task.state)) {
-          store.transition(task.taskId, S.CANCELLED);
-          if (task.sessionRef) runtime.cancel?.(task.sessionRef, 'cancelled');
+          // 先自动拒绝未决审批，终态落库后再唤醒运行时侧等待，避免被失败结果抢先
+          const notify = await rejectPendingApprovals(task, '任务取消，自动拒绝');
+          task = await store.transition(task.taskId, S.CANCELLED);
+          for (const fn of notify) fn();
+          if (runtime.cancelTask) runtime.cancelTask(task.taskId, 'cancelled');
+          else if (task.sessionRef) runtime.cancel?.(task.sessionRef, 'cancelled');
         }
         return send(res, 200, { taskId: task.taskId, state: task.state });
       }
 
       m = p.match(/^\/internal\/agent\/tasks\/([^/]+)\/approve$/);
       if (req.method === 'POST' && m) {
-        const task = store.get(m[1]);
+        let task = await store.get(m[1]);
         const body = await readBody(req);
         if (!body.approvalId || !body.decision) {
           throw new GatewayError('GW_BAD_REQUEST', 400, 'approvalId 与 decision 必填');
@@ -406,35 +685,67 @@ export function createGateway({
         if (existing?.resolved) {
           return send(res, 200, { taskId: task.taskId, state: task.state, replayed: true });
         }
-        store.resolveApproval(task.taskId, body);
+        // 取消/超时与审批并发时，终态已落库：拒绝迟到的批准，禁止把任务迁出终态
+        if (isTerminal(task.state)) {
+          throw new GatewayError('GW_TASK_TERMINAL', 409, `任务已进入终态 ${task.state}，拒绝审批`);
+        }
+        const resolved = await store.resolveApproval(task.taskId, body);
+        if (resolved.replayed) {
+          return send(res, 200, { taskId: task.taskId, state: task.state, replayed: true });
+        }
         const resolver = pendingApprovals.get(body.approvalId);
         pendingApprovals.delete(body.approvalId);
-        if (task.state === S.WAITING_APPROVAL) store.transition(task.taskId, S.RUNNING);
+        // 审批处理期间任务可能已被取消：以最新状态为准，不再迁出终态
+        const latest = await store.get(task.taskId);
+        task = latest.state === S.WAITING_APPROVAL ? await store.transition(task.taskId, S.RUNNING) : latest;
         resolver?.({ decision: body.decision, reviewerId: body.reviewerId, reason: body.reason });
-        return send(res, 200, { taskId: task.taskId, state: store.get(task.taskId).state });
+        return send(res, 200, { taskId: task.taskId, state: task.state });
       }
 
       m = p.match(/^\/internal\/agent\/sessions\/([^/]+)$/);
       if (req.method === 'GET' && m) {
         const exec = executions.get(m[1]);
         if (!exec) throw new GatewayError('GW_SESSION_NOT_FOUND', 404, `会话不存在：${m[1]}`);
+        const lastSeq = await bus.lastSeq(exec.taskId);
         return send(res, 200, {
           ...exec,
-          eventCount: bus.history(exec.taskId).length,
-          lastEventId: `evt_${exec.taskId}_${String(bus.lastSeq(exec.taskId)).padStart(6, '0')}`,
+          eventCount: (await bus.history(exec.taskId)).length,
+          lastEventId: `evt_${exec.taskId}_${String(lastSeq).padStart(6, '0')}`,
         });
       }
 
       throw new GatewayError('GW_NOT_FOUND', 404, `未实现的路由：${req.method} ${p}`);
     } catch (err) {
-      const status = err.status ?? 500;
-      const code = err.code ?? 'GW_INTERNAL_ERROR';
+      const dbDown = err.status == null && isDbUnavailable(err);
+      const status = dbDown ? 503 : (err.status ?? 500);
+      const code = dbDown ? 'GW_DB_UNAVAILABLE' : (err.code ?? 'GW_INTERNAL_ERROR');
       if (status >= 500) console.error('[gateway]', code, err.message);
-      return send(res, status, { error: { code, message: err.message } });
+      return send(res, status, {
+        error: {
+          code,
+          message: dbDown ? '状态存储不可用，请稍后重试' : err.message,
+        },
+      });
     }
   });
 
-  server.gateway = { bus, store, executions };
+  // 启动恢复异步执行；监听前由入口 await ready，避免恢复扫描与新请求并发
+  const recovery = recoverOnStart ? recoverTasks() : Promise.resolve(null);
+  recovery.catch(() => {}); // 由调用方 await ready 获取真实错误，避免出现未消费 rejection
+  server.gateway = {
+    bus,
+    store,
+    repository: taskRepository,
+    broadcaster: eventBroadcaster,
+    instanceId: busInstanceId,
+    executions,
+    ready: recovery,
+    recover: recoverTasks,
+  };
+  server.on('close', () => {
+    eventBroadcaster?.close?.();
+    taskRepository.close?.().catch((err) => console.error('[gateway] repository close', err.message));
+  });
   return server;
 }
 

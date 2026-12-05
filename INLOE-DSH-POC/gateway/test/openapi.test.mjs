@@ -20,6 +20,8 @@ const EXPECTED_OPERATIONS = [
   'post /internal/agent/tasks/{taskId}/approve',
   'get /internal/agent/tasks/{taskId}/events',
   'get /internal/agent/sessions/{sessionId}',
+  'get /api/auth/me',
+  'get /api/auth/csrf',
   'post /api/tasks',
   'get /api/tasks/{taskId}',
   'post /api/tasks/{taskId}/approve',

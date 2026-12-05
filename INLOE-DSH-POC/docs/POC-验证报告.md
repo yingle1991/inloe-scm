@@ -72,12 +72,18 @@
 | AH | 会话恢复（session/resume） | 新进程 `session/resume` 恢复历史会话后追问上一条要求 | 通过：模型准确复述上一轮用户消息（"只回复两个字：收到。不要调用任何工具。"），回放事件含完整 user/assistant 消息；脚本 `gateway/scripts/probe-resume.mjs` |
 | AI | 提示词版本化 | 模板抽到 `gateway/src/prompts/bid-review.mjs`（`bid-review/v1`），结果落盘前补齐 `promptVersion` | 通过：网关测试 8/8；`#buildPrompt` 统一走 `buildBidReviewPrompt`，`ctx.setResult` 前写入 `promptVersion` |
 | AJ | gateway-dsh 镜像与容器化 E2E | `docker build -f deploy/Dockerfile.gateway-dsh`（node:24-slim + DSH 0.2.2-rc.5 + 内置 profile patch）→ 起容器 → `probe-dsh` 握手 → `scripts/e2e-remote.mjs` 全链路 | 通过：镜像构建成功（2.39GB）；容器内模型目录列出 2 个模型；E2E 任务 COMPLETED，`clauses` 2 条、`promptVersion=bid-review/v1`、16 事件含 `RESULT_READY`，脚本结论 PASS |
-| AK | 文件沙箱策略 | 建任务时校验文件并落 scope 白名单；工具按 `sess_<taskId>` 取 scope，只允许根目录直接子文件，拒绝绝对路径/`..`/子目录/符号链接，读限 2MB/写限 1MB/结果原子写；DSH `sandbox-policy` 默认 `read-only` | 通过：`test/*.test.mjs` 42/42（12 项沙箱专项：跨项目/租户、白名单外文件、符号链接、超限、非法任务 ID、未审批写入等）；mock E2E、真实模型本地链路与容器 E2E 均 PASS（沙箱生效后结果仍正常落盘读回） |
-| AL | 任务级超时 | `context.deadlineAt`（须晚于当前、上限 `INLOE_MAX_DEADLINE_MS`，默认 24h）或 `INLOE_TASK_TIMEOUT_MS`（默认 300s）；QUEUED/RUNNING/WAITING_APPROVAL 到期转 TIMEOUT，发 `ERROR_RAISED(GW_TASK_TIMEOUT)`；在途审批自动拒绝；只中止对应会话的 `session/wait`，同进程其他任务不受影响；迟到结果与迟到审批帧均丢弃 | 通过：超时/竞态/审批等待中超时 3 项测试；本地与容器真实模型跑 3s 截止任务均转 TIMEOUT（`errorCode=GW_TASK_TIMEOUT`），同一容器内后续任务正常 COMPLETED |
+| AK | 文件沙箱策略 | 建任务时校验文件并落 scope 白名单；工具按 `sess_<taskId>` 取 scope，只允许根目录直接子文件，拒绝绝对路径/`..`/子目录/符号链接，读限 10MB/写限 1MB/结果原子写；DSH `sandbox-policy` 默认 `read-only` | 通过：`test/*.test.mjs` 42/42（12 项沙箱专项：跨项目/租户、白名单外文件、符号链接、超限、非法任务 ID、未审批写入等）；mock E2E、真实模型本地链路与容器 E2E 均 PASS（沙箱生效后结果仍正常落盘读回） |
+| AL | 任务级超时 | `context.deadlineAt`（须晚于当前、上限 `INLOE_MAX_DEADLINE_MS`，默认 24h）或 `INLOE_TASK_TIMEOUT_MS`（默认 300s）；QUEUED/RUNNING/WAITING_APPROVAL 到期转 TIMEOUT，发 `ERROR_RAISED(GW_TASK_TIMEOUT)`；在途审批自动拒绝；只中止对应会话的 `session/wait`，同进程其他任务不受影响；迟到结果与迟到审批帧均丢弃（W2-B1 起改为终止所属进程，见 AU） | 通过：超时/竞态/审批等待中超时 3 项测试；本地与容器真实模型跑 3s 截止任务均转 TIMEOUT（`errorCode=GW_TASK_TIMEOUT`），同一容器内后续任务正常 COMPLETED |
 | AM | 配额 | 租户活跃任务上限 `INLOE_MAX_ACTIVE_TASKS_PER_TENANT`（默认 8，超限 429 `GW_QUOTA_EXCEEDED`）；每任务工具调用上限 `INLOE_MAX_TOOL_CALLS_PER_TASK`（默认 16，网关 ctx 与 DSH 插件树 WeakMap 双处计数，超限 `GW_TOOL_QUOTA_EXCEEDED`） | 通过：配额 2 项测试（429 拒建、工具超限任务 FAILED 且事件带错误码）；终态任务释放额度 |
 | AN | OpenAPI 契约 | `docs/openapi.json`（OpenAPI 3.0.3）：网关 8 个内部接口 + Java 4 个对外接口，含九态/九事件枚举、错误码、SSE 帧格式、请求响应示例；Java 建任务补 `context.deadlineAt` 与网关对齐 | 通过：swagger-cli 校验 `valid`；`test/openapi.test.mjs` 5 项漂移检查（路由全覆盖、枚举与实现一致、`$ref` 可解析、路径参数、示例符合 schema），全套测试 42/42；Java `mvn package` 通过 |
 | AO | 上传文件租户归属 | 上传必须带 `x-inloe-tenant`；归属元数据落 `INLOE_FILE_OWNER_ROOT`（默认 `data/file-owners`），与内容分离；建任务校验每个 fileId 归属租户与任务租户一致；缺失/损坏元数据 fail closed | 通过：新增 4 项测试（缺租户头 403、请求体租户不一致 403、跨租户引用 403 `GW_FILE_FORBIDDEN`、无归属元数据存量文件 403）；OpenAPI 同步补 `security`、403 与错误码；全套 42/42 |
-| AP | 超时/取消补偿 | 会话一建立即登记 sessionRef，超时/取消可立即生效；中止时关闭会话，丢弃迟到事件/审批/结果；进程内无其他活跃任务时终止 DSH 进程以停止模型轮次（`INLOE_DSH_ABORT_REAP=never` 可关闭）；多任务时只中止目标会话，不误杀同进程其他任务；后续任务自动拉起新进程 | 通过：新增 3 项测试（单任务超时后进程回收且迟到帧不进入事件流、双任务只中止目标会话、`never` 策略保留进程但仍丢帧）；全套 42/42；mock E2E PASS |
+| AP | 超时/取消补偿 | 会话一建立即登记 sessionRef，超时/取消可立即生效；中止时关闭会话，丢弃迟到事件/审批/结果；进程内无其他活跃任务时终止 DSH 进程以停止模型轮次（`INLOE_DSH_ABORT_REAP=never` 可关闭）；多任务时只中止目标会话，不误杀同进程其他任务；后续任务自动拉起新进程（W2-B1 起改为每任务独立进程，见 AU） | 通过：新增 3 项测试（单任务超时后进程回收且迟到帧不进入事件流、双任务只中止目标会话、`never` 策略保留进程但仍丢帧）；全套 42/42；mock E2E PASS |
+| AQ | 任务状态 MySQL 仓储（W2-A2） | `INLOE_STATE_STORE=mysql` 切换 `MySqlTaskRepository`；任务/审批/结果落 `gw_task`、`gw_task_approval`；状态迁移行锁 + `version` 乐观锁；`clientRequestId` 唯一键幂等 | 通过：`node --test test/persistence.test.mjs`（幂等建任务、并发迁移单赢家、审批/结果落库、新仓储实例恢复）；MySQL 模式 E2E 完成 QUEUED → WAITING_APPROVAL → COMPLETED，25 事件、5 条条款、幂等复验 `replayed=true`；默认内存模式回归 42 通过 + 1 项 MySQL 用例跳过 |
+| AR | 事件持久化、SSE 断点补拉与跨副本广播（W2-A3） | `gw_task_event` 作为事实源，状态/审批/结果与事件同事务写入；事务内锁任务行分配 seq；SSE 支持 `Last-Event-ID`/`afterSeq` 从 MySQL 回放；Redis `gw:task:{id}` 只广播 eventId，订阅方按 seq 游标补拉；新增 `test/event-replay.test.mjs` | 通过：默认回归 46 通过 + 4 跳过；MySQL 事件事实源用例跨仓储实例回放 seq 连续；临时 Redis 容器下两网关共享 MySQL/Redis 双向 SSE 全量收到；MySQL 模式 E2E 25 事件、`RESULT_READY` 可回放，测试数据已清理 |
+| AS | 启动恢复、超时与审批状态重建（W2-A4） | 启动扫描 `AUTHORIZED/QUEUED/RUNNING/WAITING_APPROVAL`：未过期待办重新入队并重建超时定时器，已过期转 `TIMEOUT`；`RUNNING` 与待审批任务明确转 `FAILED`（`GW_RECOVERED_ORPHAN`），未决审批由系统拒绝；`gw_task_execution` 遗留记录按异常退出关闭；结果目录残留 `.tmp` 清理；`INLOE_RECOVER_ON_START=0` 可关闭 | 通过：`test/recovery.test.mjs` 2 项 + MySQL 仓储扫描/执行记录用例；真实进程验证 kill -9 后重启，原 RUNNING 任务转 `FAILED/GW_RECOVERED_ORPHAN`、执行记录 `exit_code=-1`；四状态播种重启：QUEUED 重新入队并完成审批闭环、过期 QUEUED 转 `TIMEOUT`、RUNNING/待审批转 `FAILED`，恢复事件均可回放；测试任务与临时目录已清理 |
+| AT | 状态外置回归与故障注入（W2-A5） | MySQL 不可用统一映射 503 `GW_DB_UNAVAILABLE`（不静默成功）；Redis 不可用时订阅降级为 MySQL 回放并按 1s 退避重连，广播失败不阻断事件提交；重复审批幂等；取消/完成并发只收敛一个终态；迁移重复执行幂等；新增 `test/fault-injection.test.mjs` | 通过：全量 58 项（52 通过 / 6 跳过 / 0 失败），MySQL+Redis 集成 14/14；MySQL 断连返回 503、Redis 断连回放 seq 无缺口、重复审批只写一条、并发终态唯一；迁移与 schema 各连跑 2 次幂等；Java 8 项与 OpenAPI 漂移检查通过；临时 Redis 已删除、四张表计数 0。详见 `docs/W2-状态外置验证记录.md` |
+| AU | 每任务 DSH 进程与有界进程池（W2-B1） | 拆分 `dshProcess.mjs`（单任务单进程 JSON-RPC、审批/事件单路由、关闭后丢迟到帧）与 `dshPool.mjs`（全局/租户并发上限、FIFO 排队、排队超时、取消出队）；`DshRuntime.start` 取槽位→initialize→prompt→wait→读结果→退出进程；超时/取消按 taskId 通知；新增 `test/process-pool.test.mjs` 与 fake DSH 夹具 | 通过：池用例 12/12（8 进程上限、租户 4 上限、完成回收、事件与审批隔离、排队/启动超时、异常退出、排队取消）；全量 67 项（61 通过 / 6 跳过 / 0 失败）；真实 DSH 握手探针 `ok`。取消只终止所属进程，迟到事件不进入已中止任务。详见 W2-Tickets B1 验证记录 |
+| AV | 取消链路与迟到帧隔离（W2-B2） | 取消/超时先自动拒绝未决审批并落终态，再中止所属进程：排队直接出队，运行中 `SIGTERM`，3s 未退出升级 `SIGKILL`；进程退出后迟到事件、审批帧与结果文件全部丢弃；`gw_task_execution` 记录 `cancel_requested_at/process_exited_at/exit_code`；终态后审批返回 409 `GW_TASK_TERMINAL`；新增 `test/cancel-chain.test.mjs` 与 ignore-SIGTERM 夹具模式 | 通过：取消链路 3/3（优雅退出 <1.5s；顽固进程约 3.4s 被 SIGKILL 且 pid 消失；8 并发取消 <5s、第 9 个任务事件不断流、取消后无迟到事件）；审批取消/竞态用例 2/2（自动拒绝 reviewer=system，并发只产生一个终态）；全量 74 项（默认 67 通过 / 7 跳过；MySQL+Redis 集成 74/74）；MySQL 取消时间按序落库且首次值不被覆盖；mock E2E PASS；真实 DSH 握手 `ok`。测试行与临时 Redis 已清理 |
 
 说明：AA 项中 `api` 镜像因 Docker Hub 拉取 `maven` 基础镜像过慢，临时用本机已有的 JDK 17 镜像装载已构建 jar 完成验证；仓库内 `Dockerfile.api` 未改动，目标环境按原文件构建。
 
@@ -115,11 +121,11 @@ E2E 实测摘要：
 | JSON-RPC 通信 | 通过 | 帧通道、`initialize` 握手（返回 serverInfo）、`session/prompt` + `turn/start` 真实轮次事件往返均已实测 |
 | 插件加载 | 通过 | 插件树挂载后，真实轮次由模型直接调用 `inloe_project_query` / `inloe_result_submit`（AD/AE 项）；T3 工具审批经 SDK 通道回到客户端 |
 | Session 持久化 | 通过 | 同一 sessionId 跨进程复用返回 `session "..." already exists`（P 项）；新进程 `session/resume` 后模型可复述前序对话（AH 项） |
-| Worker 进程管理 | 部分通过 | 进程 spawn、退出回收、按会话中止（超时/取消不误杀同进程其他任务）已实现；未做多进程并发压测 |
+| Worker 进程管理 | 通过 | W2-B1 起每任务独立 DSH 进程 + 有界进程池：8 进程并发、租户 4 上限、排队/超时/异常退出回收均有测试（AU 项）；网关强杀后的孤儿进程回收仍待补 |
 | 审批应答 | 通过 | 网关侧完整回合已跑通（E2E 第 3、4 步）；经 Java `/api/tasks/{id}/approve` 同样通过 |
 | 流式事件 | 通过 | SSE 25 事件、seq 连续、Last-Event-ID 续传逻辑已实现并有测试 |
 
-结论：**链路骨架成立，端到端契约可执行，真实模型闭环已打通**（AC 项）；插件树挂载后结构化结果可经 `inloe_result_submit` 落盘并读回（AD/AE/AG 项），SDK 会话的通用工具已通过 profile patch 关闭（AF 项），会话恢复与提示词版本化已补验（AH/AI 项），Node 24 镜像已构建并完成容器化全链路实测（AJ 项），文件沙箱、任务级超时与配额、OpenAPI 契约、上传文件租户归属、超时/取消补偿均已落地并验证（AK/AL/AM/AN/AO/AP 项）。剩余限制仅在并发任务场景：DSH SDK 无 `session/cancel`，被中止任务的轮次可能跑完；单任务场景已通过进程回收实际停止轮次，不影响契约与链路。
+结论：**链路骨架成立，端到端契约可执行，真实模型闭环已打通**（AC 项）；插件树挂载后结构化结果可经 `inloe_result_submit` 落盘并读回（AD/AE/AG 项），SDK 会话的通用工具已通过 profile patch 关闭（AF 项），会话恢复与提示词版本化已补验（AH/AI 项），Node 24 镜像已构建并完成容器化全链路实测（AJ 项），文件沙箱、任务级超时与配额、OpenAPI 契约、上传文件租户归属、超时/取消补偿均已落地并验证（AK/AL/AM/AN/AO/AP 项）。并发取消限制已由 W2-B1 的每任务独立进程解决：取消即终止所属子进程，不影响其他任务（AU 项）；W2-B2 补齐 SIGTERM→3s→SIGKILL 取消链路、批量取消与迟到帧/结果隔离（AV 项）。剩余限制为网关被强杀后的遗留子进程回收与跨实例任务归属。
 
 ## 4. 过程中发现并修复的缺陷
 
@@ -145,7 +151,7 @@ E2E 实测摘要：
 
 | 项目 | 原因 | 补验方式 |
 | --- | --- | --- |
-| 并发任务下的轮次终止 | SDK 无 `session/cancel`：多任务共用同一 DSH 进程时无法只杀一个轮次；为保证其他任务不受影响，只能关闭目标会话并丢弃迟到帧，轮次可能跑完（继续计费） | 向 DSH 提取消接口需求；或改为每任务独立 DSH 进程（以进程隔离换取消能力与资源开销） |
+| 网关强杀后的孤儿 DSH 子进程 | 每任务进程在正常结束/失败/取消时会退出，但网关被 `kill -9` 时子进程可能成为孤儿；当前不主动回收 | 记录 `gw_task_execution` 的 pid，启动恢复时按 pid/进程组清理；或引入 supervisor |
 
 ## 6. 下一步（按优先级）
 
@@ -159,4 +165,13 @@ E2E 实测摘要：
 8. ~~把 POC 接口固化为 OpenAPI 契约~~：已完成（AN 项）。`docs/openapi.json` + 漂移测试，覆盖网关内部 API 与 Java 对外 API。
 9. ~~上传文件租户归属校验~~：已完成（AO 项）。上传绑定租户、归属元数据落盘、建任务按租户校验，缺失归属 fail closed。
 10. ~~超时/取消补偿策略~~：已完成（AP 项）。会话关闭 + 迟到帧丢弃 + 无活跃会话时进程回收；并发场景保留本地中止并记录限制。
-11. 以 OpenAPI 契约进入正式工程排期；向 DSH 反馈 `session/cancel` 需求。
+11. ~~向 DSH 反馈 `session/cancel` 需求~~：已完成，上游 Discussion #14936（Ideas）。并发取消仍待上游能力或进程隔离方案。
+12. 评审已通过（2026-12-05）；以 OpenAPI 契约为基线启动正式工程排期，排期建议见 `docs/工程化排期建议.md`。
+13. ~~登录后业务工作台闭环~~：已完成（2026-12-05）。服务端渲染工作台支持登录 → 上传 → 建任务 → 审批/取消 → 结果展示；mock 与真实 DSH 均实测。真实轮次使用 `deepseek-flash`，最新复验直接上传 PDF（Tika 抽取后注入），任务 `task_7a7432546be043b0b232` 审批后 `COMPLETED`：5 条资格条件、`toolCallCount=2`、`promptVersion=bid-review/v1` 并落盘；同时补齐真实运行时 `tool/call`、`tool/result` 事件映射，工具计数与 `TOOL_CALL_*` 事件不再是 0。上传侧已支持 PDF、Word（.doc/.docx）与纯文本（≤10MB），由 Java 用 Tika 抽取文本后按原契约转交网关；PDF/DOC/DOCX 实测均可完成审批闭环，扩展名与内容不符、无文本 PDF、超限文件均返回明确提示。扫描件 OCR 不在本期范围。
+
+## 7. 评审结论
+
+- 评审时间：2026-12-05
+- 结论：通过，同意由 POC 进入正式工程排期。
+- 评审材料：`docs/POC-评审-20261205.pptx`（11 页）。
+- 遗留决策：并发取消策略、对象存储/K8s/试点容量；登录入口已明确（现有 INLOE 登录不可复用，试点本地账号已落地），集团统一身份后置，不作为本期阻塞项。

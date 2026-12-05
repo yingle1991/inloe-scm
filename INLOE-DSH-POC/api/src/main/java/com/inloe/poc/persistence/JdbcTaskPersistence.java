@@ -8,8 +8,11 @@ import java.security.MessageDigest;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,15 +39,15 @@ public class JdbcTaskPersistence implements TaskPersistence {
     }
 
     @Override
-    public void recordTask(ApiDtos.CreateTaskRequest request, Map<String, Object> gatewayResponse) {
+    public void recordTask(ApiDtos.CreateTaskRequest request, Map<String, Object> gatewayResponse, String createdBy) {
         String tenantId = request.tenantId() != null ? request.tenantId() : props.tenantId();
         boolean approvalRequired = request.context() != null && Boolean.TRUE.equals(request.context().approvalRequired());
         jdbc.update(
                 """
                 INSERT INTO bid_task
-                  (task_id, tenant_id, project_id, agent_id, task_type, client_request_id,
+                  (task_id, tenant_id, project_id, agent_id, task_type, client_request_id, created_by,
                    state, approval_required, input_digest)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON DUPLICATE KEY UPDATE
                   state = VALUES(state),
                   state_changed_at = CURRENT_TIMESTAMP(3),
@@ -56,9 +59,52 @@ public class JdbcTaskPersistence implements TaskPersistence {
                 request.agentProfile(),
                 request.taskType(),
                 request.clientRequestId(),
+                createdBy,
                 text(gatewayResponse.get("state"), "QUEUED"),
                 approvalRequired ? 1 : 0,
                 sha256(request));
+    }
+
+    @Override
+    public Optional<TaskAccess> findTaskAccess(String taskId) {
+        return jdbc.query(
+                "SELECT tenant_id, project_id, created_by FROM bid_task WHERE task_id = ?",
+                (rs, rowNum) -> new TaskAccess(
+                        rs.getString("tenant_id"),
+                        rs.getString("project_id"),
+                        rs.getString("created_by")),
+                taskId).stream().findFirst();
+    }
+
+    @Override
+    public List<TaskSummary> listTasks(String tenantId, String projectId, String createdBy, int limit) {
+        StringBuilder sql = new StringBuilder("""
+                SELECT t.task_id, t.project_id, t.task_type, t.state,
+                       DATE_FORMAT(t.created_at, '%Y-%m-%d %H:%i') AS created_at,
+                       u.username AS creator
+                FROM bid_task t
+                LEFT JOIN sys_user u ON u.user_id = t.created_by
+                WHERE t.tenant_id = ?
+                """);
+        List<Object> args = new ArrayList<>();
+        args.add(tenantId);
+        if (projectId != null) {
+            sql.append(" AND t.project_id = ?");
+            args.add(projectId);
+        }
+        if (createdBy != null) {
+            sql.append(" AND t.created_by = ?");
+            args.add(createdBy);
+        }
+        sql.append(" ORDER BY t.created_at DESC LIMIT ?");
+        args.add(limit);
+        return jdbc.query(sql.toString(), (rs, rowNum) -> new TaskSummary(
+                rs.getString("task_id"),
+                rs.getString("project_id"),
+                rs.getString("task_type"),
+                rs.getString("state"),
+                rs.getString("created_at"),
+                rs.getString("creator")), args.toArray());
     }
 
     @Override

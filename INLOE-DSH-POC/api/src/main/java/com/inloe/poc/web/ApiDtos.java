@@ -1,5 +1,10 @@
 package com.inloe.poc.web;
 
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
 import java.util.List;
 
 /**
@@ -11,22 +16,32 @@ public final class ApiDtos {
     }
 
     public record CreateTaskRequest(
-            String tenantId,
-            String projectId,
-            String taskType,
-            String agentProfile,
-            String clientRequestId,
-            Input input,
-            Context context) {
+            @NotBlank @Size(max = 26) String tenantId,
+            @NotBlank @Size(max = 26) String projectId,
+            @NotBlank @Size(max = 48) String taskType,
+            @NotBlank @Size(max = 64) String agentProfile,
+            @NotBlank @Size(max = 64) String clientRequestId,
+            @NotNull @Valid Input input,
+            @Valid Context context) {
 
-        public record Input(List<String> fileIds, String requirements) {
+        public record Input(
+                @Size(max = 64) List<String> fileIds,
+                @Size(max = 20000) String requirements) {
         }
 
-        public record Context(String knowledgeScope, Boolean approvalRequired, List<String> toolAllowlist, String deadlineAt) {
+        public record Context(
+                @Size(max = 64) String knowledgeScope,
+                Boolean approvalRequired,
+                @Size(max = 32) List<String> toolAllowlist,
+                @Size(max = 64) String deadlineAt) {
         }
     }
 
-    public record ApprovalRequest(String approvalId, String decision, String reviewerId, String reason) {
+    public record ApprovalRequest(
+            @NotBlank @Size(max = 64) String approvalId,
+            @NotBlank @Pattern(regexp = "approve|reject") String decision,
+            @Size(max = 64) String reviewerId,
+            @Size(max = 2000) String reason) {
     }
 
     public record CreateTaskResponse(String taskId, String state, boolean replayed, String eventsUrl) {

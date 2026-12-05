@@ -1,43 +1,70 @@
 /**
  * 任务存储与状态推进
  * 状态由 INLOE 管理，DSH 只上报运行事实（文档 4.4）。
+ * 状态、审批、结果与事件由仓储在同一事务内落库；提交成功后再广播。
  */
 import { randomUUID } from 'node:crypto';
-import { S, assertTransition, isTerminal } from './stateMachine.mjs';
+import { S } from './stateMachine.mjs';
 import { TaskEventBus } from './events.mjs';
+import { GatewayError } from './errors.mjs';
 
-export class GatewayError extends Error {
-  constructor(code, status, message) {
-    super(message ?? code);
-    this.code = code;
-    this.status = status;
-  }
-}
+export { GatewayError };
 
 export class TaskStore {
-  constructor({ bus = new TaskEventBus(), now = () => new Date(), onTransition } = {}) {
-    this.bus = bus;
+  constructor({ bus = null, repository, now = () => new Date(), onTransition } = {}) {
+    if (!repository) throw new Error('TaskStore 需要 repository');
+    this.bus = bus ?? new TaskEventBus({ repository });
+    this.repository = repository;
     this.now = now;
     this.onTransition = onTransition;
-    this.tasks = new Map();
-    this.byRequestId = new Map();
+    this.eventChains = new Map();
   }
 
-  create(payload) {
-    const { clientRequestId } = payload;
-    if (clientRequestId && this.byRequestId.has(clientRequestId)) {
-      return { task: this.tasks.get(this.byRequestId.get(clientRequestId)), replayed: true };
-    }
+  async #publishAll(events) {
+    for (const event of events ?? []) await this.bus.publish(event);
+  }
 
+  // 同一任务的即时事件串行落库并广播，调用方即使不 await 也能保持提交顺序
+  emit(taskId, type, payload = {}) {
+    const prev = this.eventChains.get(taskId) ?? Promise.resolve();
+    const next = prev
+      .catch(() => {})
+      .then(async () => {
+        const event = await this.repository.appendEvent(taskId, {
+          type,
+          payload,
+          at: this.now().toISOString(),
+        });
+        await this.bus.publish(event);
+        return event;
+      });
+    this.eventChains.set(taskId, next);
+    next
+      .catch((err) => console.error('[gateway] appendEvent', err.code ?? err.message))
+      .finally(() => {
+        if (this.eventChains.get(taskId) === next) this.eventChains.delete(taskId);
+      });
+    return next;
+  }
+
+  async #flush(taskId) {
+    const pending = this.eventChains.get(taskId);
+    if (pending) await pending.catch(() => {});
+  }
+
+  async create(payload) {
+    const { clientRequestId } = payload;
     const id = `task_${randomUUID().replace(/-/g, '').slice(0, 20)}`;
+    const at = this.now().toISOString();
     const task = {
       taskId: id,
       tenantId: payload.tenantId,
       projectId: payload.projectId,
       taskType: payload.taskType,
       agentProfile: payload.agentProfile,
+      clientRequestId: clientRequestId ?? null,
       state: S.CREATED,
-      stateChangedAt: this.now().toISOString(),
+      stateChangedAt: at,
       approvalRequired: Boolean(payload.context?.approvalRequired),
       toolAllowlist: payload.context?.toolAllowlist ?? [],
       knowledgeScope: payload.context?.knowledgeScope ?? 'project',
@@ -49,80 +76,74 @@ export class TaskStore {
       errorCode: null,
       sessionRef: null,
       approvals: [],
-      createdAt: this.now().toISOString(),
+      createdAt: at,
     };
 
-    this.tasks.set(id, task);
-    if (clientRequestId) this.byRequestId.set(clientRequestId, id);
-    this.bus.emit(id, 'TASK_STATE_CHANGED', { from: null, to: S.CREATED });
-    return { task, replayed: false };
+    const { task: created, replayed, events } = await this.repository.createTask(task);
+    if (!replayed) await this.#publishAll(events);
+    return { task: created, replayed };
   }
 
-  get(taskId) {
-    const t = this.tasks.get(taskId);
-    if (!t) throw new GatewayError('GW_TASK_NOT_FOUND', 404, `任务不存在：${taskId}`);
-    return t;
+  async get(taskId) {
+    return this.repository.getTask(taskId);
   }
 
-  transition(taskId, to, patch = {}) {
-    const task = this.get(taskId);
-    if (isTerminal(task.state) && task.state === to) return task;
-    assertTransition(task.state, to);
-    const from = task.state;
-    Object.assign(task, patch, { state: to, stateChangedAt: this.now().toISOString() });
-    this.bus.emit(taskId, 'TASK_STATE_CHANGED', { from, to });
-    this.onTransition?.(task, from, to);
+  async findByRequestId(tenantId, clientRequestId) {
+    if (!clientRequestId) return null;
+    return this.repository.findByRequestId(tenantId, clientRequestId);
+  }
+
+  async transition(taskId, to, patch = {}) {
+    await this.#flush(taskId);
+    const { task, from, skipped, events } = await this.repository.transition(taskId, to, patch);
+    if (skipped) return task;
+    await this.#publishAll(events);
+    await this.onTransition?.(task, from, to);
     return task;
   }
 
-  setResult(taskId, result) {
-    const task = this.get(taskId);
-    // 终态保护：任务已被取消或判超时后，迟到结果不得再推进状态（否则触发非法迁移）
-    if (isTerminal(task.state)) return task;
-    task.result = result;
-    const failed = result?.status === 'failed';
-    this.transition(taskId, failed ? S.FAILED : S.COMPLETED, {
-      errorCode: failed ? (result.errorCode ?? 'AGENT_RESULT_FAILED') : null,
-    });
-    this.bus.emit(taskId, 'RESULT_READY', result);
+  async setResult(taskId, result) {
+    await this.#flush(taskId);
+    const { task, from, skipped, events } = await this.repository.setResult(taskId, result);
+    // 终态保护：任务已被取消或判超时后，迟到结果不得再推进状态
+    if (skipped) return task;
+    await this.#publishAll(events);
+    await this.onTransition?.(task, from, task.state);
     return task;
   }
 
-  setSessionRef(taskId, sessionRef) {
-    const task = this.get(taskId);
-    task.sessionRef = sessionRef;
-    return task;
+  async setSessionRef(taskId, sessionRef) {
+    return this.repository.setSessionRef(taskId, sessionRef);
   }
 
-  addApproval(taskId, approval) {
-    const task = this.get(taskId);
-    task.approvals.push(approval);
-    this.bus.emit(taskId, 'APPROVAL_REQUIRED', approval);
-    return approval;
+  async setTimeoutAt(taskId, timeoutAt) {
+    return this.repository.setTimeoutAt(taskId, timeoutAt);
   }
 
-  resolveApproval(taskId, { approvalId, decision, reviewerId, reason }) {
-    const task = this.get(taskId);
-    const approval = task.approvals.find((a) => a.approvalId === approvalId);
-    if (!approval) throw new GatewayError('GW_APPROVAL_NOT_FOUND', 404, `审批不存在：${approvalId}`);
-    if (approval.resolved) return approval;
-    approval.resolved = true;
-    approval.decision = decision;
-    approval.reviewerId = reviewerId ?? 'unknown';
-    approval.reason = reason ?? '';
-    approval.resolvedAt = this.now().toISOString();
-    this.bus.emit(taskId, 'APPROVAL_RESOLVED', {
+  async incrementToolCall(taskId) {
+    return this.repository.incrementToolCall(taskId);
+  }
+
+  async addApproval(taskId, approval) {
+    await this.#flush(taskId);
+    const { approval: stored, events } = await this.repository.addApproval(taskId, approval);
+    await this.#publishAll(events);
+    return stored;
+  }
+
+  async resolveApproval(taskId, { approvalId, decision, reviewerId, reason }) {
+    await this.#flush(taskId);
+    const { approval, replayed, events } = await this.repository.resolveApproval(taskId, {
       approvalId,
       decision,
-      reviewerId: approval.reviewerId,
-      reason: approval.reason,
+      reviewerId,
+      reason,
     });
-    return approval;
+    if (!replayed) await this.#publishAll(events);
+    return { approval, replayed };
   }
 
-  list({ tenantId, projectId } = {}) {
-    return [...this.tasks.values()].filter(
-      (t) => (!tenantId || t.tenantId === tenantId) && (!projectId || t.projectId === projectId),
-    );
+  async list({ tenantId, projectId } = {}) {
+    return this.repository.list({ tenantId, projectId });
   }
 }

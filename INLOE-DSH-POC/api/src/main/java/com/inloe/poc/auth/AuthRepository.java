@@ -1,0 +1,130 @@
+package com.inloe.poc.auth;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Optional;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+/**
+ * 试点账号的持久化。登录失败计数与锁定只在这里改，避免多处并发写覆盖。
+ */
+@Repository
+public class AuthRepository {
+
+    private final JdbcTemplate jdbc;
+
+    public AuthRepository(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    public Optional<PilotUserPrincipal> findByUsername(String username) {
+        List<PilotUserPrincipal> users = jdbc.query(
+                """
+                SELECT user_id, username, password_hash, display_name, tenant_id, project_id,
+                       role, status, locked_until
+                FROM sys_user
+                WHERE username = ?
+                """,
+                (rs, rowNum) -> mapUser(rs),
+                username);
+        return users.stream().findFirst();
+    }
+
+    public void recordFailure(String username, int maxFailedAttempts, int lockMinutes) {
+        Timestamp lockedUntil = Timestamp.from(Instant.now().plus(lockMinutes, ChronoUnit.MINUTES));
+        jdbc.update(
+                """
+                UPDATE sys_user
+                SET failed_attempts = failed_attempts + 1,
+                    locked_until = CASE WHEN failed_attempts + 1 >= ? THEN ? ELSE locked_until END
+                WHERE username = ?
+                """,
+                maxFailedAttempts,
+                lockedUntil,
+                username);
+    }
+
+    public void recordSuccess(String username) {
+        jdbc.update(
+                """
+                UPDATE sys_user
+                SET failed_attempts = 0,
+                    locked_until = NULL,
+                    last_login_at = CURRENT_TIMESTAMP(3)
+                WHERE username = ?
+                """,
+                username);
+    }
+
+    public void upsertAccount(
+            String userId,
+            String username,
+            String passwordHash,
+            String displayName,
+            String tenantId,
+            String projectId,
+            String role) {
+        jdbc.update(
+                """
+                INSERT INTO sys_user
+                  (user_id, username, password_hash, display_name, tenant_id, project_id, role, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE')
+                ON DUPLICATE KEY UPDATE
+                  password_hash = VALUES(password_hash),
+                  display_name = VALUES(display_name),
+                  tenant_id = VALUES(tenant_id),
+                  project_id = VALUES(project_id),
+                  role = VALUES(role),
+                  status = 'ACTIVE'
+                """,
+                userId,
+                username,
+                passwordHash,
+                displayName,
+                tenantId,
+                projectId,
+                role);
+    }
+
+    public void auditLogin(String username, String action, String detail) {
+        String tenantId = jdbc.query(
+                "SELECT tenant_id FROM sys_user WHERE username = ?",
+                (rs, rowNum) -> rs.getString(1),
+                username).stream().findFirst().orElse("unknown");
+        jdbc.update(
+                """
+                INSERT INTO sys_audit_log
+                  (audit_id, tenant_id, actor, actor_type, action, object, detail, at)
+                VALUES (?, ?, ?, 'HUMAN', ?, 'AUTH', ?, CURRENT_TIMESTAMP(3))
+                """,
+                newId(),
+                tenantId,
+                username,
+                action,
+                detail);
+    }
+
+    private static PilotUserPrincipal mapUser(ResultSet rs) throws SQLException {
+        Timestamp lockedUntil = rs.getTimestamp("locked_until");
+        return new PilotUserPrincipal(
+                rs.getString("user_id"),
+                rs.getString("username"),
+                rs.getString("password_hash"),
+                rs.getString("display_name"),
+                rs.getString("tenant_id"),
+                rs.getString("project_id"),
+                rs.getString("role"),
+                "ACTIVE".equalsIgnoreCase(rs.getString("status")),
+                lockedUntil == null ? null : lockedUntil.toInstant());
+    }
+
+    private static String newId() {
+        String hex = java.util.UUID.randomUUID().toString().replace("-", "");
+        return "aud_" + hex.substring(0, 22);
+    }
+}

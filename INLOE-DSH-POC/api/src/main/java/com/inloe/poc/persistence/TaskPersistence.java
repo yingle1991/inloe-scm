@@ -1,14 +1,20 @@
 package com.inloe.poc.persistence;
 
 import com.inloe.poc.web.ApiDtos;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * 业务侧落库边界：网关是运行事实来源，Java 负责投影成业务数据。
  */
 public interface TaskPersistence {
 
-    void recordTask(ApiDtos.CreateTaskRequest request, Map<String, Object> gatewayResponse);
+    void recordTask(ApiDtos.CreateTaskRequest request, Map<String, Object> gatewayResponse, String createdBy);
+
+    Optional<TaskAccess> findTaskAccess(String taskId);
+
+    List<TaskSummary> listTasks(String tenantId, String projectId, String createdBy, int limit);
 
     void syncSnapshot(String taskId, Map<String, Object> snapshot);
 

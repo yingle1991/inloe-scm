@@ -57,14 +57,14 @@ public class TaskEventStreamer {
         });
     }
 
-    public synchronized void start(String taskId) {
+    public synchronized void start(String taskId, String tenantId) {
         Future<?> running = streams.get(taskId);
         if (running != null && !running.isDone()) {
             return;
         }
         streams.put(taskId, executor.submit(() -> {
             try {
-                consume(taskId);
+                consume(taskId, tenantId);
             } finally {
                 synchronized (this) {
                     streams.remove(taskId);
@@ -73,7 +73,7 @@ public class TaskEventStreamer {
         }));
     }
 
-    private void consume(String taskId) {
+    private void consume(String taskId, String tenantId) {
         String lastEventId = null;
         int failures = 0;
         while (!Thread.currentThread().isInterrupted()) {
@@ -81,7 +81,7 @@ public class TaskEventStreamer {
                 HttpRequest.Builder builder = HttpRequest.newBuilder(
                                 URI.create(props.baseUrl() + "/internal/agent/tasks/" + taskId + "/events"))
                         .header("Accept", "text/event-stream")
-                        .header("x-inloe-tenant", props.tenantId())
+                        .header("x-inloe-tenant", tenantId)
                         .timeout(Duration.ofMinutes(30))
                         .GET();
                 if (lastEventId != null) {
@@ -100,7 +100,7 @@ public class TaskEventStreamer {
                     continue;
                 }
                 failures = 0;
-                String next = pump(taskId, response.body());
+                String next = pump(taskId, tenantId, response.body());
                 if (next == null) {
                     return;
                 }
@@ -122,7 +122,7 @@ public class TaskEventStreamer {
     /**
      * @return null 表示已到终态、应结束订阅；否则返回最后一条事件 id，用于断线续传
      */
-    private String pump(String taskId, InputStream body) throws IOException {
+    private String pump(String taskId, String tenantId, InputStream body) throws IOException {
         String lastEventId = null;
         String type = null;
         StringBuilder data = new StringBuilder();
@@ -141,7 +141,7 @@ public class TaskEventStreamer {
                         if (isTerminalState(event)) {
                             // 终态之后可能还有 RESULT_READY（成功/业务失败路径），先补拉再结束
                             if (event.get("seq") instanceof Number seq) {
-                                catchUp(taskId, seq.intValue());
+                                catchUp(taskId, tenantId, seq.intValue());
                             }
                             return null;
                         }
@@ -177,11 +177,11 @@ public class TaskEventStreamer {
     }
 
     /** 终态后补拉剩余事件（典型场景：COMPLETED 之后的 RESULT_READY）。 */
-    private void catchUp(String taskId, int afterSeq) {
+    private void catchUp(String taskId, String tenantId, int afterSeq) {
         try {
             HttpRequest request = HttpRequest.newBuilder(URI.create(
                             props.baseUrl() + "/internal/agent/tasks/" + taskId + "/events?format=json&afterSeq=" + afterSeq))
-                    .header("x-inloe-tenant", props.tenantId())
+                    .header("x-inloe-tenant", tenantId)
                     .timeout(Duration.ofSeconds(10))
                     .GET()
                     .build();

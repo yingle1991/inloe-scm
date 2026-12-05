@@ -19,6 +19,8 @@ COPY gateway ./gateway
 COPY plugins ./plugins
 COPY deploy/cordis.patch.sdk.yml /opt/dsh/.dsh-home/profiles/sdk/cordis.patch.yml
 RUN mkdir -p /app/gateway/data/files /app/gateway/data/results /app/gateway/data/scopes
+WORKDIR /app/gateway
+RUN npm ci --omit=dev --no-audit --no-fund
 
 ENV PORT=8090 \
     INLOE_RUNTIME=dsh \

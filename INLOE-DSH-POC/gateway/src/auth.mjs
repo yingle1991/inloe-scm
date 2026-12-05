@@ -2,7 +2,7 @@
  * 权限与边界校验（文档 4.3、5.4）
  * 原则：不信任请求体中的 tenantId/projectId，必须与调用方身份一致；工具白名单在网关侧先拒。
  */
-import { GatewayError } from './tasks.mjs';
+import { GatewayError } from './errors.mjs';
 
 export const PROJECT_ACL = new Map([
   ['tenant_001', new Set(['project_001', 'project_002'])],

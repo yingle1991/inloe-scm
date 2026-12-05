@@ -1,6 +1,7 @@
 # 构建上下文裁剪：镜像只需要 gateway / plugins / deploy 源文件
 dsh-runtime
 gateway/data
+gateway/node_modules
 api/target
 docs
 .DS_Store

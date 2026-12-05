@@ -14,5 +14,8 @@
     "e2e:tcp": "INLOE_E2E_TRANSPORT=tcp node scripts/e2e.mjs",
     "probe": "node scripts/probe-dsh.mjs",
     "probe:tool": "node scripts/probe-tool.mjs"
+  },
+  "dependencies": {
+    "mysql2": "^3.26.1"
   }
 }

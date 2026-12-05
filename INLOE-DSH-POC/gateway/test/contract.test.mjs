@@ -159,7 +159,7 @@ test('审批：重复提交同一 approvalId 幂等，事件 seq 连续', async 
   assert.equal(first.status, 200);
   assert.equal(second.json.replayed, true);
 
-  const events = server.gateway.bus.history(taskId);
+  const events = await server.gateway.bus.history(taskId);
   assert.ok(events.length > 6, `事件数应大于 6，实际 ${events.length}`);
   assertSeqContinuous(events);
 });

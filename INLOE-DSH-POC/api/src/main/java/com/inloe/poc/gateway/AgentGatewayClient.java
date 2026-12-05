@@ -19,7 +19,6 @@ import org.springframework.web.client.RestClient;
 public class AgentGatewayClient {
 
     private final RestClient client;
-    private final String tenantId;
 
     public AgentGatewayClient(GatewayProperties props) {
         Duration timeout = Duration.ofSeconds(props.timeoutSeconds());
@@ -31,10 +30,18 @@ public class AgentGatewayClient {
                 .requestFactory(factory)
                 .defaultHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
                 .build();
-        this.tenantId = props.tenantId();
     }
 
-    public Map<String, Object> createTask(ApiDtos.CreateTaskRequest request) {
+    public Map<String, Object> uploadFile(String filename, String content, String tenantId) {
+        return client.post()
+                .uri("/internal/files")
+                .header("x-inloe-tenant", tenantId)
+                .body(Map.of("filename", filename, "content", content))
+                .retrieve()
+                .body(Map.class);
+    }
+
+    public Map<String, Object> createTask(ApiDtos.CreateTaskRequest request, String tenantId) {
         return client.post()
                 .uri("/internal/agent/tasks")
                 .header("x-inloe-tenant", tenantId)
@@ -43,7 +50,7 @@ public class AgentGatewayClient {
                 .body(Map.class);
     }
 
-    public Map<String, Object> getTask(String taskId) {
+    public Map<String, Object> getTask(String taskId, String tenantId) {
         return client.get()
                 .uri("/internal/agent/tasks/{id}", taskId)
                 .header("x-inloe-tenant", tenantId)
@@ -51,7 +58,7 @@ public class AgentGatewayClient {
                 .body(Map.class);
     }
 
-    public Map<String, Object> approve(String taskId, ApiDtos.ApprovalRequest approval) {
+    public Map<String, Object> approve(String taskId, ApiDtos.ApprovalRequest approval, String tenantId) {
         return client.post()
                 .uri("/internal/agent/tasks/{id}/approve", taskId)
                 .header("x-inloe-tenant", tenantId)
@@ -60,7 +67,7 @@ public class AgentGatewayClient {
                 .body(Map.class);
     }
 
-    public Map<String, Object> cancel(String taskId) {
+    public Map<String, Object> cancel(String taskId, String tenantId) {
         return client.post()
                 .uri("/internal/agent/tasks/{id}/cancel", taskId)
                 .header("x-inloe-tenant", tenantId)

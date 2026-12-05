@@ -20,7 +20,7 @@ const envInt = (name, fallback) => {
 };
 
 export const LIMITS = {
-  maxDocumentBytes: envInt('INLOE_MAX_DOCUMENT_BYTES', 2 * 1024 * 1024),
+  maxDocumentBytes: envInt('INLOE_MAX_DOCUMENT_BYTES', 10 * 1024 * 1024),
   maxResultBytes: envInt('INLOE_MAX_RESULT_BYTES', 1024 * 1024),
   maxScopeBytes: envInt('INLOE_MAX_SCOPE_BYTES', 64 * 1024),
   maxFileIdsPerTask: envInt('INLOE_MAX_FILE_IDS', 10),

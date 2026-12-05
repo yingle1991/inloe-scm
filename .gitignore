@@ -5,6 +5,7 @@
 # DSH 运行时依赖与本地状态（含凭据，绝不入库）
 INLOE-DSH-POC/dsh-runtime/node_modules/
 INLOE-DSH-POC/dsh-runtime/.dsh-home/
+INLOE-DSH-POC/gateway/node_modules/
 
 # POC 运行数据与构建产物
 INLOE-DSH-POC/gateway/data/

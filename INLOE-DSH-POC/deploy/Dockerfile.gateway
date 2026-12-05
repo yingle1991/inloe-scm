@@ -1,13 +1,15 @@
 # INLOE DSH Gateway（POC）
-# Gateway 与插件均零第三方依赖，Node 20 即可运行
+# 默认内存仓储；INLOE_STATE_STORE=mysql 时需要安装 mysql2
 FROM node:20-alpine
 
 WORKDIR /app
 
-COPY gateway/package.json ./gateway/package.json
+COPY gateway/package.json gateway/package-lock.json ./gateway/
 COPY gateway ./gateway
 COPY plugins ./plugins
 
+WORKDIR /app/gateway
+RUN npm ci --omit=dev --no-audit --no-fund
 RUN mkdir -p /app/gateway/data/files /app/gateway/data/results
 ENV INLOE_STORAGE_ROOT=/app/gateway/data/files
 ENV INLOE_RESULT_ROOT=/app/gateway/data/results

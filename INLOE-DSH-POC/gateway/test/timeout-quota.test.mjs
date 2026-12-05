@@ -7,8 +7,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
-import { rm } from 'node:fs/promises';
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import createGateway from '../src/server.mjs';
+import { createTaskRepository } from '../src/store/index.mjs';
 import MockRuntime from '../src/runtime/mock.mjs';
 import { request, socketPathFor, cleanupSocket, jsonHeaders } from './uds-client.mjs';
 
@@ -25,7 +26,7 @@ async function boot(t, tag, { runtime, ...options } = {}) {
     cleanupSocket(sock);
     await rm(scopeRoot, { recursive: true, force: true });
   });
-  return { sock, headers: jsonHeaders(TENANT) };
+  return { sock, headers: jsonHeaders(TENANT), server };
 }
 
 function taskBody(over = {}) {
@@ -113,13 +114,13 @@ test('超时：任务转 TIMEOUT、上报 ERROR_RAISED、只中止本会话，�
   assert.ok(events.some((e) => e.type === 'ERROR_RAISED' && e.payload?.code === 'GW_TASK_TIMEOUT'));
 
   // 运行时在超时后才回传结果：不得改写终态
-  runtime.captured.setResult({ taskId, status: 'succeeded', summary: '迟到的结果', clauses: [] });
+  await runtime.captured.setResult({ taskId, status: 'succeeded', summary: '迟到的结果', clauses: [] });
   const after = await request({ socketPath: sock, path: `/internal/agent/tasks/${taskId}`, headers });
   assert.equal(after.json.state, 'TIMEOUT');
   assert.equal(after.json.result, null);
 
   // 迟到的审批请求必须被拒且不能击穿网关
-  assert.throws(
+  await assert.rejects(
     () => runtime.captured.awaitApproval({ tool: 'inloe_result_submit', level: 'T3', reason: '迟到' }),
     (err) => err.code === 'GW_TASK_TERMINAL',
   );
@@ -186,6 +187,146 @@ test('截止时间：非法或已过期返回 400 GW_INVALID_DEADLINE', async (t
   assert.equal(detail.json.timeoutAt, future);
 
   await request({ socketPath: sock, method: 'POST', path: `/internal/agent/tasks/${ok.json.taskId}/cancel`, headers });
+});
+
+test('取消：审批等待中自动拒绝未决审批并转 CANCELLED', async (t) => {
+  const { sock, headers } = await boot(t, 'cancel-approval', {
+    runtime: new MockRuntime({ stepDelayMs: 5 }),
+  });
+  const fileId = await uploadFixture(sock, headers);
+  const created = await createTask(
+    sock,
+    headers,
+    taskBody({ input: { fileIds: [fileId] }, context: { approvalRequired: true, knowledgeScope: 'project' } }),
+  );
+  const taskId = created.json.taskId;
+
+  const waiting = await waitState(sock, headers, taskId, ['WAITING_APPROVAL']);
+  assert.equal(waiting.approvals[0].resolved, false);
+
+  const cancelled = await request({
+    socketPath: sock,
+    method: 'POST',
+    path: `/internal/agent/tasks/${taskId}/cancel`,
+    headers,
+  });
+  assert.equal(cancelled.status, 200);
+  assert.equal(cancelled.json.state, 'CANCELLED');
+
+  const task = await waitState(sock, headers, taskId, ['CANCELLED']);
+  assert.equal(task.approvals[0].decision, 'reject');
+  assert.equal(task.approvals[0].reviewerId, 'system');
+  assert.equal(task.approvals[0].reason, '任务取消，自动拒绝');
+
+  const events = (await request({ socketPath: sock, path: `/internal/agent/tasks/${taskId}/events?format=json`, headers })).json.events;
+  assert.ok(events.some((e) => e.type === 'APPROVAL_RESOLVED' && e.payload?.decision === 'reject'));
+  assert.equal(events.filter((e) => e.type === 'TASK_STATE_CHANGED' && e.payload?.to === 'CANCELLED').length, 1);
+});
+
+test('取消竞态：审批与取消并发只产生一次终态，迟到批准被拒绝', async (t) => {
+  const { sock, headers } = await boot(t, 'cancel-race', {
+    runtime: new MockRuntime({ stepDelayMs: 5 }),
+  });
+  const fileId = await uploadFixture(sock, headers);
+  const created = await createTask(
+    sock,
+    headers,
+    taskBody({ input: { fileIds: [fileId] }, context: { approvalRequired: true, knowledgeScope: 'project' } }),
+  );
+  const taskId = created.json.taskId;
+  const waiting = await waitState(sock, headers, taskId, ['WAITING_APPROVAL']);
+  const approvalId = waiting.approvals[0].approvalId;
+
+  const [approved, cancelled] = await Promise.all([
+    request({
+      socketPath: sock,
+      method: 'POST',
+      path: `/internal/agent/tasks/${taskId}/approve`,
+      headers,
+      body: { approvalId, decision: 'approve', reviewerId: 'reviewer_race', reason: '并发批准' },
+    }),
+    request({
+      socketPath: sock,
+      method: 'POST',
+      path: `/internal/agent/tasks/${taskId}/cancel`,
+      headers,
+    }),
+  ]);
+  assert.ok([200, 409].includes(approved.status), `批准请求应被接受或明确拒绝，实际 ${approved.status}`);
+  assert.equal(cancelled.status, 200);
+  assert.equal(cancelled.json.state, 'CANCELLED');
+
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const final = await request({ socketPath: sock, path: `/internal/agent/tasks/${taskId}`, headers });
+  assert.equal(final.json.state, 'CANCELLED', '终态不得被迟到批准迁出');
+  assert.equal(final.json.result, null, '取消后不应写入结果');
+  assert.equal(final.json.approvals[0].resolved, true);
+
+  const events = (await request({ socketPath: sock, path: `/internal/agent/tasks/${taskId}/events?format=json`, headers })).json.events;
+  assert.equal(events.filter((e) => e.type === 'TASK_STATE_CHANGED' && e.payload?.to === 'CANCELLED').length, 1);
+  const lastState = [...events].reverse().find((e) => e.type === 'TASK_STATE_CHANGED');
+  assert.equal(lastState.payload.to, 'CANCELLED', '不应在取消后再出现状态迁移');
+});
+
+test('取消收口：进程存活时先记取消时间，退出回调再补退出时间并清理迟到结果', async (t) => {
+  const repository = createTaskRepository({ mode: 'memory' });
+  const calls = { cancel: [], finish: [] };
+  const baseCancel = repository.markCancelRequested.bind(repository);
+  const baseFinish = repository.finishExecution.bind(repository);
+  repository.markCancelRequested = async (...args) => {
+    calls.cancel.push(args);
+    return baseCancel(...args);
+  };
+  repository.finishExecution = async (...args) => {
+    calls.finish.push(args);
+    return baseFinish(...args);
+  };
+  const runtime = {
+    name: 'hook-test',
+    onProcessExit: null,
+    pidFor: (sessionId) => (sessionId ? 4242 : null),
+    async invokeTool() {},
+    async start(ctx) {
+      return { sessionId: `sess_${ctx.task.taskId}` };
+    },
+    cancel() {},
+  };
+  const resultRoot = await mkdtemp(path.join(tmpdir(), 'inloe-hook-'));
+  t.after(() => rm(resultRoot, { recursive: true, force: true }));
+  const { sock, headers } = await boot(t, 'hook', { runtime, repository, resultRoot, taskTimeoutMs: 80 });
+
+  const created = await createTask(sock, headers, taskBody());
+  const taskId = created.json.taskId;
+  const lateFile = path.join(resultRoot, `${taskId}.json`);
+  await writeFile(lateFile, JSON.stringify({ status: 'succeeded', summary: '迟到的结果' }));
+
+  await waitState(sock, headers, taskId, ['TIMEOUT']);
+  assert.equal(calls.cancel.length, 1, '进程存活时应先记录取消时间');
+  assert.equal(calls.finish.length, 0, '进程退出前不应收口执行记录');
+
+  const cancelRequestedAt = calls.cancel[0][1];
+  const processExitedAt = new Date(Date.parse(cancelRequestedAt) + 3200).toISOString();
+  const info = {
+    taskId,
+    tenantId: TENANT,
+    sessionId: `sess_${taskId}`,
+    cancelRequestedAt,
+    processExitedAt,
+    exitCode: null,
+    signal: 'SIGKILL',
+    reason: 'timeout',
+  };
+  await runtime.onProcessExit(info);
+  assert.equal(calls.finish.length, 1);
+  const [executionId, patch] = calls.finish[0];
+  assert.ok(executionId.startsWith('exec_'));
+  assert.equal(patch.processExitedAt, processExitedAt);
+  assert.equal(patch.cancelRequestedAt, cancelRequestedAt);
+  assert.equal(patch.exitCode, null);
+  await assert.rejects(() => stat(lateFile), (err) => err.code === 'ENOENT');
+
+  await runtime.onProcessExit(info);
+  assert.equal(calls.finish.length, 1, '重复退出回调不应重复收口');
 });
 
 test('配额：租户活跃任务达上限返回 429 GW_QUOTA_EXCEEDED', async (t) => {

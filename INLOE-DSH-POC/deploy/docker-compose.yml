@@ -35,6 +35,14 @@ services:
     environment:
       PORT: "8090"
       INLOE_RUNTIME: ${INLOE_RUNTIME:-mock}
+      INLOE_STATE_STORE: ${INLOE_STATE_STORE:-mysql}
+      INLOE_DB_HOST: mysql
+      INLOE_DB_PORT: "3306"
+      INLOE_DB_NAME: inloe
+      INLOE_DB_USER: root
+      INLOE_DB_PASSWORD: ${MYSQL_ROOT_PASSWORD:-inloe_poc}
+      INLOE_REDIS_URL: redis://redis:6379
+      INLOE_INSTANCE_ID: gateway
       MOCK_STEP_DELAY_MS: "60"
       INLOE_STORAGE_ROOT: /app/data/files
       INLOE_RESULT_ROOT: /app/data/results
@@ -64,8 +72,16 @@ services:
     environment:
       PORT: "8090"
       INLOE_RUNTIME: dsh
+      INLOE_STATE_STORE: ${INLOE_STATE_STORE:-mysql}
+      INLOE_DB_HOST: mysql
+      INLOE_DB_PORT: "3306"
+      INLOE_DB_NAME: inloe
+      INLOE_DB_USER: root
+      INLOE_DB_PASSWORD: ${MYSQL_ROOT_PASSWORD:-inloe_poc}
       INLOE_STORAGE_ROOT: /app/gateway/data/files
       INLOE_RESULT_ROOT: /app/gateway/data/results
+      INLOE_REDIS_URL: redis://redis:6379
+      INLOE_INSTANCE_ID: gateway-dsh
       DSH_PROVIDER: deepseek-official
       DSH_MODEL: deepseek-flash
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
@@ -87,7 +103,18 @@ services:
       dockerfile: deploy/Dockerfile.api
     environment:
       INLOE_GATEWAY_URL: ${INLOE_GATEWAY_URL:-http://gateway:8090}
-      INLOE_TENANT: tenant_001
+      INLOE_TENANT: ${INLOE_TENANT:-tenant_001}
+      INLOE_PROJECT_ID: ${INLOE_PROJECT_ID:-project_001}
+      INLOE_SESSION_COOKIE_SECURE: ${INLOE_SESSION_COOKIE_SECURE:-false}
+      INLOE_ADMIN_USERNAME: ${INLOE_ADMIN_USERNAME:-admin}
+      INLOE_ADMIN_PASSWORD: ${INLOE_ADMIN_PASSWORD:-}
+      INLOE_ADMIN_DISPLAY_NAME: ${INLOE_ADMIN_DISPLAY_NAME:-试点管理员}
+      INLOE_SUBMITTER_USERNAME: ${INLOE_SUBMITTER_USERNAME:-submitter1}
+      INLOE_SUBMITTER_PASSWORD: ${INLOE_SUBMITTER_PASSWORD:-}
+      INLOE_SUBMITTER_DISPLAY_NAME: ${INLOE_SUBMITTER_DISPLAY_NAME:-试点提交人}
+      INLOE_APPROVER_USERNAME: ${INLOE_APPROVER_USERNAME:-approver1}
+      INLOE_APPROVER_PASSWORD: ${INLOE_APPROVER_PASSWORD:-}
+      INLOE_APPROVER_DISPLAY_NAME: ${INLOE_APPROVER_DISPLAY_NAME:-试点审批人}
       INLOE_DB_URL: jdbc:mysql://mysql:3306/inloe?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
       INLOE_DB_USER: root
       INLOE_DB_PASSWORD: ${MYSQL_ROOT_PASSWORD:-inloe_poc}

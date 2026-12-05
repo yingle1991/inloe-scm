@@ -70,14 +70,14 @@ export class MockRuntime {
       if (state.cancelled) return;
 
       if (task.approvalRequired) {
-        const { approvalId, promise } = ctx.awaitApproval({
+        const { approvalId, promise } = await ctx.awaitApproval({
           tool: 'inloe_result_submit',
           level: 'T3',
           reason: '结果入库前需业务确认（条款清单影响资格性判断）',
         });
         const verdict = await promise;
         if (verdict.decision !== 'approve') {
-          ctx.setResult({ taskId: task.taskId, status: 'failed', errorCode: 'APPROVAL_REJECTED', summary: '审批未通过，结果未入库' });
+          await ctx.setResult({ taskId: task.taskId, status: 'failed', errorCode: 'APPROVAL_REJECTED', summary: '审批未通过，结果未入库' });
           return;
         }
         ctx.emit('AGENT_STEP_ENDED', { step: 9, ok: true, approvalId });
@@ -87,11 +87,11 @@ export class MockRuntime {
       await ctx.tool('inloe_result_submit', { taskId: task.taskId, result });
       ctx.emit('AGENT_STEP_ENDED', { step: 10, ok: true });
 
-      ctx.setResult(result);
-    })().catch((err) => {
+      await ctx.setResult(result);
+    })().catch(async (err) => {
       ctx.emit('ERROR_RAISED', { code: err.code ?? 'AGENT_ERROR', message: err.message });
       try {
-        ctx.setResult({ taskId: ctx.task.taskId, status: 'failed', errorCode: err.code ?? 'AGENT_ERROR', summary: err.message });
+        await ctx.setResult({ taskId: ctx.task.taskId, status: 'failed', errorCode: err.code ?? 'AGENT_ERROR', summary: err.message });
       } catch (inner) {
         // 任务已进入终态（如被取消），迟到结果按设计丢弃
         ctx.emit('ERROR_RAISED', { code: 'RESULT_DISCARDED', message: inner.message });

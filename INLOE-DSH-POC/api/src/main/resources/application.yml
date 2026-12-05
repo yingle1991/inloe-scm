@@ -1,9 +1,21 @@
 server:
   port: 8080
+  servlet:
+    session:
+      timeout: 30m
+      cookie:
+        name: INLOE_SESSION
+        http-only: true
+        secure: ${INLOE_SESSION_COOKIE_SECURE:false}
+        same-site: lax
 
 spring:
   application:
     name: inloe-api
+  servlet:
+    multipart:
+      max-file-size: 12MB
+      max-request-size: 16MB
   datasource:
     url: ${INLOE_DB_URL:jdbc:mysql://127.0.0.1:3306/inloe?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true}
     username: ${INLOE_DB_USER:root}
@@ -17,6 +29,22 @@ inloe:
     base-url: ${INLOE_GATEWAY_URL:http://127.0.0.1:8090}
     tenant-id: ${INLOE_TENANT:tenant_001}
     timeout-seconds: 10
+  auth:
+    max-failed-attempts: ${INLOE_AUTH_MAX_FAILED_ATTEMPTS:5}
+    lock-minutes: ${INLOE_AUTH_LOCK_MINUTES:15}
+    absolute-session-hours: ${INLOE_AUTH_ABSOLUTE_SESSION_HOURS:8}
+    bootstrap:
+      tenant-id: ${INLOE_TENANT:tenant_001}
+      project-id: ${INLOE_PROJECT_ID:project_001}
+      admin-username: ${INLOE_ADMIN_USERNAME:admin}
+      admin-password: ${INLOE_ADMIN_PASSWORD:}
+      admin-display-name: ${INLOE_ADMIN_DISPLAY_NAME:试点管理员}
+      submitter-username: ${INLOE_SUBMITTER_USERNAME:submitter1}
+      submitter-password: ${INLOE_SUBMITTER_PASSWORD:}
+      submitter-display-name: ${INLOE_SUBMITTER_DISPLAY_NAME:试点提交人}
+      approver-username: ${INLOE_APPROVER_USERNAME:approver1}
+      approver-password: ${INLOE_APPROVER_PASSWORD:}
+      approver-display-name: ${INLOE_APPROVER_DISPLAY_NAME:试点审批人}
 
 management:
   endpoints:

@@ -10,7 +10,7 @@ import {
   writeScopedJson,
   writeTaskScope,
 } from '../../plugins/inloe-demo-plugin/src/sandbox.mjs';
-import { GatewayError } from './tasks.mjs';
+import { GatewayError } from './errors.mjs';
 
 const OWNER_MAX_BYTES = 8 * 1024;
 

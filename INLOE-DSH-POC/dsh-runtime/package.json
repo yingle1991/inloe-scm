@@ -1,0 +1,16 @@
+{
+  "name": "dsh-runtime",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@deepseek-ai/dsh": "^0.2.2-rc.5",
+    "node-addon-require-builtin-linux-arm64-gnu": "^0.1.10"
+  }
+}

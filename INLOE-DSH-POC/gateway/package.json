@@ -1,0 +1,18 @@
+{
+  "name": "inloe-dsh-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "INLOE × DSH 集成适配网关（POC）",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node src/index.mjs",
+    "test": "node --test test/*.test.mjs",
+    "e2e": "node scripts/e2e.mjs",
+    "e2e:tcp": "INLOE_E2E_TRANSPORT=tcp node scripts/e2e.mjs",
+    "probe": "node scripts/probe-dsh.mjs",
+    "probe:tool": "node scripts/probe-tool.mjs"
+  }
+}

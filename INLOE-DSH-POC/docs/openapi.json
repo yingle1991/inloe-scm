@@ -1,0 +1,945 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "INLOE × DSH POC API",
+    "version": "1.0.0-poc",
+    "description": "INLOE 招采数字员工可行性 POC 的接口契约。\n\n包含两层：\n1. `/internal/**`：DSH 集成网关内部 API（Node，默认 8090），供 Java 业务侧调用。\n2. `/api/tasks/**`：Java 业务 API（默认 8080），供前端/业务系统调用，负责权限、落库、审批审计与事件投影。\n\n统一约定：\n- 任务状态为九态封闭状态机：CREATED → AUTHORIZED → QUEUED → RUNNING ⇄ WAITING_APPROVAL → COMPLETED，另有 FAILED / CANCELLED / TIMEOUT 终态；终态不可迁出，迟到结果被丢弃。\n- 建任务 `clientRequestId` 幂等；审批 `approvalId` 幂等；重复请求返回 `replayed: true`。\n- 错误统一为 `{\"error\":{\"code\",\"message\"}}`，HTTP 状态码随错误语义返回。\n- 事件流 `seq` 单调连续，支持 `Last-Event-ID` 续传；事件体不含模型思维链。\n- 任务超时：建任务可传 `context.deadlineAt`（ISO 8601，须晚于当前且不超过 24h），否则按 `INLOE_TASK_TIMEOUT_MS`（默认 300s）；到期转 `TIMEOUT` 并在途审批自动拒绝。\n- 配额：租户活跃任务超限返回 429 `GW_QUOTA_EXCEEDED`；单任务工具调用超限报 `GW_TOOL_QUOTA_EXCEEDED`。\n\nPOC 已知边界（生产需补）：`/internal/files` 尚未绑定租户/项目归属；除建任务外的内部读取接口依赖内网可信，未逐请求校验租户。\n\n主要错误码：GW_BAD_REQUEST / GW_BAD_JSON / GW_INVALID_FILENAME / GW_FILE_TOO_LARGE / GW_PAYLOAD_TOO_LARGE / GW_TENANT_MISMATCH / GW_PROJECT_FORBIDDEN / GW_TOOL_NOT_ALLOWED / GW_AGENT_PROFILE_UNKNOWN / GW_INVALID_DEADLINE / GW_QUOTA_EXCEEDED / GW_TOOL_QUOTA_EXCEEDED / GW_TASK_NOT_FOUND / GW_TASK_TERMINAL / GW_APPROVAL_NOT_FOUND / GW_SESSION_NOT_FOUND / GW_TASK_TIMEOUT / GW_UPSTREAM_ERROR / GW_UNREACHABLE / SANDBOX_INVALID_FILE_ID / SANDBOX_FILE_NOT_FOUND。"
+  },
+  "servers": [
+    { "url": "http://127.0.0.1:8090", "description": "DSH 集成网关（内部 API）" },
+    { "url": "http://127.0.0.1:8080", "description": "Java 业务 API（对外 API）" }
+  ],
+  "tags": [
+    { "name": "health", "description": "网关健康检查" },
+    { "name": "files", "description": "文件接入（POC 用 JSON 承载内容，生产改对象存储直传）" },
+    { "name": "internal-tasks", "description": "网关内部任务 API" },
+    { "name": "internal-sessions", "description": "网关内部会话 API" },
+    { "name": "business-tasks", "description": "Java 业务任务 API（对外）" }
+  ],
+  "paths": {
+    "/healthz": {
+      "get": {
+        "tags": ["health"],
+        "operationId": "getHealth",
+        "summary": "网关健康检查",
+        "responses": {
+          "200": {
+            "description": "网关就绪",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HealthResponse" },
+                "example": { "ok": true, "runtime": "dsh", "tasks": 0 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/files": {
+      "post": {
+        "tags": ["files"],
+        "operationId": "uploadFile",
+        "summary": "上传招标文件（JSON 承载）",
+        "description": "POC 版本以 JSON 文本承载文件内容，落网关存储目录并返回随机 fileId。单文件上限 2MB（`INLOE_MAX_DOCUMENT_BYTES`）。生产应改为对象存储直传并在元数据/ACL 中绑定租户与项目。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/FileUploadRequest" },
+              "example": { "filename": "招标文件-V1.0.txt", "content": "第二章 资格要求\n2.1 ..." }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "上传成功",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/FileUploadResponse" },
+                "example": {
+                  "fileId": "file_b8c28683ec6d.txt",
+                  "filename": "招标文件-V1.0.txt",
+                  "size": 1024,
+                  "hash": "2c9995d7a7226987"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/internal/agent/tasks": {
+      "post": {
+        "tags": ["internal-tasks"],
+        "operationId": "createTask",
+        "summary": "创建任务",
+        "description": "建任务前完成租户/项目/数字员工校验、工具白名单校验、上传文件存在性与大小校验、租户活跃任务配额校验，并写入任务文件 scope（`INLOE_SCOPE_ROOT/<taskId>.json`）。新任务返回 202 并异步执行；`clientRequestId` 重放返回 200。",
+        "security": [{ "tenantHeader": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/TenantHeader" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CreateTaskRequest" },
+              "example": {
+                "tenantId": "tenant_001",
+                "projectId": "project_001",
+                "taskType": "BID_DOCUMENT_ANALYSIS",
+                "agentProfile": "bid-analysis",
+                "clientRequestId": "req-20261205-001",
+                "input": {
+                  "fileIds": ["file_b8c28683ec6d.txt"],
+                  "requirements": "重点识别资格条件和评分标准"
+                },
+                "context": {
+                  "approvalRequired": true,
+                  "knowledgeScope": "project",
+                  "deadlineAt": "2026-12-05T09:30:00+08:00"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "任务已受理，异步执行",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/CreateTaskResponse" },
+                "example": {
+                  "taskId": "task_4e2789807c0740cba1e0",
+                  "state": "QUEUED",
+                  "replayed": false,
+                  "eventsUrl": "/internal/agent/tasks/task_4e2789807c0740cba1e0/events"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "幂等重放，返回既有任务",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/CreateTaskResponse" },
+                "example": {
+                  "taskId": "task_4e2789807c0740cba1e0",
+                  "state": "RUNNING",
+                  "replayed": true,
+                  "eventsUrl": "/internal/agent/tasks/task_4e2789807c0740cba1e0/events"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" },
+          "429": { "$ref": "#/components/responses/TooManyRequests" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/internal/agent/tasks/{taskId}": {
+      "get": {
+        "tags": ["internal-tasks"],
+        "operationId": "getTask",
+        "summary": "查询任务状态、审批与结果",
+        "parameters": [{ "$ref": "#/components/parameters/TaskId" }],
+        "responses": {
+          "200": {
+            "description": "任务快照",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TaskDetail" },
+                "example": {
+                  "taskId": "task_4e2789807c0740cba1e0",
+                  "state": "COMPLETED",
+                  "stateChangedAt": "2026-12-05T01:20:00.000Z",
+                  "agentProfile": "bid-analysis",
+                  "approvalRequired": true,
+                  "approvals": [
+                    {
+                      "approvalId": "apr_eefa59f08b3d",
+                      "tool": "inloe_result_submit",
+                      "level": "T3",
+                      "reason": "T3 业务写入：分析结果将落盘并供业务侧读回",
+                      "requestedAt": "2026-12-05T01:19:40.000Z",
+                      "resolved": true,
+                      "decision": "approve",
+                      "reviewerId": "reviewer_1",
+                      "resolvedAt": "2026-12-05T01:19:45.000Z"
+                    }
+                  ],
+                  "sessionRef": "sess_task_4e2789807c0740cba1e0",
+                  "deadlineAt": null,
+                  "timeoutAt": "2026-12-05T01:24:20.000Z",
+                  "toolCallCount": 3,
+                  "errorCode": null,
+                  "result": {
+                    "status": "succeeded",
+                    "summary": "依据原文解析出资格条件 2 条",
+                    "clauses": [],
+                    "promptVersion": "bid-review/v1"
+                  },
+                  "lastEventId": "evt_task_4e2789807c0740cba1e0_000016"
+                }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/internal/agent/tasks/{taskId}/cancel": {
+      "post": {
+        "tags": ["internal-tasks"],
+        "operationId": "cancelTask",
+        "summary": "取消任务",
+        "description": "非终态任务转 `CANCELLED`，并只中止该任务对应会话的等待，不影响同进程其他任务。已终态任务原样返回。",
+        "parameters": [{ "$ref": "#/components/parameters/TaskId" }],
+        "responses": {
+          "200": {
+            "description": "取消结果",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TaskActionResult" },
+                "example": { "taskId": "task_4e2789807c0740cba1e0", "state": "CANCELLED" }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/internal/agent/tasks/{taskId}/approve": {
+      "post": {
+        "tags": ["internal-tasks"],
+        "operationId": "approveTask",
+        "summary": "提交审批",
+        "description": "对 WAITING_APPROVAL 任务提交审批。`approvalId` 幂等：已处理的审批重复提交返回 `replayed: true`。",
+        "parameters": [{ "$ref": "#/components/parameters/TaskId" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ApproveRequest" },
+              "example": {
+                "approvalId": "apr_eefa59f08b3d",
+                "decision": "approve",
+                "reviewerId": "reviewer_1",
+                "reason": "条款已复核"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "审批已受理",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApproveResponse" },
+                "example": {
+                  "taskId": "task_4e2789807c0740cba1e0",
+                  "state": "RUNNING",
+                  "replayed": false
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/internal/agent/tasks/{taskId}/events": {
+      "get": {
+        "tags": ["internal-tasks"],
+        "operationId": "streamTaskEvents",
+        "summary": "任务事件流（SSE）或历史事件（JSON）",
+        "description": "默认返回 `text/event-stream`：每帧含 `id: <eventId>`、`event: <type>`、`data: <TaskEvent JSON>`，每 15s 一条注释心跳。支持 `Last-Event-ID` 请求头或 `lastEventId` 查询参数续传。`format=json` 时返回历史事件数组（可配 `afterSeq`），供业务侧落库/断点补拉。",
+        "parameters": [
+          { "$ref": "#/components/parameters/TaskId" },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "description": "传 `json` 返回历史事件 JSON；缺省返回 SSE",
+            "schema": { "type": "string", "enum": ["json"] }
+          },
+          {
+            "name": "afterSeq",
+            "in": "query",
+            "required": false,
+            "description": "仅 format=json 时生效：返回 seq 大于该值的事件",
+            "schema": { "type": "integer", "minimum": 0, "default": 0 }
+          },
+          {
+            "name": "lastEventId",
+            "in": "query",
+            "required": false,
+            "description": "SSE 续传游标（等价于 Last-Event-ID 请求头）",
+            "schema": { "type": "string", "example": "evt_task_4e2789807c0740cba1e0_000010" }
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "description": "SSE 续传游标",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE 事件流（默认）或历史事件（format=json）",
+            "content": {
+              "text/event-stream": {
+                "schema": { "type": "string" },
+                "example": "id: evt_task_4e2789807c0740cba1e0_000007\nevent: APPROVAL_REQUIRED\ndata: {\"eventId\":\"evt_task_4e2789807c0740cba1e0_000007\",\"taskId\":\"task_4e2789807c0740cba1e0\",\"seq\":7,\"type\":\"APPROVAL_REQUIRED\",\"at\":\"2026-12-05T01:19:40.000Z\",\"payload\":{\"approvalId\":\"apr_eefa59f08b3d\",\"tool\":\"inloe_result_submit\",\"level\":\"T3\"}}\n\n"
+              },
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/EventListResponse" },
+                "example": {
+                  "taskId": "task_4e2789807c0740cba1e0",
+                  "state": "COMPLETED",
+                  "events": [
+                    {
+                      "eventId": "evt_task_4e2789807c0740cba1e0_000001",
+                      "taskId": "task_4e2789807c0740cba1e0",
+                      "seq": 1,
+                      "type": "TASK_STATE_CHANGED",
+                      "at": "2026-12-05T01:19:20.000Z",
+                      "payload": { "from": null, "to": "CREATED" }
+                    }
+                  ],
+                  "lastEventId": "evt_task_4e2789807c0740cba1e0_000016"
+                }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/internal/agent/sessions/{sessionId}": {
+      "get": {
+        "tags": ["internal-sessions"],
+        "operationId": "getSession",
+        "summary": "查询会话元信息",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "description": "会话 ID，形如 `sess_<taskId>`",
+            "schema": { "type": "string", "example": "sess_task_4e2789807c0740cba1e0" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "会话元信息",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SessionInfo" },
+                "example": {
+                  "sessionId": "sess_task_4e2789807c0740cba1e0",
+                  "taskId": "task_4e2789807c0740cba1e0",
+                  "startedAt": "2026-12-05T01:19:21.000Z",
+                  "eventCount": 16,
+                  "lastEventId": "evt_task_4e2789807c0740cba1e0_000016"
+                }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/api/tasks": {
+      "servers": [{ "url": "http://127.0.0.1:8080", "description": "Java 业务 API" }],
+      "post": {
+        "tags": ["business-tasks"],
+        "operationId": "createBusinessTask",
+        "summary": "创建任务（业务入口）",
+        "description": "转发网关建任务，并落库任务快照、创建审计，启动事件投影。网关错误码与 HTTP 状态原样透传；网关不可达返回 502 `GW_UNREACHABLE`。",
+        "parameters": [{ "$ref": "#/components/parameters/ActorHeader" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/BusinessCreateTaskRequest" },
+              "example": {
+                "tenantId": "tenant_001",
+                "projectId": "project_001",
+                "taskType": "BID_DOCUMENT_ANALYSIS",
+                "agentProfile": "bid-analysis",
+                "clientRequestId": "req-20261205-001",
+                "input": {
+                  "fileIds": ["file_b8c28683ec6d.txt"],
+                  "requirements": "重点识别资格条件和评分标准"
+                },
+                "context": { "approvalRequired": true, "knowledgeScope": "project" }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "任务已受理",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/CreateTaskResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "429": { "$ref": "#/components/responses/TooManyRequests" },
+          "502": { "$ref": "#/components/responses/BadGateway" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/api/tasks/{taskId}": {
+      "servers": [{ "url": "http://127.0.0.1:8080", "description": "Java 业务 API" }],
+      "get": {
+        "tags": ["business-tasks"],
+        "operationId": "getBusinessTask",
+        "summary": "查询任务快照",
+        "description": "转发网关查询，并同步落库快照、确保事件投影在跑。",
+        "parameters": [{ "$ref": "#/components/parameters/TaskId" }],
+        "responses": {
+          "200": {
+            "description": "任务快照",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TaskDetail" }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "502": { "$ref": "#/components/responses/BadGateway" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/api/tasks/{taskId}/approve": {
+      "servers": [{ "url": "http://127.0.0.1:8080", "description": "Java 业务 API" }],
+      "post": {
+        "tags": ["business-tasks"],
+        "operationId": "approveBusinessTask",
+        "summary": "审批任务",
+        "description": "转发网关审批，并落审批记录与审计；`reviewerId` 缺省取 `x-inloe-actor`。",
+        "parameters": [
+          { "$ref": "#/components/parameters/TaskId" },
+          { "$ref": "#/components/parameters/ActorHeader" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ApproveRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "审批已受理",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApproveResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "502": { "$ref": "#/components/responses/BadGateway" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/api/tasks/{taskId}/cancel": {
+      "servers": [{ "url": "http://127.0.0.1:8080", "description": "Java 业务 API" }],
+      "post": {
+        "tags": ["business-tasks"],
+        "operationId": "cancelBusinessTask",
+        "summary": "取消任务",
+        "description": "转发网关取消，并落取消记录与审计。",
+        "parameters": [
+          { "$ref": "#/components/parameters/TaskId" },
+          { "$ref": "#/components/parameters/ActorHeader" }
+        ],
+        "responses": {
+          "200": {
+            "description": "取消结果",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TaskActionResult" }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "502": { "$ref": "#/components/responses/BadGateway" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "tenantHeader": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "x-inloe-tenant",
+        "description": "调用方租户身份，必须与请求体 tenantId 一致，否则 403 GW_TENANT_MISMATCH。POC 仅在建任务时强制校验。"
+      }
+    },
+    "parameters": {
+      "TaskId": {
+        "name": "taskId",
+        "in": "path",
+        "required": true,
+        "description": "任务 ID",
+        "schema": { "type": "string", "example": "task_4e2789807c0740cba1e0" }
+      },
+      "TenantHeader": {
+        "name": "x-inloe-tenant",
+        "in": "header",
+        "required": true,
+        "description": "调用方租户身份，须与请求体 tenantId 一致",
+        "schema": { "type": "string", "example": "tenant_001" }
+      },
+      "ActorHeader": {
+        "name": "x-inloe-actor",
+        "in": "header",
+        "required": false,
+        "description": "操作人（审计用），缺省 api-user / reviewer",
+        "schema": { "type": "string", "example": "zhang.san" }
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "请求参数非法（GW_BAD_REQUEST / GW_BAD_JSON / GW_INVALID_FILENAME / GW_TOOL_NOT_ALLOWED / GW_AGENT_PROFILE_UNKNOWN / GW_INVALID_DEADLINE / SANDBOX_INVALID_FILE_ID）",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+            "example": { "error": { "code": "GW_INVALID_DEADLINE", "message": "deadlineAt 必须晚于当前时间" } }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "租户或项目越权（GW_TENANT_MISMATCH / GW_PROJECT_FORBIDDEN）",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+            "example": { "error": { "code": "GW_PROJECT_FORBIDDEN", "message": "租户 tenant_001 无权访问项目 project_101" } }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "资源不存在（GW_TASK_NOT_FOUND / GW_APPROVAL_NOT_FOUND / GW_SESSION_NOT_FOUND / SANDBOX_FILE_NOT_FOUND）",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+            "example": { "error": { "code": "GW_TASK_NOT_FOUND", "message": "任务不存在：task_x" } }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "状态冲突（STATE_ILLEGAL / GW_TASK_TERMINAL）",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+            "example": { "error": { "code": "STATE_ILLEGAL", "message": "非法状态迁移 TIMEOUT -> WAITING_APPROVAL" } }
+          }
+        }
+      },
+      "PayloadTooLarge": {
+        "description": "请求体或文件超过上限（GW_PAYLOAD_TOO_LARGE / GW_FILE_TOO_LARGE）",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+            "example": { "error": { "code": "GW_FILE_TOO_LARGE", "message": "文件超过上限 2097152 字节" } }
+          }
+        }
+      },
+      "TooManyRequests": {
+        "description": "配额超限（GW_QUOTA_EXCEEDED）",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+            "example": { "error": { "code": "GW_QUOTA_EXCEEDED", "message": "租户 tenant_001 活跃任务已达上限 8" } }
+          }
+        }
+      },
+      "BadGateway": {
+        "description": "网关不可达（GW_UNREACHABLE）",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+            "example": { "error": { "code": "GW_UNREACHABLE", "message": "网关连接失败" } }
+          }
+        }
+      },
+      "InternalError": {
+        "description": "网关内部错误（GW_INTERNAL_ERROR / GW_UPSTREAM_ERROR）",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+            "example": { "error": { "code": "GW_INTERNAL_ERROR", "message": "unexpected" } }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "TaskState": {
+        "type": "string",
+        "description": "任务九态；终态（COMPLETED/FAILED/CANCELLED/TIMEOUT）不可迁出",
+        "enum": ["CREATED", "AUTHORIZED", "QUEUED", "RUNNING", "WAITING_APPROVAL", "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT"]
+      },
+      "EventType": {
+        "type": "string",
+        "description": "九种任务事件",
+        "enum": ["TASK_STATE_CHANGED", "AGENT_STEP_STARTED", "AGENT_STEP_ENDED", "TOOL_CALL_STARTED", "TOOL_CALL_ENDED", "APPROVAL_REQUIRED", "APPROVAL_RESOLVED", "RESULT_READY", "ERROR_RAISED"]
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": ["code", "message"],
+            "properties": {
+              "code": { "type": "string", "description": "机器可读错误码" },
+              "message": { "type": "string", "description": "人类可读错误信息" }
+            }
+          }
+        }
+      },
+      "HealthResponse": {
+        "type": "object",
+        "required": ["ok", "runtime", "tasks"],
+        "properties": {
+          "ok": { "type": "boolean" },
+          "runtime": { "type": "string", "enum": ["mock", "dsh"] },
+          "tasks": { "type": "integer", "minimum": 0, "description": "网关内存中的任务总数" }
+        }
+      },
+      "FileUploadRequest": {
+        "type": "object",
+        "required": ["filename", "content"],
+        "properties": {
+          "filename": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "单层文件名，不得包含路径分隔符、NUL、换行"
+          },
+          "content": {
+            "type": "string",
+            "description": "文件文本内容，UTF-8 字节数上限 2MB（INLOE_MAX_DOCUMENT_BYTES）"
+          }
+        }
+      },
+      "FileUploadResponse": {
+        "type": "object",
+        "required": ["fileId", "filename", "size", "hash"],
+        "properties": {
+          "fileId": {
+            "type": "string",
+            "description": "随机文件 ID，形如 file_<12hex><ext>",
+            "example": "file_b8c28683ec6d.txt"
+          },
+          "filename": { "type": "string" },
+          "size": { "type": "integer", "minimum": 0, "description": "UTF-8 字节数" },
+          "hash": { "type": "string", "description": "sha256 前 16 位十六进制" }
+        }
+      },
+      "TaskInput": {
+        "type": "object",
+        "properties": {
+          "fileIds": {
+            "type": "array",
+            "maxItems": 10,
+            "uniqueItems": true,
+            "description": "已上传文件 ID 列表；建任务前逐个校验存在性与大小上限",
+            "items": {
+              "type": "string",
+              "pattern": "^file_[A-Za-z0-9_.-]+$",
+              "example": "file_b8c28683ec6d.txt"
+            }
+          },
+          "requirements": {
+            "type": "string",
+            "description": "业务侧补充要求，注入提示词",
+            "example": "重点识别资格条件和评分标准"
+          }
+        }
+      },
+      "TaskContext": {
+        "type": "object",
+        "properties": {
+          "approvalRequired": {
+            "type": "boolean",
+            "default": false,
+            "description": "是否在结果提交前要求人工审批（T3）"
+          },
+          "knowledgeScope": {
+            "type": "string",
+            "default": "project",
+            "enum": ["project", "tenant", "global"],
+            "description": "知识范围（POC 仅记录，不参与检索）"
+          },
+          "toolAllowlist": {
+            "type": "array",
+            "description": "工具白名单，缺省为全部 INLOE 工具；出现白名单外工具直接 400",
+            "items": {
+              "type": "string",
+              "enum": ["inloe_project_query", "inloe_document_parse", "inloe_result_submit"]
+            }
+          },
+          "deadlineAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "任务截止时间，须晚于当前且不超过 24h（INLOE_MAX_DEADLINE_MS）；到期转 TIMEOUT"
+          }
+        }
+      },
+      "CreateTaskRequest": {
+        "type": "object",
+        "required": ["tenantId", "projectId", "taskType", "agentProfile"],
+        "properties": {
+          "tenantId": { "type": "string", "example": "tenant_001" },
+          "projectId": { "type": "string", "example": "project_001" },
+          "taskType": {
+            "type": "string",
+            "example": "BID_DOCUMENT_ANALYSIS",
+            "description": "任务类型（POC 仅 BID_DOCUMENT_ANALYSIS 有落地提示词）"
+          },
+          "agentProfile": {
+            "type": "string",
+            "enum": ["bid-analysis", "credit-match", "tech-plan", "price-analysis"],
+            "description": "数字员工档案"
+          },
+          "clientRequestId": {
+            "type": "string",
+            "description": "幂等键；同键重复建任务返回既有任务（replayed=true）"
+          },
+          "input": { "$ref": "#/components/schemas/TaskInput" },
+          "context": { "$ref": "#/components/schemas/TaskContext" }
+        }
+      },
+      "BusinessCreateTaskRequest": {
+        "type": "object",
+        "required": ["tenantId", "projectId", "taskType", "agentProfile"],
+        "description": "Java 对外建任务请求，与网关契约一致",
+        "properties": {
+          "tenantId": { "type": "string", "example": "tenant_001" },
+          "projectId": { "type": "string", "example": "project_001" },
+          "taskType": { "type": "string", "example": "BID_DOCUMENT_ANALYSIS" },
+          "agentProfile": {
+            "type": "string",
+            "enum": ["bid-analysis", "credit-match", "tech-plan", "price-analysis"]
+          },
+          "clientRequestId": { "type": "string" },
+          "input": { "$ref": "#/components/schemas/TaskInput" },
+          "context": {
+            "type": "object",
+            "properties": {
+              "approvalRequired": { "type": "boolean", "default": false },
+              "knowledgeScope": { "type": "string", "enum": ["project", "tenant", "global"], "default": "project" },
+              "toolAllowlist": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": ["inloe_project_query", "inloe_document_parse", "inloe_result_submit"]
+                }
+              },
+              "deadlineAt": {
+                "type": "string",
+                "format": "date-time",
+                "description": "任务截止时间，须晚于当前且不超过 24h；到期转 TIMEOUT"
+              }
+            }
+          }
+        }
+      },
+      "CreateTaskResponse": {
+        "type": "object",
+        "required": ["taskId", "state", "replayed", "eventsUrl"],
+        "properties": {
+          "taskId": { "type": "string" },
+          "state": { "$ref": "#/components/schemas/TaskState" },
+          "replayed": { "type": "boolean", "description": "是否幂等重放" },
+          "eventsUrl": { "type": "string", "description": "SSE 事件流相对路径" }
+        }
+      },
+      "Approval": {
+        "type": "object",
+        "required": ["approvalId", "tool", "level", "requestedAt", "resolved"],
+        "properties": {
+          "approvalId": { "type": "string", "example": "apr_eefa59f08b3d" },
+          "tool": { "type": "string", "example": "inloe_result_submit" },
+          "level": { "type": "string", "enum": ["T1", "T2", "T3"] },
+          "reason": { "type": "string", "description": "审批请求原因；处理后被处理原因覆盖（POC 字段复用）" },
+          "requestedAt": { "type": "string", "format": "date-time" },
+          "resolved": { "type": "boolean" },
+          "decision": {
+            "type": "string",
+            "enum": ["approve", "reject"],
+            "description": "处理结果；超时自动拒绝为 reject"
+          },
+          "reviewerId": { "type": "string", "description": "审批人；超时为 system" },
+          "resolvedAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "Clause": {
+        "type": "object",
+        "required": ["clause", "content", "confidence"],
+        "properties": {
+          "clause": { "type": "string", "example": "2.1" },
+          "page": { "type": "integer", "nullable": true, "minimum": 1 },
+          "content": { "type": "string", "description": "原文条款内容" },
+          "keyPoints": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "拆解要点"
+          },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "category": { "type": "string", "description": "资格条件 / 评分标准 / 商务要求 等" },
+          "evidence": {
+            "type": "object",
+            "properties": {
+              "documentId": { "type": "string" },
+              "version": { "type": "string" },
+              "page": { "type": "integer", "nullable": true },
+              "hash": { "type": "string" }
+            }
+          }
+        }
+      },
+      "AgentResult": {
+        "type": "object",
+        "required": ["status", "summary"],
+        "properties": {
+          "taskId": { "type": "string" },
+          "agentProfile": { "type": "string" },
+          "status": { "type": "string", "enum": ["succeeded", "failed"] },
+          "summary": { "type": "string" },
+          "clauses": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Clause" }
+          },
+          "errorCode": { "type": "string", "description": "status=failed 时的错误码" },
+          "promptVersion": { "type": "string", "example": "bid-review/v1" },
+          "project": { "type": "string" },
+          "elapsedMs": { "type": "integer", "minimum": 0 },
+          "generatedBy": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "运行时/模型/模板等生成信息"
+          }
+        }
+      },
+      "TaskDetail": {
+        "type": "object",
+        "required": ["taskId", "state", "stateChangedAt", "agentProfile", "approvalRequired", "approvals", "toolCallCount", "lastEventId"],
+        "properties": {
+          "taskId": { "type": "string" },
+          "state": { "$ref": "#/components/schemas/TaskState" },
+          "stateChangedAt": { "type": "string", "format": "date-time" },
+          "agentProfile": { "type": "string" },
+          "approvalRequired": { "type": "boolean" },
+          "approvals": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Approval" }
+          },
+          "sessionRef": { "type": "string", "nullable": true, "description": "会话 ID，形如 sess_<taskId>" },
+          "deadlineAt": { "type": "string", "format": "date-time", "nullable": true },
+          "timeoutAt": { "type": "string", "format": "date-time", "nullable": true, "description": "实际生效的超时时间" },
+          "toolCallCount": { "type": "integer", "minimum": 0, "description": "已发生工具调用次数（配额计量）" },
+          "errorCode": { "type": "string", "nullable": true, "description": "终态失败/超时错误码，如 GW_TASK_TIMEOUT" },
+          "result": {
+            "nullable": true,
+            "allOf": [{ "$ref": "#/components/schemas/AgentResult" }]
+          },
+          "lastEventId": { "type": "string" }
+        }
+      },
+      "TaskActionResult": {
+        "type": "object",
+        "required": ["taskId", "state"],
+        "properties": {
+          "taskId": { "type": "string" },
+          "state": { "$ref": "#/components/schemas/TaskState" }
+        }
+      },
+      "ApproveRequest": {
+        "type": "object",
+        "required": ["approvalId", "decision"],
+        "properties": {
+          "approvalId": { "type": "string", "example": "apr_eefa59f08b3d" },
+          "decision": { "type": "string", "enum": ["approve", "reject"] },
+          "reviewerId": { "type": "string", "description": "审批人；Java 侧缺省取 x-inloe-actor" },
+          "reason": { "type": "string" }
+        }
+      },
+      "ApproveResponse": {
+        "type": "object",
+        "required": ["taskId", "state"],
+        "properties": {
+          "taskId": { "type": "string" },
+          "state": { "$ref": "#/components/schemas/TaskState" },
+          "replayed": { "type": "boolean", "description": "同一 approvalId 重复提交时为 true" }
+        }
+      },
+      "TaskEvent": {
+        "type": "object",
+        "required": ["eventId", "taskId", "seq", "type", "at", "payload"],
+        "properties": {
+          "eventId": { "type": "string", "example": "evt_task_4e2789807c0740cba1e0_000007" },
+          "taskId": { "type": "string" },
+          "seq": { "type": "integer", "minimum": 1, "description": "任务内单调连续序号" },
+          "type": { "$ref": "#/components/schemas/EventType" },
+          "at": { "type": "string", "format": "date-time" },
+          "payload": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "事件载荷：TASK_STATE_CHANGED → {from,to}；AGENT_STEP_* → {step,dshType?,...}；TOOL_CALL_* → {toolName,toolLevel,ok,errorCode?,durationMs?}；APPROVAL_REQUIRED → Approval；APPROVAL_RESOLVED → {approvalId,decision,reviewerId,reason}；RESULT_READY → AgentResult；ERROR_RAISED → {code,message}"
+          }
+        }
+      },
+      "EventListResponse": {
+        "type": "object",
+        "required": ["taskId", "state", "events", "lastEventId"],
+        "properties": {
+          "taskId": { "type": "string" },
+          "state": { "$ref": "#/components/schemas/TaskState" },
+          "events": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/TaskEvent" }
+          },
+          "lastEventId": { "type": "string" }
+        }
+      },
+      "SessionInfo": {
+        "type": "object",
+        "required": ["sessionId", "taskId", "startedAt", "eventCount", "lastEventId"],
+        "properties": {
+          "sessionId": { "type": "string" },
+          "taskId": { "type": "string" },
+          "startedAt": { "type": "string", "format": "date-time" },
+          "eventCount": { "type": "integer", "minimum": 0 },
+          "lastEventId": { "type": "string" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,1577 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>INLOE · AI 招投标数字员工平台 · 界面原型 V0.1</title>
+<style>
+:root{
+  --bg:#F4F6FB; --card:#FFFFFF; --line:#E5EAF3; --line2:#EDF1F7;
+  --ink:#0F1A2B; --ink2:#54657F; --ink3:#8895AA;
+  --brand:#1F5AE0; --brand2:#3F7BF0; --brandsoft:#EAF0FF;
+  --navy:#0B1D33; --navy2:#122C4C;
+  --teal:#0E9484; --tealsoft:#E3F6F2;
+  --orange:#F97316; --orangesoft:#FFF3E8;
+  --amber:#A96A0B; --ambersoft:#FDF3E1;
+  --red:#C4382D; --redsoft:#FCEAE8;
+  --grays: #EEF1F6;
+  --shadow:0 1px 2px rgba(16,32,58,.05), 0 6px 18px rgba(16,32,58,.045);
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0; background:var(--bg); color:var(--ink);
+  font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",system-ui,-apple-system,"Segoe UI",sans-serif;
+  font-size:13px; line-height:1.55; -webkit-font-smoothing:antialiased;
+}
+a{color:inherit;text-decoration:none}
+button{font-family:inherit;font-size:inherit;cursor:pointer}
+b,strong{font-weight:600}
+table{border-collapse:collapse;width:100%}
+::-webkit-scrollbar{width:9px;height:9px}
+::-webkit-scrollbar-thumb{background:#CBD4E2;border-radius:9px}
+::-webkit-scrollbar-track{background:transparent}
+
+/* ============ shell ============ */
+".app{display:flex;height:100vh;overflow:hidden}
+.sb{width:238px;flex:0 0 238px;background:#FFFFFF;border-right:1px solid var(--line);display:flex;flex-direction:column;overflow:hidden}
+.sb-brand{display:flex;gap:10px;align-items:center;padding:17px 18px 13px}
+.logo{
+  width:34px;height:34px;border-radius:10px;flex:0 0 34px;
+  background:linear-gradient(140deg,#4C86F5,#1238A6);
+  color:#fff;display:flex;align-items:center;justify-content:center;
+  font-weight:700;font-size:12.5px;letter-spacing:.5px;
+  box-shadow:0 4px 14px rgba(31,90,224,.28)
+}
+.sb-brand b{color:var(--ink);font-size:14px;letter-spacing:.7px;display:block;line-height:1.2}
+.sb-brand span{font-size:10.5px;color:var(--ink3);display:block;margin-top:2px}
+.sb-proj{padding:0 14px 14px}
+.sb-proj .lbl{font-size:10.5px;color:var(--ink3);margin-bottom:6px;padding-left:4px}
+.proj-btn{
+  width:100%;text-align:left;background:#F6F9FE;border:1px solid #E1E8F5;
+  color:#1A2B45;border-radius:9px;padding:8px 10px;font-size:11.5px;line-height:1.4;
+  display:flex;justify-content:space-between;gap:6px;align-items:flex-start
+}
+.proj-btn:hover{background:#EDF3FF;border-color:#C6D7F5}
+.proj-btn .ar{color:#9BABBF;flex:0 0 auto;margin-top:1px}
+.role{font-size:10.5px;color:var(--ink3);margin-top:6px;padding-left:4px}
+nav{flex:1;overflow-y:auto;padding:4px 10px 20px}
+nav::-webkit-scrollbar-thumb{background:#D8E1EF}
+.grp{font-size:10px;color:#9BA9BD;letter-spacing:1.2px;padding:12px 8px 5px}
+.nav-item{
+  display:flex;align-items:center;gap:9px;padding:7px 10px;border-radius:7px;
+  font-size:12.5px;color:#4E5E77;cursor:pointer;margin-bottom:1px;position:relative
+}
+.nav-item:hover{background:#F3F7FE;color:var(--ink)}
+.nav-item.on{background:#EAF0FF;color:#17418F;font-weight:500}
+.nav-item.on:before{content:"";position:absolute;left:-10px;top:6px;bottom:6px;width:3px;border-radius:0 3px 3px 0;background:var(--brand)}
+.nav-item i{font-style:normal;width:15px;text-align:center;font-size:12px;opacity:.8;flex:0 0 15px}
+.nav-item.on i{opacity:1;color:var(--brand)}
+.nav-item .cnt{margin-left:auto;font-size:10px;background:#EDF1F8;color:#5A6B84;border-radius:20px;padding:0 6px;line-height:16px}
+.nav-item .cnt.warn{background:#FFEDE0;color:#B45309}
+.sb-foot{border-top:1px solid var(--line);padding:10px 18px;font-size:10.5px;color:var(--ink3);display:flex;justify-content:space-between}
+
+.main{flex:1;display:flex;flex-direction:column;min-width:0;overflow:hidden}
+.topbar{
+  height:52px;flex:0 0 52px;background:#fff;border-bottom:1px solid var(--line);
+  display:flex;align-items:center;gap:14px;padding:0 20px
+}
+.crumb{font-size:12px;color:var(--ink3);display:flex;align-items:center;gap:7px}
+.crumb b{color:var(--ink);font-weight:600;font-size:13px}
+.crumb .sep{color:#C6CEDD}
+.tb-right{margin-left:auto;display:flex;align-items:center;gap:8px}
+.search{
+  display:flex;align-items:center;gap:6px;background:var(--bg);border:1px solid var(--line);
+  border-radius:7px;padding:5px 9px;width:230px;color:var(--ink3);font-size:12px
+}
+.search input{border:0;background:transparent;outline:none;font-size:12px;width:100%;color:var(--ink)}
+.pillbtn{
+  display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:#fff;
+  border-radius:7px;padding:5px 10px;font-size:12px;color:var(--ink2)
+}
+.pillbtn:hover{border-color:#C9D6EA;color:var(--ink)}
+.pillbtn .dot{width:6px;height:6px;border-radius:50%;background:#17A673;box-shadow:0 0 0 3px rgba(23,166,115,.14)}
+.avatar{width:28px;height:28px;border-radius:50%;background:#DCE6F8;color:#2A4A8C;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:600}
+.viewport{flex:1;overflow-y:auto;padding:18px 20px 40px;scroll-behavior:smooth}
+
+/* ============ generic ============ */
+.screen{display:none;animation:fade .18s ease}
+.screen.on{display:block}
+@keyframes fade{from{opacity:.35;transform:translateY(3px)}to{opacity:1;transform:none}}
+.page-head{display:flex;align-items:flex-start;gap:12px;margin-bottom:14px}
+.page-head h1{margin:0;font-size:17px;letter-spacing:.2px}
+.page-head .sub{margin:3px 0 0;color:var(--ink2);font-size:12px;max-width:840px}
+.page-head .right{margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow)}
+.card-h{display:flex;align-items:center;gap:8px;padding:11px 14px;border-bottom:1px solid var(--line2)}
+.card-h h2{margin:0;font-size:13px;font-weight:600}
+.card-h .hint{font-size:11px;color:var(--ink3);font-weight:400}
+.card-h .acts{margin-left:auto;display:flex;gap:6px;align-items:center}
+.card-b{padding:14px}
+.card-b.tight{padding:0}
+.grid{display:grid;gap:12px}
+.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.stack{display:flex;flex-direction:column;gap:12px}
+.row{display:flex;gap:12px}
+.btn{
+  border:1px solid var(--line);background:#fff;border-radius:7px;padding:5px 11px;font-size:12px;color:var(--ink2);
+  display:inline-flex;align-items:center;gap:5px;white-space:nowrap
+}
+.btn:hover{border-color:#C9D6EA;color:var(--ink)}
+.btn.primary{background:var(--brand);border-color:var(--brand);color:#fff;font-weight:500}
+.btn.primary:hover{background:#1A4FCC;color:#fff}
+.btn.ghost{background:transparent;border-color:transparent;color:var(--brand)}
+.btn.ghost:hover{background:var(--brandsoft)}
+.btn.danger{color:var(--red);border-color:#EFC9C5}
+.btn.danger:hover{background:var(--redsoft)}
+.btn.sm{padding:3px 8px;font-size:11.5px}
+
+/* tags */
+.tag{display:inline-flex;align-items:center;gap:4px;font-size:11px;border-radius:5px;padding:1px 7px;line-height:18px;white-space:nowrap;border:1px solid transparent}
+.tag .d{width:5px;height:5px;border-radius:50%;background:currentColor;opacity:.85}
+.t-ok{background:#E4F6EF;color:#0B7A56;border-color:#C7EBDF}
+.t-info{background:var(--brandsoft);color:#1B47AE;border-color:#D3E0FB}
+.t-warn{background:var(--ambersoft);color:var(--amber);border-color:#F4E2C2}
+.t-risk{background:#FDEBE7;color:#B33A21;border-color:#F6D4CB}
+.t-bad{background:var(--redsoft);color:var(--red);border-color:#F4CFCA}
+.t-mute{background:var(--grays);color:#5F6E86;border-color:#E1E7F0}
+.t-teal{background:var(--tealsoft);color:var(--teal);border-color:#C9EBE4}
+.tt{font-family:var(--mono);font-size:11px;background:var(--grays);color:#3E5573;border:1px solid #E1E7F0;border-radius:4px;padding:0 5px;line-height:17px;display:inline-block}
+
+/* tables */
+.tb{font-size:12px}
+.tb th{
+  text-align:left;font-weight:500;color:var(--ink3);font-size:11px;letter-spacing:.3px;
+  padding:8px 12px;background:#F8FAFD;border-bottom:1px solid var(--line2);white-space:nowrap
+}
+.tb td{padding:9px 12px;border-bottom:1px solid var(--line2);vertical-align:middle}
+.tb tr:last-child td{border-bottom:0}
+.tb tbody tr:hover{background:#FAFCFF}
+.tb td.num,.tb th.num{text-align:right;font-variant-numeric:tabular-nums;font-family:var(--mono);font-size:11.5px}
+.tb .sub{display:block;font-size:11px;color:var(--ink3);font-weight:400;margin-top:2px}
+.tb.compact td{padding:6px 10px}
+.tb.compact th{padding:6px 10px}
+
+/* kpi */
+.kpi{background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px 14px;box-shadow:var(--shadow)}
+.kpi .k{font-size:11px;color:var(--ink3);display:flex;align-items:center;gap:5px}
+.kpi .v{font-size:23px;font-weight:600;margin-top:4px;letter-spacing:-.4px;font-variant-numeric:tabular-nums}
+.kpi .v small{font-size:11.5px;font-weight:400;color:var(--ink3);margin-left:3px;letter-spacing:0}
+.kpi .f{font-size:11px;color:var(--ink3);margin-top:5px;display:flex;gap:6px;align-items:center}
+.kpi.b{background:linear-gradient(180deg,#fff,#F7FAFF);border-color:#D9E3F6}
+
+/* progress / bars */
+.bar{height:5px;background:#EDF1F7;border-radius:4px;overflow:hidden;display:block}
+.bar>i{display:block;height:100%;background:var(--brand);border-radius:4px}
+.bar>i.ok{background:#17A673}.bar>i.warn{background:#E0A32E}.bar>i.bad{background:var(--red)}
+.steps{display:flex;align-items:center;gap:0;flex-wrap:nowrap}
+.step{display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--ink3);white-space:nowrap}
+.step .n{width:19px;height:19px;border-radius:50%;border:1px solid #D6DEEB;display:flex;align-items:center;justify-content:center;font-size:10px;background:#fff;color:var(--ink3);flex:0 0 19px}
+.step.done{color:#0B7A56}.step.done .n{background:#E4F6EF;border-color:#A9DCC9;color:#0B7A56}
+.step.cur{color:var(--brand);font-weight:500}.step.cur .n{background:var(--brand);border-color:var(--brand);color:#fff}
+.step.halt{color:var(--amber)}.step.halt .n{background:var(--ambersoft);border-color:#EFD3A0;color:var(--amber)}
+.step .ln{width:22px;height:1px;background:#DCE3EE;margin:0 6px;flex:0 0 22px}
+.steps.wrap{flex-wrap:wrap;row-gap:8px}
+
+/* notes / banners */
+.note{font-size:11.5px;color:var(--ink2);background:#F8FAFD;border:1px solid var(--line2);border-radius:8px;padding:9px 11px;display:flex;gap:8px;align-items:flex-start}
+.note .ic{flex:0 0 auto;font-size:12px;line-height:1.5}
+.banner{border-radius:9px;padding:10px 13px;font-size:12px;display:flex;gap:9px;align-items:flex-start;border:1px solid}
+.banner.warn{background:var(--ambersoft);border-color:#F0DCB4;color:#7A4E08}
+.banner.info{background:var(--brandsoft);border-color:#D3E0FB;color:#1B3F98}
+.banner.bad{background:var(--redsoft);border-color:#F4CFCA;color:#8F2A20}
+.banner.ok{background:var(--tealsoft);border-color:#C9EBE4;color:#0A6B5E}
+.banner b{font-weight:600}
+.banner .x{margin-left:auto;color:inherit;opacity:.5;cursor:pointer}
+
+/* segmented */
+.seg{display:inline-flex;background:var(--grays);border-radius:7px;padding:2px;gap:2px}
+.seg button{border:0;background:transparent;border-radius:5px;padding:3px 10px;font-size:11.5px;color:var(--ink2)}
+.seg button.on{background:#fff;color:var(--ink);box-shadow:0 1px 2px rgba(16,32,58,.1);font-weight:500}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{border:1px solid var(--line);background:#fff;border-radius:20px;padding:2px 10px;font-size:11px;color:var(--ink2)}
+.chip.on{background:var(--brand);border-color:var(--brand);color:#fff}
+.chip:hover{border-color:#C9D6EA}
+
+/* lists */
+.list{font-size:12px}
+.li{display:flex;gap:9px;padding:9px 12px;border-bottom:1px solid var(--line2);cursor:pointer}
+.li:last-child{border-bottom:0}
+.li:hover{background:#FAFCFF}
+.li.on{background:var(--brandsoft);box-shadow:inset 3px 0 0 var(--brand)}
+.li .idx{font-family:var(--mono);font-size:10.5px;color:var(--ink3);flex:0 0 auto;padding-top:1px}
+.li .mid{min-width:0;flex:1}
+.li .t{display:flex;gap:6px;align-items:center;margin-bottom:2px}
+.li .t b{font-size:12px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.li .d{font-size:11px;color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* doc viewer */
+.docview{background:#fff;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.docview .bar{display:flex;align-items:center;gap:8px;padding:7px 11px;border-bottom:1px solid var(--line2);background:#F8FAFD;font-size:11px;color:var(--ink3);height:auto}
+.docview .bar b{color:var(--ink2);font-size:11.5px;font-weight:500}
+.paper{padding:16px 18px;font-size:12px;line-height:2.05;color:#2A3648;max-height:352px;overflow:auto}
+.paper .h{font-weight:600;font-size:12.5px;color:#111F33;margin-bottom:4px}
+.paper p{margin:0 0 8px}
+mark{background:#FFF2B8;border-radius:2px;padding:0 1px;box-shadow:inset 0 -1px 0 #E9C94A}
+mark.soft{background:#EAF0FF;box-shadow:none}
+
+/* small blocks */
+.kv{display:grid;grid-template-columns:88px 1fr;gap:5px 10px;font-size:11.5px}
+.kv .k{color:var(--ink3)}
+.kv .v{color:var(--ink);word-break:break-all}
+.divider{height:1px;background:var(--line2);margin:10px 0}
+.mono{font-family:var(--mono);font-size:11px}
+.muted{color:var(--ink3)}
+.sep-h{font-size:11px;color:var(--ink3);letter-spacing:.4px;margin:2px 0 8px;font-weight:500;display:flex;align-items:center;gap:8px}
+.sep-h:after{content:"";height:1px;background:var(--line2);flex:1}
+.cover{display:flex;align-items:baseline;gap:6px;font-size:11.5px;color:var(--ink2)}
+.cover .n{font-size:17px;font-weight:600;font-family:var(--mono);color:var(--ink)}
+.dotlist{font-size:11.5px;color:var(--ink2);margin:0;padding-left:15px}
+.dotlist li{margin:3px 0}
+.avatar-s{width:22px;height:22px;border-radius:5px;background:#E7EDF9;color:#3A5490;display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:600;flex:0 0 22px}
+.agent-badge{display:inline-flex;align-items:center;gap:5px;font-size:11px}
+.agent-badge .a{width:16px;height:16px;border-radius:4px;background:linear-gradient(135deg,#3F7BF0,#1B4FC8);color:#fff;font-size:9px;display:flex;align-items:center;justify-content:center;font-weight:600;flex:0 0 16px}
+.hl-row{box-shadow:inset 3px 0 0 var(--brand);background:#FAFCFF}
+
+/* toast */
+#toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,20px);background:#0F1A2B;color:#fff;font-size:12px;padding:9px 15px;border-radius:8px;opacity:0;pointer-events:none;transition:.22s;z-index:99;box-shadow:0 10px 30px rgba(15,26,43,.3);max-width:70vw}
+#toast.on{opacity:1;transform:translate(-50%,0)}
+
+/* modal */
+#mask{position:fixed;inset:0;background:rgba(11,29,51,.42);display:none;align-items:center;justify-content:center;z-index:80}
+#mask.on{display:flex}
+.modal{background:#fff;border-radius:12px;width:520px;max-width:92vw;box-shadow:0 20px 60px rgba(11,29,51,.3);overflow:hidden}
+.modal .mh{padding:14px 16px;border-bottom:1px solid var(--line2);font-weight:600;font-size:13.5px;display:flex;align-items:center}
+.modal .mb{padding:14px 16px;font-size:12.5px;color:var(--ink2);line-height:1.7}
+.modal .mf{padding:11px 16px;border-top:1px solid var(--line2);display:flex;justify-content:flex-end;gap:8px;background:#FAFCFF}
+
+.tstep{display:flex;gap:8px;padding:6px;border-radius:7px;cursor:pointer}
+.tstep:hover{background:#F7FAFE}
+.tstep.on{background:#EAF0FF}
+.tstep .mk{width:18px;height:18px;border-radius:50%;background:#EEF1F6;color:#8895AA;font-size:10px;display:flex;align-items:center;justify-content:center;flex:0 0 18px;margin-top:1px}
+.tstep.done .mk{background:#E4F6EF;color:#0B7A56}
+.tstep.on .mk,.tstep.wait .mk{background:#FFF0E4;color:#B45309}
+.tstep .tn{font-size:11.5px;font-weight:500;color:#0F1A2B;line-height:1.45}
+.tstep .td{font-size:10.5px;color:#8895AA;line-height:1.5;margin-top:1px}
+
+/* home specific */
+.hero{background:linear-gradient(115deg,#0B1D33 0%,#143361 55%,#1B4FC8 100%);border-radius:12px;padding:22px 24px;color:#fff;position:relative;overflow:hidden}
+.hero:after{content:"";position:absolute;right:-40px;top:-60px;width:260px;height:260px;border-radius:50%;background:radial-gradient(circle,rgba(99,155,255,.35),transparent 65%)}
+.hero .k{font-size:10.5px;letter-spacing:2px;color:#8FB0DE}
+.hero h1{margin:6px 0 6px;font-size:22px;letter-spacing:.4px;font-weight:600}
+.hero p{margin:0;color:#BFD2EC;font-size:12.5px;max-width:660px;line-height:1.75}
+.hero .meta{display:flex;gap:18px;margin-top:14px;font-size:11.5px;color:#9DB7DA;flex-wrap:wrap}
+.hero .meta b{color:#fff;font-weight:500}
+.map{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.tile{background:#fff;border:1px solid var(--line);border-radius:9px;padding:11px 12px;cursor:pointer;position:relative;transition:.15s;box-shadow:var(--shadow)}
+.tile:hover{border-color:#BFD2F2;transform:translateY(-1px);box-shadow:0 6px 20px rgba(31,90,224,.12)}
+.tile .no{font-family:var(--mono);font-size:10px;color:var(--ink3)}
+.tile .nm{font-size:12.5px;font-weight:500;margin:3px 0 4px}
+.tile .ds{font-size:11px;color:var(--ink3);line-height:1.55;min-height:34px}
+.tile .sec{font-size:10px;color:var(--brand);margin-top:6px;border-top:1px dashed var(--line2);padding-top:5px}
+.tile .badge{position:absolute;top:9px;right:10px}
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- ================= sidebar ================= -->
+  <aside class="sb">
+    <div class="sb-brand">
+      <div class="logo">IN</div>
+      <div>
+        <b>INLOE</b>
+        <span>AI 招投标数字员工平台</span>
+      </div>
+    </div>
+    <div class="sb-proj">
+      <div class="lbl">当前项目</div>
+      <button class="proj-btn" data-toast="原型演示：项目切换为示意，未接入项目服务">
+        <span>滨江新区污水处理厂<br>提标改造工程施工总承包</span><span class="ar">▾</span>
+      </button>
+      <div class="role">投标负责人 · 项目成员</div>
+    </div>
+    <nav id="nav">
+      <div class="grp">概览</div>
+      <div class="nav-item on" data-screen="home"><i>◉</i>原型导览</div>
+      <div class="nav-item" data-screen="workbench"><i>▤</i>统一工作台</div>
+
+      <div class="grp">项目与投标</div>
+      <div class="nav-item" data-screen="project"><i>▦</i>项目空间</div>
+      <div class="nav-item" data-screen="tender"><i>◧</i>招标解读</div>
+      <div class="nav-item" data-screen="credit"><i>◈</i>资信标编制<span class="cnt warn">3</span></div>
+      <div class="nav-item" data-screen="tech"><i>◫</i>技术标编制</div>
+      <div class="nav-item" data-screen="price"><i>◰</i>报价标分析</div>
+
+      <div class="grp">评审与风险</div>
+      <div class="nav-item" data-screen="eval"><i>⚖</i>评标辅助</div>
+      <div class="nav-item" data-screen="risk"><i>⚑</i>围串标核查<span class="cnt">8</span></div>
+
+      <div class="grp">平台治理</div>
+      <div class="nav-item" data-screen="harness"><i>⬡</i>Harness 运行治理</div>
+      <div class="nav-item" data-screen="knowledge"><i>▤</i>知识中心</div>
+      <div class="nav-item" data-screen="audit"><i>⌸</i>审计追溯</div>
+    </nav>
+    <div class="sb-foot"><span>原型 V0.1</span><span>演示数据</span></div>
+  </aside>
+
+  <!-- ================= main ================= -->
+  <div class="main">
+    <div class="topbar">
+      <div class="crumb"><span>滨江新区污水处理厂提标改造工程</span><span class="sep">/</span><b id="crumb">原型导览</b></div>
+      <div class="tb-right">
+        <label class="search">⌕<input id="q" placeholder="搜索项目、条款、任务、证据"></label>
+        <button class="pillbtn" data-toast="Harness 运行中：2 个任务执行、1 个等待人工审批"><span class="dot"></span>Harness 运行中</button>
+        <button class="pillbtn" data-toast="待审批 3 项：资信定稿、报价封标、围串标复核">待审批 3</button>
+        <div class="avatar" title="张工 · 投标负责人">张</div>
+      </div>
+    </div>
+    <div class="viewport" id="viewport">
+<section class="screen on" id="s-home">
+  <div class="hero">
+    <div class="k">INLOE · 界面原型 V0.1 · 演示数据</div>
+    <h1>AI 招投标数字员工平台</h1>
+    <p>以业务项目为中心，数字员工负责执行，Harness 负责调度与治理。左侧导航可切换 12 个屏幕（本导览页 + 11 个业务与治理屏）；条款选中联动、标签页、筛选、审批弹窗都可以实际点击。</p>
+    <div class="meta">
+      <span>设计依据 <b>《系统技术架构设计说明书 V1.0》</b></span>
+      <span>屏幕 <b>12</b></span>
+      <span>演示项目 <b>2</b></span>
+      <span>状态 <b>交互原型 · 待技术评审</b></span>
+    </div>
+  </div>
+
+  <div class="grid g3" style="margin-top:12px">
+    <div class="card"><div class="card-b">
+      <div class="sep-h">① 业务项目为中心</div>
+      <div style="font-size:11.5px;color:#54657F;line-height:1.8">顶栏与工作台都以项目为第一上下文。招标文件、补遗版本、任务、结论、证据全部挂在项目上，不存在脱离项目的 AI 输出。</div>
+    </div></div>
+    <div class="card"><div class="card-b">
+      <div class="sep-h">② 数字员工负责执行</div>
+      <div style="font-size:11.5px;color:#54657F;line-height:1.8">7 个数字员工：流程协调、招标解读、资信编制、技术方案、报价分析、评审辅助、围串标核查。每个任务都标注执行者。</div>
+    </div></div>
+    <div class="card"><div class="card-b">
+      <div class="sep-h">③ Harness 负责调度与治理</div>
+      <div style="font-size:11.5px;color:#54657F;line-height:1.8">Agent 不自行授权、不绕过审批、不认定法律结论；工具调用按 T1–T4 分级，高风险步骤必须人工确认。</div>
+    </div></div>
+  </div>
+
+  <div class="card" style="margin-top:12px">
+    <div class="card-h"><h2>屏幕地图</h2><span class="hint">点击任意卡片进入该屏，括号内为架构说明书对应章节</span>
+      <div class="acts"><span class="tag t-info">11 屏</span></div>
+    </div>
+    <div class="card-b"><div class="map">
+      <div class="tile" data-go="workbench"><div class="no">01</div><div class="nm">统一工作台</div><div class="ds">我的任务、待我审批、数字员工运行摘要与风险提示</div><div class="sec">第 2 章 · 业务应用层</div></div>
+      <div class="tile" data-go="project"><div class="no">02</div><div class="nm">项目空间</div><div class="ds">文件与补遗版本、任务看板、阶段进度与关键指标</div><div class="sec">第 1.1 架构目标 · 项目主线</div></div>
+      <div class="tile" data-go="tender"><div class="no">03</div><div class="nm">招标解读</div><div class="ds">十类归口、原文页码定位、五档可信结论、歧义待确认</div><div class="sec">第 8.1 · 条款抽取与十类归口</div></div>
+      <div class="tile" data-go="credit"><div class="no">04</div><div class="nm">资信标编制</div><div class="ds">要求项与企业资料匹配、缺项处理、逐条审查与人工确认</div><div class="sec">第 8.1 · 资料匹配与逐条审查</div></div>
+      <div class="tile" data-go="tech"><div class="no">05</div><div class="nm">技术标编制</div><div class="ds">评分点映射矩阵、章节草稿、暗标合规检查</div><div class="sec">第 5.1 · 技术方案 Agent</div></div>
+      <div class="tile" data-go="price"><div class="no">06</div><div class="nm">报价标分析</div><div class="ds">清单标准化映射、字段级版本差异、金额口径与隐性成本</div><div class="sec">第 8.3 · 报价清单与成本分析</div></div>
+      <div class="tile" data-go="eval"><div class="no">07</div><div class="nm">评标辅助</div><div class="ds">匿名编号、专家隔离、AI 建议与专家确认分离存储</div><div class="sec">第 5.1 · 评审辅助 Agent</div></div>
+      <div class="tile" data-go="risk"><div class="no">08</div><div class="nm">围串标核查</div><div class="ds">D01–D08 八维、证据链与证据等级、相似度不等于认定</div><div class="sec">第 8.2 · 围串标八维核查</div></div>
+      <div class="tile" data-go="harness"><div class="no">09</div><div class="nm">Harness 运行治理</div><div class="ds">9 步执行生命周期、工具 T1–T4 分级、护栏拦截与人工审批</div><div class="sec">第 4.1–4.3 · 运行与治理中枢</div></div>
+      <div class="tile" data-go="knowledge"><div class="no">10</div><div class="nm">知识中心</div><div class="ds">6 个知识域与访问范围、入库 7 步流水线、版本有效期</div><div class="sec">第 6 章 · 知识工程与 RAG</div></div>
+      <div class="tile" data-go="audit"><div class="no">11</div><div class="nm">审计追溯</div><div class="ds">按 trace 检索执行链路、模型版本、证据引用关系</div><div class="sec">第 12 章 · 可观测性与审计</div></div>
+    </div></div>
+  </div>
+
+  <div class="card" style="margin-top:12px">
+    <div class="card-h"><h2>示意与待确认</h2><span class="hint">文档未定义的内容一律不当作既成事实</span></div>
+    <div class="card-b tight">
+      <table class="tb compact">
+        <thead><tr><th style="width:26%">界面元素</th><th style="width:34%">原型中的取值</th><th>依据与状态</th></tr></thead>
+        <tbody>
+          <tr><td>五档可信结论档位名</td><td>已核验 / 高可信 / 待人工确认 / 存疑 / 无法核验</td><td>文档只写明「五档可信结论」，未定义命名与判定阈值，<span class="tag t-warn">待确认</span></td></tr>
+          <tr><td>结论状态与审批态</td><td>待处理 / 已确认 / 已驳回 / 待补充</td><td>对应 9.1 ReviewResult，命名 <span class="tag t-warn">待确认</span></td></tr>
+          <tr><td>性能与成本数值</td><td>P95 耗时、成功率、单任务成本均为示意值</td><td>第 13 章列为待决策项，<span class="tag t-warn">待确认</span></td></tr>
+          <tr><td>模型与框架版本</td><td>deepseek-v3 / harness-core 为占位符</td><td>文档写明模型为路线建议、框架待技术验证，<span class="tag t-warn">待确认</span></td></tr>
+          <tr><td>外部数据接口</td><td>工商、信用查询显示为「待授权」</td><td>第 7 章外部数据 MCP 需合法授权与调用审计，<span class="tag t-mute">未接入</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="card-b" style="padding-top:0"><div class="note"><span class="ic">!</span><span>本原型用于架构与交互评审，不含真实业务数据。界面上的人员、资质编号、金额等均为演示示意，最终口径以技术评审与 PoC 结论为准。</span></div></div>
+  </div>
+</section>
+
+<section class="screen" id="s-workbench">
+  <div class="page-head">
+    <div>
+      <h1>统一工作台</h1>
+      <p class="sub">张工，今天有 3 项需要你确认：资信标缺项、报价封标、围串标证据复核。所有任务都在项目上下文内，执行者是数字员工，你是审批人。</p>
+    </div>
+    <div class="right"><button class="btn" data-toast="已切换到「待我审批」筛选视图">只看待我审批</button><button class="btn primary" data-toast="新建任务：选择项目 → 选择数字员工 → 上传文件">新建任务</button></div>
+  </div>
+
+  <div class="grid g4">
+    <div class="kpi b"><div class="k">进行中项目</div><div class="v">6<small>个</small></div><div class="f"><span class="tag t-info">投标 4</span><span class="tag t-mute">评审 2</span></div></div>
+    <div class="kpi"><div class="k">待我审批</div><div class="v" style="color:#B45309">3<small>项</small></div><div class="f muted">最早到期 今天 18:00</div></div>
+    <div class="kpi"><div class="k">待补充证据</div><div class="v" style="color:#F97316">5<small>项</small></div><div class="f muted">其中 3 项影响资格性审查</div></div>
+    <div class="kpi"><div class="k">本月 AI 节省工时</div><div class="v">126<small>h</small></div><div class="f muted">口径：人工基线 − 审核耗时（示意）</div></div>
+  </div>
+
+  <div class="row" style="margin-top:12px;align-items:flex-start">
+    <div class="card" style="flex:1 1 auto;min-width:0">
+      <div class="card-h"><h2>我的任务</h2><span class="hint">按截止时间排序 · 数字员工执行，人工确认</span>
+        <div class="acts"><div class="seg" data-seg="tasks"><button class="on" data-tab="all">全部 6</button><button data-tab="wait">待确认 2</button><button data-tab="run">进行中 3</button></div></div>
+      </div>
+      <div class="card-b tight">
+        <table class="tb">
+          <thead><tr><th style="width:34%">任务</th><th style="width:19%">项目</th><th style="width:17%">执行数字员工</th><th style="width:13%">状态</th><th style="width:10%">截止</th><th class="num">进度</th></tr></thead>
+          <tbody id="task-rows">
+            <tr data-st="run"><td><b>招标文件条款抽取与十类归口</b><span class="sub">128 条条款，2 条歧义待确认</span></td><td>滨江新区污水厂</td><td><span class="agent-badge"><span class="a">解</span>招标解读</span></td><td><span class="tag t-info"><span class="d"></span>进行中</span></td><td>今天 18:00</td><td class="num">78%</td></tr>
+            <tr data-st="wait"><td><b>资信标资料匹配与缺项核查</b><span class="sub">3 项缺项，影响资格性审查</span></td><td>滨江新区污水厂</td><td><span class="agent-badge"><span class="a">资</span>资信编制</span></td><td><span class="tag t-warn"><span class="d"></span>待人工确认</span></td><td>明天 12:00</td><td class="num">100%</td></tr>
+            <tr data-st="run"><td><b>技术标评分点映射</b><span class="sub">覆盖率 86%，智慧水务章节 60%</span></td><td>滨江新区污水厂</td><td><span class="agent-badge"><span class="a">技</span>技术方案</span></td><td><span class="tag t-info"><span class="d"></span>进行中</span></td><td>12-08</td><td class="num">45%</td></tr>
+            <tr data-st="run"><td><b>报价清单标准化与版本比对</b><span class="sub">V1 与 V2 差异 9 处</span></td><td>滨江新区污水厂</td><td><span class="agent-badge"><span class="a">价</span>报价分析</span></td><td><span class="tag t-mute"><span class="d"></span>待启动</span></td><td>12-09</td><td class="num">—</td></tr>
+            <tr data-st="wait"><td><b>围串标八维初筛证据复核</b><span class="sub">D01 高风险 1 组，需法务复核</span></td><td>市域铁路 S2 线</td><td><span class="agent-badge"><span class="a">查</span>围串标核查</span></td><td><span class="tag t-warn"><span class="d"></span>待人工确认</span></td><td>今天 17:30</td><td class="num">100%</td></tr>
+            <tr data-st="run"><td><b>评审辅助 · 资格性审查</b><span class="sub">4 家投标人，1 家保证金缺项</span></td><td>市域铁路 S2 线</td><td><span class="agent-badge"><span class="a">评</span>评审辅助</span></td><td><span class="tag t-ok"><span class="d"></span>已完成</span></td><td>12-05</td><td class="num">100%</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div style="flex:0 0 316px;display:flex;flex-direction:column;gap:12px">
+      <div class="card">
+        <div class="card-h"><h2>待我审批</h2><div class="acts"><span class="tag t-warn">3</span></div></div>
+        <div class="card-b tight">
+          <div class="li"><div class="mid"><div class="t"><b>资信标定稿</b><span class="tag t-warn">缺项 3</span></div><div class="d">资信编制 · 等待 2 小时</div></div></div>
+          <div class="li"><div class="mid"><div class="t"><b>报价封标（T4 高风险）</b><span class="tag t-risk">需双人复核</span></div><div class="d">报价分析 · 等待 40 分钟</div></div></div>
+          <div class="li"><div class="mid"><div class="t"><b>围串标证据提交法务</b><span class="tag t-risk">D01 高危</span></div><div class="d">围串标核查 · 等待 1 小时</div></div></div>
+          <div style="padding:10px 12px"><button class="btn primary sm" style="width:100%" data-toast="打开审批队列：按风险等级排序，逐项确认或退回">进入审批队列</button></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><h2>数字员工运行摘要</h2><span class="hint">Harness 观测</span></div>
+        <div class="card-b">
+          <div class="grid g2" style="gap:8px">
+            <div style="background:#F8FAFD;border-radius:8px;padding:8px 10px"><div class="muted" style="font-size:10.5px">今日任务</div><div style="font-size:17px;font-weight:600">24</div></div>
+            <div style="background:#F8FAFD;border-radius:8px;padding:8px 10px"><div class="muted" style="font-size:10.5px">成功率</div><div style="font-size:17px;font-weight:600">96.2%</div></div>
+            <div style="background:#FFF7F0;border-radius:8px;padding:8px 10px"><div class="muted" style="font-size:10.5px">人工接管</div><div style="font-size:17px;font-weight:600;color:#F97316">3</div></div>
+            <div style="background:#F8FAFD;border-radius:8px;padding:8px 10px"><div class="muted" style="font-size:10.5px">平均耗时</div><div style="font-size:17px;font-weight:600">4m12s</div></div>
+          </div>
+          <div class="note" style="margin-top:9px"><span class="ic">i</span><span>数值为演示示意，指标口径见第 12 章可观测性设计。</span></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><h2>风险提示</h2></div>
+        <div class="card-b" style="display:flex;flex-direction:column;gap:8px">
+          <div class="banner warn" style="font-size:11.5px"><span>⚠</span><span>安全生产许可证 <b>9 天后到期</b>，低于招标要求的有效期覆盖范围。</span></div>
+          <div class="banner warn" style="font-size:11.5px"><span>⚠</span><span>废标条款命中 <b>2 项</b>尚未人工确认，建议今日内处理。</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="screen" id="s-project">
+  <div class="page-head">
+    <div>
+      <h1>项目空间</h1>
+      <p class="sub">滨江新区污水处理厂提标改造工程施工总承包 · 以项目为主线贯通解读、资信、技术、报价、评审与归档。</p>
+    </div>
+    <div class="right">
+      <span class="tag t-info">投标侧</span>
+      <button class="btn" data-toast="打开项目权限：按组织/岗位/资料密级授权，数字员工仅访问授权范围">项目成员与权限</button>
+      <button class="btn primary" data-toast="归档需项目全部阶段完成并人工确认，T4 高风险操作">发起归档</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-b" style="display:flex;gap:26px;align-items:flex-start;flex-wrap:wrap">
+      <div style="min-width:230px">
+        <div class="kv">
+          <div class="k">项目编号</div><div class="v mono">INLOE-2026-BJ-0117</div>
+          <div class="k">招标人</div><div class="v">滨江市水务集团有限公司</div>
+          <div class="k">招标方式</div><div class="v">公开招标 · 资格后审</div>
+          <div class="k">投标截止</div><div class="v"><b style="color:#B45309">2026-12-11 09:30</b> · 剩余 6 天 15 小时</div>
+        </div>
+      </div>
+      <div style="flex:1;min-width:340px">
+        <div class="sep-h">阶段进度</div>
+        <div class="steps">
+          <div class="step done"><span class="n">✓</span>解读<span class="ln"></span></div>
+          <div class="step cur"><span class="n">2</span>资信<span class="ln"></span></div>
+          <div class="step"><span class="n">3</span>技术<span class="ln"></span></div>
+          <div class="step"><span class="n">4</span>报价<span class="ln"></span></div>
+          <div class="step"><span class="n">5</span>评审<span class="ln"></span></div>
+          <div class="step"><span class="n">6</span>归档</div>
+        </div>
+        <div class="note" style="margin-top:10px"><span class="ic">i</span><span>阶段状态由业务服务维护，数字员工只提交结构化结果，不直接改写项目状态（第 4.3 边界）。</span></div>
+      </div>
+      <div style="flex:0 0 210px">
+        <div class="sep-h">关键指标</div>
+        <div class="grid g2" style="gap:8px">
+          <div><div class="muted" style="font-size:10.5px">条款总数</div><div style="font-size:16px;font-weight:600">128</div></div>
+          <div><div class="muted" style="font-size:10.5px">待确认</div><div style="font-size:16px;font-weight:600;color:#F97316">2</div></div>
+          <div><div class="muted" style="font-size:10.5px">资信缺项</div><div style="font-size:16px;font-weight:600;color:#F97316">3</div></div>
+          <div><div class="muted" style="font-size:10.5px">评分点覆盖</div><div style="font-size:16px;font-weight:600">86%</div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="row" style="margin-top:12px;align-items:flex-start">
+    <div class="card" style="flex:0 0 320px">
+      <div class="card-h"><h2>招标文件与版本</h2><div class="acts"><button class="btn sm" data-toast="上传新版本：需记录来源、版本与权限标签">上传</button></div></div>
+      <div class="card-b tight">
+        <table class="tb compact">
+          <thead><tr><th>文件</th><th class="num">页数</th><th>解析状态</th></tr></thead>
+          <tbody>
+            <tr><td>招标文件 V1.0<span class="sub">2026-11-28 接入</span></td><td class="num">128</td><td><span class="tag t-ok">已解析</span></td></tr>
+            <tr><td>补遗书 01<span class="sub">影响 12 条条款</span></td><td class="num">4</td><td><span class="tag t-ok">已解析</span></td></tr>
+            <tr><td>补遗书 02<span class="sub">当前有效版本</span></td><td class="num">3</td><td><span class="tag t-info">解析中</span></td></tr>
+            <tr><td>答疑纪要<span class="sub">待入库至项目专属知识</span></td><td class="num">2</td><td><span class="tag t-mute">待入库</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="card-b" style="padding-top:0"><div class="note"><span class="ic">i</span><span>失效版本保留历史引用，但不作为默认最新依据（第 6.2 入库发布）。</span></div></div>
+    </div>
+
+    <div class="card" style="flex:1;min-width:0">
+      <div class="card-h"><h2>任务看板</h2><span class="hint">执行者为数字员工 · 橙色卡片需人工介入</span>
+        <div class="acts"><span class="tag t-mute">共 10 项</span></div>
+      </div>
+      <div class="card-b">
+        <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px">
+          <div style="background:#F8FAFD;border:1px solid #EDF1F7;border-radius:8px;padding:8px">
+            <div style="font-size:11px;color:#8895AA;display:flex;justify-content:space-between;margin-bottom:7px"><span>待启动</span><b style="color:#54657F">2</b></div>
+            <div style="background:#fff;border:1px solid #E5EAF3;border-radius:6px;padding:7px 8px;margin-bottom:6px"><div style="font-size:11.5px;font-weight:500">报价清单标准化</div><div style="font-size:10.5px;color:#8895AA;margin-top:2px">报价分析</div></div>
+            <div style="background:#fff;border:1px solid #E5EAF3;border-radius:6px;padding:7px 8px"><div style="font-size:11.5px;font-weight:500">技术标暗标终检</div><div style="font-size:10.5px;color:#8895AA;margin-top:2px">技术方案</div></div>
+          </div>
+          <div style="background:#F8FAFD;border:1px solid #EDF1F7;border-radius:8px;padding:8px">
+            <div style="font-size:11px;color:#8895AA;display:flex;justify-content:space-between;margin-bottom:7px"><span>进行中</span><b style="color:#54657F">3</b></div>
+            <div style="background:#fff;border:1px solid #E5EAF3;border-radius:6px;padding:7px 8px;margin-bottom:6px"><div style="font-size:11.5px;font-weight:500">条款抽取与十类归口</div><div style="font-size:10.5px;color:#8895AA;margin-top:2px">招标解读 · 78%</div><div class="bar" style="margin-top:5px"><i style="width:78%"></i></div></div>
+            <div style="background:#fff;border:1px solid #E5EAF3;border-radius:6px;padding:7px 8px;margin-bottom:6px"><div style="font-size:11.5px;font-weight:500">评分点映射</div><div style="font-size:10.5px;color:#8895AA;margin-top:2px">技术方案 · 45%</div><div class="bar" style="margin-top:5px"><i style="width:45%"></i></div></div>
+            <div style="background:#fff;border:1px solid #E5EAF3;border-radius:6px;padding:7px 8px"><div style="font-size:11.5px;font-weight:500">资信资料匹配</div><div style="font-size:10.5px;color:#8895AA;margin-top:2px">资信编制 · 100%</div><div class="bar" style="margin-top:5px"><i class="ok" style="width:100%"></i></div></div>
+          </div>
+          <div style="background:#FFF8F2;border:1px solid #F6E3D2;border-radius:8px;padding:8px">
+            <div style="font-size:11px;color:#B45309;display:flex;justify-content:space-between;margin-bottom:7px"><span>待确认</span><b>2</b></div>
+            <div style="background:#fff;border:1px solid #F0DCC8;border-radius:6px;padding:7px 8px;margin-bottom:6px"><div style="font-size:11.5px;font-weight:500">资信缺项 3 项</div><div style="font-size:10.5px;color:#B45309;margin-top:2px">资信编制 · 需补材料</div></div>
+            <div style="background:#fff;border:1px solid #F0DCC8;border-radius:6px;padding:7px 8px"><div style="font-size:11.5px;font-weight:500">条款歧义 2 项</div><div style="font-size:10.5px;color:#B45309;margin-top:2px">招标解读 · 需业务判断</div></div>
+          </div>
+          <div style="background:#F8FAFD;border:1px solid #EDF1F7;border-radius:8px;padding:8px">
+            <div style="font-size:11px;color:#8895AA;display:flex;justify-content:space-between;margin-bottom:7px"><span>已完成</span><b style="color:#54657F">3</b></div>
+            <div style="background:#fff;border:1px solid #E5EAF3;border-radius:6px;padding:7px 8px;margin-bottom:6px"><div style="font-size:11.5px;font-weight:500">招标文件解析</div><div style="font-size:10.5px;color:#8895AA;margin-top:2px">文件解析 · T2</div></div>
+            <div style="background:#fff;border:1px solid #E5EAF3;border-radius:6px;padding:7px 8px;margin-bottom:6px"><div style="font-size:11.5px;font-weight:500">资料有效期校验</div><div style="font-size:10.5px;color:#8895AA;margin-top:2px">资信编制</div></div>
+            <div style="background:#fff;border:1px solid #E5EAF3;border-radius:6px;padding:7px 8px"><div style="font-size:11.5px;font-weight:500">八维初筛</div><div style="font-size:10.5px;color:#8895AA;margin-top:2px">围串标核查 · 另一项目</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+<section class="screen" id="s-tender">
+  <div class="page-head">
+    <div>
+      <h1>招标解读</h1>
+      <p class="sub">128 条条款已按十类归口。模型负责抽取与解释，页码定位来自解析服务；2 条歧义条款等待人工判断。</p>
+    </div>
+    <div class="right">
+      <div class="seg" data-seg="tv"><button class="on" data-tab="list">条款清单</button><button data-tab="tab">归口统计</button></div>
+      <button class="btn" data-toast="导出解读结果：T2 分析级操作，可导出为 xlsx 检查表">导出清单</button>
+    </div>
+  </div>
+
+  <div class="banner info" style="margin-bottom:12px">
+    <span>i</span>
+    <span>补遗书 02 已更新 <b>12 条条款</b>，其中 <b>3 条</b>影响资格条件与评分办法。条款清单已按补遗 02 重新归口，历史引用保留。</span>
+    <span class="x" data-toast="已收起提示">✕</span>
+  </div>
+
+  <div style="display:grid;grid-template-columns:196px minmax(0,1fr) 352px;gap:12px;align-items:flex-start">
+    <div class="card">
+      <div class="card-h"><h2>归口类别</h2></div>
+      <div class="card-b tight" style="padding:6px 0">
+        <div class="li on" data-filter="all"><div class="mid"><div class="t"><b>全部条款</b></div><div class="d">128 条 · 待确认 2</div></div></div>
+        <div class="li" data-filter="废标条款"><div class="mid"><div class="t"><b>废标条款</b><span class="tag t-risk">6</span></div><div class="d">红线项，必须逐条响应</div></div></div>
+        <div class="li" data-filter="资格条件"><div class="mid"><div class="t"><b>资格条件</b><span class="tag t-info">14</span></div><div class="d">资质、业绩、人员、财务</div></div></div>
+        <div class="li" data-filter="评分办法"><div class="mid"><div class="t"><b>评分办法</b><span class="tag t-info">21</span></div><div class="d">技术、商务、价格分值</div></div></div>
+        <div class="li" data-filter="技术要求"><div class="mid"><div class="t"><b>技术要求</b><span class="tag t-info">38</span></div><div class="d">规范、参数、验收标准</div></div></div>
+        <div class="li" data-filter="商务要求"><div class="mid"><div class="t"><b>商务要求</b><span class="tag t-info">17</span></div><div class="d">工期、付款、质保</div></div></div>
+        <div class="li" data-filter="合同条款"><div class="mid"><div class="t"><b>合同条款</b><span class="tag t-info">18</span></div><div class="d">违约、变更、结算</div></div></div>
+        <div class="li" data-filter="工期"><div class="mid"><div class="t"><b>工期与质量安全</b><span class="tag t-info">9</span></div><div class="d">节点、处罚、验收</div></div></div>
+        <div class="li" data-filter="其他"><div class="mid"><div class="t"><b>其他</b><span class="tag t-mute">5</span></div><div class="d">格式、装订、密封</div></div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-h"><h2>条款清单</h2><span class="hint">点击任一条款，右侧原文与解读同步定位</span>
+        <div class="acts"><span class="tag t-mute">按补遗 02 归口</span></div>
+      </div>
+      <div class="card-b tight">
+        <div class="list" id="clause-list">
+          <div class="li on" data-panel="c1"><div class="idx">CL-012</div><div class="mid">
+            <div class="t"><b>市政公用工程施工总承包一级及以上资质</b><span class="tag t-ok"><span class="d"></span>已核验</span><span class="tag t-info">资格条件</span></div>
+            <div class="d">p.18 第 3.1 条 · 企业资质库命中 1 份，有效期至 2027-06-30</div></div></div>
+          <div class="li" data-panel="c2"><div class="idx">CL-047</div><div class="mid">
+            <div class="t"><b>未按要求提交投标保证金，投标将被否决</b><span class="tag t-info"><span class="d"></span>高可信</span><span class="tag t-risk">废标条款</span></div>
+            <div class="d">p.26 第 5.4 条 · 金额 80 万元，须于截止前 48 小时到账</div></div></div>
+          <div class="li" data-panel="c3"><div class="idx">CL-083</div><div class="mid">
+            <div class="t"><b>智慧水务平台对接方案（满分 8 分）</b><span class="tag t-warn"><span class="d"></span>待人工确认</span><span class="tag t-info">评分办法</span></div>
+            <div class="d">p.44 评分表第 6 项 · 「对接」是否含既有系统改造，表述歧义</div></div></div>
+          <div class="li" data-panel="c4"><div class="idx">CL-101</div><div class="mid">
+            <div class="t"><b>出水水质执行 GB18918-2002 一级 A 标准</b><span class="tag t-ok"><span class="d"></span>已核验</span><span class="tag t-info">技术要求</span></div>
+            <div class="d">p.52 第 7.2 条 · 与规范库版本一致，现行有效</div></div></div>
+          <div class="li" data-panel="c5"><div class="idx">CL-092</div><div class="mid">
+            <div class="t"><b>弃土运距不小于 15 公里，费用包含在综合单价内</b><span class="tag t-warn"><span class="d"></span>待人工确认</span><span class="tag t-info">商务要求</span></div>
+            <div class="d">p.49 第 6.8 条 · 与报价清单口径冲突，已关联报价分析</div></div></div>
+          <div class="li" data-panel="c6"><div class="idx">CL-115</div><div class="mid">
+            <div class="t"><b>技术标采用暗标，不得出现任何可识别投标人的标记</b><span class="tag t-ok"><span class="d"></span>已核验</span><span class="tag t-risk">废标条款</span></div>
+            <div class="d">p.58 第 9.1 条 · 已触发暗标检查规则集 v2</div></div></div>
+        </div>
+      </div>
+      <div class="card-b" style="border-top:1px solid #EDF1F7">
+        <div class="note"><span class="ic">i</span><span>列表中的五档结论只代表「条款与依据匹配的可信程度」，不代表投标响应是否合格；资格性结论需人工确认后生效。</span></div>
+      </div>
+    </div>
+
+    <div class="stack">
+      <div class="docview">
+        <div class="bar"><b>招标文件（补遗 02 后）</b><span>·</span><span id="dp-file">p.18 · 第 3.1 条</span><span style="margin-left:auto" class="tag t-mute">只读</span></div>
+        <div class="paper" id="dp-paper">
+          <div class="h">第三章 投标人资格要求</div>
+          <p>3.1 <mark id="dp-mark">投标人须具备市政公用工程施工总承包一级及以上资质</mark>，并具有有效的安全生产许可证。资质证书须在投标截止时间处于有效期内，提供加盖公章的复印件。</p>
+          <p>3.2 投标人近三年（2023 年 1 月 1 日至投标截止日）应至少完成 2 项处理规模不小于 5 万吨/日的污水处理工程业绩，须提供中标通知书与竣工验收证明。</p>
+          <p>3.3 拟派项目经理须具备市政公用工程专业一级建造师注册证书及安全生产考核合格证书（B 证），且未担任其他在施项目的项目经理。</p>
+        </div>
+      </div>
+
+      <div class="card" id="dp-detail">
+        <div class="card-h"><h2>AI 解读结论</h2><div class="acts"><span class="tag t-ok" id="dp-tag"><span class="d"></span>已核验</span></div></div>
+        <div class="card-b">
+          <div id="dp-concl" style="font-size:12px;line-height:1.8">资格门槛为<b>市政公用工程施工总承包一级</b>及以上，同时要求安全生产许可证在投标截止日有效。企业资质库中「市政公用工程施工总承包一级」证书有效期至 2027-06-30，满足要求。</div>
+          <div class="divider"></div>
+          <div class="kv">
+            <div class="k">引用来源</div><div class="v"><span id="dp-src">招标文件 V1.0 · p.18 · 第 3.1 条 · 引用 ID R-0128</span></div>
+            <div class="k">依据类型</div><div class="v"><span id="dp-kind">企业公共知识 · 资质证书（密级：内部）</span></div>
+            <div class="k">生成者</div><div class="v"><span class="agent-badge"><span class="a">解</span>招标解读 Agent · deepseek-v3（占位）</span></div>
+            <div class="k">局限说明</div><div class="v"><span id="dp-limit">仅校验证书有效期与资质等级，未核验证书原件真伪；明确结论需人工确认。</span></div>
+          </div>
+          <div class="divider"></div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <button class="btn primary sm" data-toast="已记录人工确认：结论由「已核验」转为「已确认」，写入审计">人工确认</button>
+            <button class="btn sm" data-toast="标记待补充：需上传资质证书原件扫描件">要求补证</button>
+            <span class="muted" style="font-size:11px;margin-left:auto">AI 结论与人工确认分离存储</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="screen" id="s-credit">
+  <div class="page-head">
+    <div>
+      <h1>资信标编制</h1>
+      <p class="sub">9 项资格与评分要求已逐条匹配企业资料，3 项缺项影响资格性审查。每条结论都有引用来源，确认动作单独留痕。</p>
+    </div>
+    <div class="right">
+      <div class="seg" data-seg="cv"><button class="on" data-tab="all">全部 9</button><button data-tab="gap">仅看缺项 3</button><button data-tab="exp">临期 1</button></div>
+      <button class="btn primary" data-toast="定稿属 T4 高风险操作：需双人复核后提交，且缺项未闭合时禁止定稿">提交定稿</button>
+    </div>
+  </div>
+
+  <div class="banner warn" style="margin-bottom:12px">
+    <span>⚠</span>
+    <span>「安全生产许可证」将于 <b>2026-12-20</b> 到期，距投标截止仅 9 天。招标文件 CL-012 要求证书在投标截止日处于有效期内，建议同步办理延期或准备说明函。</span>
+  </div>
+
+  <div class="row" style="align-items:flex-start">
+    <div class="card" style="flex:1;min-width:0">
+      <div class="card-h"><h2>要求项 × 企业资料匹配</h2><span class="hint">双维索引审查 · 五档可信结论</span>
+        <div class="acts"><span class="tag t-info">资信编制 Agent</span></div>
+      </div>
+      <div class="card-b tight">
+        <table class="tb">
+          <thead><tr>
+            <th style="width:25%">要求项</th><th style="width:11%">招标依据</th><th style="width:26%">候选企业资料</th>
+            <th style="width:11%">有效期</th><th class="num" style="width:8%">匹配度</th><th style="width:11%">五档结论</th><th style="width:8%">人工确认</th>
+          </tr></thead>
+          <tbody id="credit-rows">
+            <tr data-st="ok"><td><b>市政公用工程施工总承包一级</b></td><td class="mono">CL-012</td><td>企业资质库 · 资质证书-市政一级.pdf<span class="sub">引用 ID R-0128 · 密级：内部</span></td><td>2027-06-30</td><td class="num">100%</td><td><span class="tag t-ok"><span class="d"></span>已核验</span></td><td><span class="tag t-ok">已确认</span></td></tr>
+            <tr data-st="ok"><td><b>近三年类似业绩 ≥ 2 项</b></td><td class="mono">CL-018</td><td>业绩库 · 3 项污水处理厂工程<span class="sub">含中标通知书、竣工验收证明</span></td><td>—</td><td class="num">92%</td><td><span class="tag t-info"><span class="d"></span>高可信</span></td><td><button class="btn sm" data-toast="逐条确认：核对业绩规模与时间范围后生效">确认</button></td></tr>
+            <tr data-st="ok"><td><b>项目经理：一级建造师 + 安全 B 证</b></td><td class="mono">CL-021</td><td>人员库 · 王某（一级建造师 / B 证）<span class="sub">社保在册，未在其他在施项目任职</span></td><td>2028-05-11</td><td class="num">96%</td><td><span class="tag t-info"><span class="d"></span>高可信</span></td><td><span class="tag t-ok">已确认</span></td></tr>
+            <tr data-st="ok"><td><b>近三年财务无亏损</b></td><td class="mono">CL-025</td><td>财务库 · 审计报告 2023–2025.pdf<span class="sub">2025 年度报告尚未审计定稿</span></td><td>2026-12-31</td><td class="num">88%</td><td><span class="tag t-warn"><span class="d"></span>待人工确认</span></td><td><button class="btn sm" data-toast="2025 年报告未定稿，确认后将标记「以未审数报送」">确认</button></td></tr>
+            <tr data-st="exp"><td><b>安全生产许可证有效</b></td><td class="mono">CL-012</td><td>资质证书库 · 安全生产许可证.pdf<span class="sub">2026-12-20 到期，临期</span></td><td><b style="color:#B45309">2026-12-20</b></td><td class="num">100%</td><td><span class="tag t-info"><span class="d"></span>高可信</span></td><td><span class="tag t-ok">已确认</span></td></tr>
+            <tr data-st="ok"><td><b>ISO 9001 / 14001 / 45001 三体系</b></td><td class="mono">CL-030</td><td>资质证书库 · 三体系证书.pdf</td><td>2027-03-15</td><td class="num">100%</td><td><span class="tag t-ok"><span class="d"></span>已核验</span></td><td><span class="tag t-ok">已确认</span></td></tr>
+            <tr data-st="gap"><td><b>无重大违法记录声明</b></td><td class="mono">CL-033</td><td style="color:#B45309">缺项 · 企业资料库无对应文件<span class="sub">可调取信用中国查询结果 + 法务声明函</span></td><td>—</td><td class="num">0%</td><td><span class="tag t-mute"><span class="d"></span>无法核验</span></td><td><span class="tag t-warn">待补充</span></td></tr>
+            <tr data-st="gap"><td><b>投标保证金 80 万元缴纳凭证</b></td><td class="mono">CL-047</td><td style="color:#B45309">缺项 · 需走财务缴款流程<span class="sub">截止前 48 小时到账，逾期按废标处理</span></td><td>—</td><td class="num">0%</td><td><span class="tag t-mute"><span class="d"></span>无法核验</span></td><td><span class="tag t-warn">待补充</span></td></tr>
+            <tr data-st="gap"><td><b>信用中国查询截图（近 3 日）</b></td><td class="mono">CL-035</td><td style="color:#B45309">缺项 · 外部数据 MCP 待授权<span class="sub">接口未授权，Agent 不得自行补全</span></td><td>—</td><td class="num">0%</td><td><span class="tag t-mute"><span class="d"></span>无法核验</span></td><td><span class="tag t-warn">待补充</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="card-b" style="border-top:1px solid #EDF1F7">
+        <div class="note"><span class="ic">!</span><span>护栏规则：检索无结果或证据不足时，结论必须是「待补充 / 无法核验」，<b>禁止将缺失资质生成成「已满足」</b>（第 4.1 策略与护栏）。</span></div>
+      </div>
+    </div>
+
+    <div class="stack" style="flex:0 0 300px">
+      <div class="card">
+        <div class="card-h"><h2>缺项处理建议</h2><div class="acts"><span class="tag t-warn">3</span></div></div>
+        <div class="card-b" style="display:flex;flex-direction:column;gap:10px">
+          <div style="border-left:3px solid #F97316;padding-left:9px">
+            <div style="font-size:12px;font-weight:500">无重大违法记录声明</div>
+            <div class="muted" style="font-size:11px;line-height:1.6;margin-top:2px">调取信用中国查询结果，由法务出具声明函；预计 1 个工作日。</div>
+            <button class="btn sm" style="margin-top:6px" data-toast="已生成补充任务并指派资信编制 Agent 跟踪">生成补充任务</button>
+          </div>
+          <div style="border-left:3px solid #F97316;padding-left:9px">
+            <div style="font-size:12px;font-weight:500">投标保证金缴纳凭证</div>
+            <div class="muted" style="font-size:11px;line-height:1.6;margin-top:2px">走财务缴款流程，需截止前 48 小时到账；逾期触发 CL-047 废标条款。</div>
+            <button class="btn sm" style="margin-top:6px" data-toast="已通知财务并设置 12-09 09:30 前提醒">通知财务</button>
+          </div>
+          <div style="border-left:3px solid #8895AA;padding-left:9px">
+            <div style="font-size:12px;font-weight:500">信用中国查询截图</div>
+            <div class="muted" style="font-size:11px;line-height:1.6;margin-top:2px">外部数据接口待授权，接入后可按日定时复取。</div>
+            <button class="btn sm" style="margin-top:6px" data-toast="外部数据 MCP 未授权：需管理员完成接口授权与用途登记">申请接口授权</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><h2>审查口径</h2></div>
+        <div class="card-b">
+          <ul class="dotlist">
+            <li>要求项来自招标条款，逐条绑定条款编号与页码。</li>
+            <li>资料匹配采用双维索引：要求维度 + 资料维度。</li>
+            <li>结论分五档，人工确认状态独立存储，不覆盖 AI 结论。</li>
+            <li>缺项不会自动降级为「可忽略」，需业务判断。</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+<section class="screen" id="s-tech">
+  <div class="page-head">
+    <div>
+      <h1>技术标编制</h1>
+      <p class="sub">评分点覆盖率 86%，1 个评分点覆盖不足需补写；暗标检查发现 1 项高风险可识别信息。</p>
+    </div>
+    <div class="right">
+      <div class="seg" data-seg="techv"><button class="on" data-tab="map">评分点映射</button><button data-tab="resp">响应矩阵</button></div>
+      <button class="btn" data-toast="生成章节草稿：T2 分析级，草稿需人工确认后进入正式版本">生成草稿</button>
+      <button class="btn primary" data-toast="技术标定稿属 T4：需暗标检查通过且人工双人复核">提交定稿</button>
+    </div>
+  </div>
+
+  <div style="display:grid;grid-template-columns:212px minmax(0,1fr) 328px;gap:12px;align-items:flex-start">
+    <div class="card">
+      <div class="card-h"><h2>章节目录</h2></div>
+      <div class="card-b tight" style="padding:6px 0">
+        <div class="li on"><div class="mid"><div class="t"><b>第一章 施工组织设计</b></div><div class="d">1.1–1.4 · 已完成</div></div></div>
+        <div class="li"><div class="mid"><div class="t"><b>第二章 智慧水务平台对接</b><span class="tag t-warn">缺</span></div><div class="d">2.1–2.3 · 草稿 60%</div></div></div>
+        <div class="li"><div class="mid"><div class="t"><b>第三章 进度计划与资源</b></div><div class="d">3.1–3.3 · 已完成</div></div></div>
+        <div class="li"><div class="mid"><div class="t"><b>第四章 质量安全文明施工</b></div><div class="d">4.1–4.5 · 已完成</div></div></div>
+        <div class="li"><div class="mid"><div class="t"><b>第五章 重难点与应对</b></div><div class="d">5.1–5.2 · 待完善</div></div></div>
+        <div class="li"><div class="mid"><div class="t"><b>第六章 附表附图</b></div><div class="d">附图 12 张 · 待编号</div></div></div>
+      </div>
+      <div class="card-b" style="padding-top:0"><div class="note"><span class="ic">i</span><span>暗标要求：不得出现公司名称、标识、页眉页脚可识别信息（CL-115）。</span></div></div>
+    </div>
+
+    <div class="stack" style="min-width:0">
+      <div class="card">
+        <div class="card-h"><h2>评分点映射矩阵</h2><span class="hint">评分点 → 响应章节 → 覆盖率</span>
+          <div class="acts"><span class="tag t-info">技术分 40 分</span></div>
+        </div>
+        <div class="card-b tight">
+          <table class="tb">
+            <thead><tr><th style="width:38%">评分点</th><th class="num" style="width:10%">分值</th><th style="width:22%">响应章节</th><th style="width:14%">覆盖率</th><th>状态</th></tr></thead>
+            <tbody>
+              <tr><td>施工组织设计的完整性与针对性</td><td class="num">12</td><td>1.1–1.4</td><td><div class="bar"><i class="ok" style="width:100%"></i></div><span class="sub">100%</span></td><td><span class="tag t-ok">已覆盖</span></td></tr>
+              <tr><td><b>智慧水务平台对接方案</b><span class="sub">CL-083 · 是否含既有系统改造存在歧义</span></td><td class="num">8</td><td>2.1–2.3</td><td><div class="bar"><i class="warn" style="width:60%"></i></div><span class="sub">60%</span></td><td><span class="tag t-warn">需补写</span></td></tr>
+              <tr><td>进度计划与资源配置合理性</td><td class="num">6</td><td>3.1–3.3</td><td><div class="bar"><i style="width:85%"></i></div><span class="sub">85%</span></td><td><span class="tag t-info">可提交</span></td></tr>
+              <tr><td>质量、安全与文明施工措施</td><td class="num">6</td><td>4.1–4.5</td><td><div class="bar"><i style="width:90%"></i></div><span class="sub">90%</span></td><td><span class="tag t-info">可提交</span></td></tr>
+              <tr><td>重难点分析与应对措施</td><td class="num">8</td><td>5.1–5.2</td><td><div class="bar"><i class="warn" style="width:70%"></i></div><span class="sub">70%</span></td><td><span class="tag t-warn">待完善</span></td></tr>
+              <tr style="background:#FAFCFF"><td><b>合计</b></td><td class="num"><b>40</b></td><td>—</td><td><div class="bar"><i style="width:86%"></i></div><span class="sub">86%</span></td><td><span class="tag t-warn">2 项待补</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><h2>章节草稿 · 2.2 既有系统对接方式</h2><span class="hint">技术方案 Agent 生成 · 待人工确认</span>
+          <div class="acts"><span class="tag t-warn">草稿</span></div>
+        </div>
+        <div class="card-b">
+          <div style="font-size:12px;line-height:1.95;color:#2A3648">
+            既有 SCADA 系统由厂区中控室统一管理，本次对接采用<b>前置机 + 数据订阅</b>方式：在不改造既有 PLC 程序的前提下，通过 OPC UA 采集关键工艺参数，经隔离网关单向推送至新建智慧水务平台。对接范围包含 4 座泵站、2 组生化池与 1 套加药系统，数据点位数共计 <mark class="soft">1,860 点</mark>，采样周期 5 秒。
+          </div>
+          <div class="divider"></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+            <span class="muted" style="font-size:11px">引用：</span>
+            <span class="tag t-info">招标文件 CL-083 · p.44</span>
+            <span class="tag t-info">历史项目知识 · 3 份同类方案</span>
+            <span class="tag t-info">专业规则知识 · GB50334</span>
+          </div>
+          <div class="note" style="margin-top:9px"><span class="ic">!</span><span>草稿中「1,860 点」来自历史项目复用，需与本次设计图纸核对；复用内容不得直接冒充本次方案（第 5.2 协作规则）。</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="stack" style="flex:0 0 328px">
+      <div class="card">
+        <div class="card-h"><h2>暗标合规检查</h2><div class="acts"><span class="tag t-risk">1 高风险</span></div></div>
+        <div class="card-b" style="display:flex;flex-direction:column;gap:9px">
+          <div class="banner bad" style="font-size:11.5px"><span>✕</span><span><b>页眉含公司简称</b>「XX 市政」出现在 12 页页眉，属可识别信息，触发 CL-115 废标条款。</span></div>
+          <div class="banner warn" style="font-size:11.5px"><span>△</span><span>图 2-3 未编号，附图编号规则不完整（12 张中 5 张缺编号）。</span></div>
+          <div class="banner warn" style="font-size:11.5px"><span>△</span><span>正文出现 3 种中文字体，暗标格式要求统一为宋体/黑体。</span></div>
+          <div class="banner ok" style="font-size:11.5px"><span>✓</span><span>页脚页码格式、装订顺序、密封要求符合要求。</span></div>
+          <button class="btn primary sm" data-toast="已生成脱敏清单：可一键清除页眉标识、重排附图编号（T2），改动需人工复核">生成脱敏清单</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><h2>检查规则集</h2></div>
+        <div class="card-b">
+          <div class="kv">
+            <div class="k">规则集版本</div><div class="v mono">dark-bid-rules v2.1（2026-09 生效）</div>
+            <div class="k">执行工具</div><div class="v">标书审查 MCP · check_format</div>
+            <div class="k">可复现性</div><div class="v">规则命中结果可复现，模型不参与判定</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="screen" id="s-price">
+  <div class="page-head">
+    <div>
+      <h1>报价标分析</h1>
+      <p class="sub">清单 268 项已标准化，V1 与 V2 字段级差异 9 处；隐性成本 3 项已关联到条款原文，均待人工确认。</p>
+    </div>
+    <div class="right">
+      <div class="seg" data-seg="pv"><button class="on" data-tab="v2">版本 V2（当前）</button><button data-tab="diff">差异视图 9</button></div>
+      <button class="btn primary" data-toast="封标属 T4 高风险：需双人复核 + 审批留痕，Agent 不得自主执行">封标</button>
+    </div>
+  </div>
+
+  <div class="banner info" style="margin-bottom:12px">
+    <span>i</span><span>金额由确定性组件以 <b>Decimal</b> 计算并校验精度；模型不承担最终金额运算（第 8.3）。本页合价为演示示意。</span>
+  </div>
+
+  <div class="row" style="align-items:flex-start">
+    <div class="card" style="flex:1;min-width:0">
+      <div class="card-h"><h2>工程量清单（标准化后）</h2><span class="hint">编码已映射至企业标准清单</span>
+        <div class="acts"><span class="tag t-info">报价分析 Agent</span></div>
+      </div>
+      <div class="card-b tight">
+        <table class="tb">
+          <thead><tr><th style="width:13%">编码</th><th style="width:24%">名称</th><th style="width:6%">单位</th><th class="num" style="width:9%">工程量</th><th style="width:15%">标准映射</th><th style="width:17%">单价来源</th><th class="num">合价（元）</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">040101001001</td><td>挖一般土方</td><td>m³</td><td class="num">12,480</td><td>GB 50857-2013</td><td>企业定额 Q-2026<span class="sub">含税 · 2026Q4 有效</span></td><td class="num">481,728.00</td></tr>
+            <tr><td class="mono">040103001001</td><td>回填方（压实）</td><td>m³</td><td class="num">3,260</td><td>GB 50857-2013</td><td>企业定额 Q-2026</td><td class="num">86,064.00</td></tr>
+            <tr><td class="mono">040501001001</td><td>混凝土管道 DN800</td><td>m</td><td class="num">1,150</td><td>GB 50857-2013</td><td>供应商报价 2026-11<span class="sub">有效期 30 天</span></td><td class="num">558,900.00</td></tr>
+            <tr><td class="mono">040504001001</td><td>检查井（含井盖）</td><td>座</td><td class="num">62</td><td>企业标准清单 E-04</td><td>企业定额 Q-2026</td><td class="num">203,360.00</td></tr>
+            <tr><td class="mono">030109001001</td><td>污水处理设备安装</td><td>项</td><td class="num">1</td><td>企业标准清单 E-11</td><td>设备询价库 2026-10</td><td class="num">3,620,000.00</td></tr>
+            <tr><td class="mono">031301001001</td><td>电气自控改造</td><td>项</td><td class="num">1</td><td>企业标准清单 E-12</td><td>询价 + 估算<span class="sub">估算占比 38%，待落实</span></td><td class="num">2,180,000.00</td></tr>
+            <tr><td class="mono">041001001001</td><td>拆除路面及恢复</td><td>m²</td><td class="num">4,860</td><td>GB 50857-2013</td><td>企业定额 Q-2026</td><td class="num">612,360.00</td></tr>
+            <tr style="background:#FAFCFF"><td colspan="6"><b>分部分项合计（其余 261 项略）</b></td><td class="num"><b>12,486,320.00</b></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="card-b" style="border-top:1px solid #EDF1F7;display:flex;gap:18px;flex-wrap:wrap;font-size:11.5px;color:#54657F">
+        <span>清单项 <b style="color:#0F1A2B">268</b></span>
+        <span>未映射 <b style="color:#B45309">2</b></span>
+        <span>单价无来源 <b style="color:#B45309">1</b></span>
+        <span>精度校验 <span class="tag t-ok">通过（2 位小数）</span></span>
+        <span>含税口径 <span class="tag t-info">9% 增值税</span></span>
+      </div>
+    </div>
+
+    <div class="stack" style="flex:0 0 306px">
+      <div class="card">
+        <div class="card-h"><h2>版本差异 V1 → V2</h2><div class="acts"><span class="tag t-warn">9 处</span></div></div>
+        <div class="card-b">
+          <div class="grid g3" style="gap:7px;text-align:center">
+            <div style="background:#F8FAFD;border-radius:7px;padding:7px"><div class="muted" style="font-size:10.5px">新增</div><div style="font-size:15px;font-weight:600">3</div></div>
+            <div style="background:#F8FAFD;border-radius:7px;padding:7px"><div class="muted" style="font-size:10.5px">删除</div><div style="font-size:15px;font-weight:600">1</div></div>
+            <div style="background:#FFF7F0;border-radius:7px;padding:7px"><div class="muted" style="font-size:10.5px">工程量变化</div><div style="font-size:15px;font-weight:600;color:#F97316">5</div></div>
+          </div>
+          <div class="divider"></div>
+          <ul class="dotlist" style="font-size:11px">
+            <li>新增 3 项：电气自控改造由合并项拆分为 3 个子项</li>
+            <li>删除 1 项：临时道路并入措施费</li>
+            <li>工程量变化 5 项，最大 <b>混凝土管道 −8.4%</b>，影响合价 −5.1 万</li>
+            <li>描述变化 2 项，计量口径不变</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><h2>隐性成本识别</h2><div class="acts"><span class="tag t-warn">待确认 3</span></div></div>
+        <div class="card-b" style="display:flex;flex-direction:column;gap:9px;font-size:11.5px">
+          <div style="border-left:3px solid #F97316;padding-left:9px">
+            <div style="font-weight:500">弃土运距 15 公里 <span class="mono" style="color:#8895AA">CL-092</span></div>
+            <div class="muted" style="line-height:1.6">费用须包含在综合单价内，按现状运距 5 公里测算将低估约 <b style="color:#B45309">18.6 万元</b>。</div>
+          </div>
+          <div style="border-left:3px solid #F97316;padding-left:9px">
+            <div style="font-weight:500">夜间施工限制 <span class="mono" style="color:#8895AA">CL-095</span></div>
+            <div class="muted" style="line-height:1.6">居民区 22:00 后禁止施工，工期需前端压缩，预计增加 <b style="color:#B45309">6.2 万元</b>。</div>
+          </div>
+          <div style="border-left:3px solid #F97316;padding-left:9px">
+            <div style="font-weight:500">节点赶工要求 <span class="mono" style="color:#8895AA">CL-104</span></div>
+            <div class="muted" style="line-height:1.6">通水节点提前 30 天，需增加班次，预计 <b style="color:#B45309">12.4 万元</b>。</div>
+          </div>
+          <button class="btn sm" data-toast="隐性成本需人工确认后才计入报价，确认记录写入审计">逐项确认</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+<section class="screen" id="s-eval">
+  <div class="page-head">
+    <div>
+      <h1>评标辅助</h1>
+      <p class="sub">当前身份：评审专家 E03（技术类）。仅可见匿名编号，主观分独立录入；AI 建议与专家确认分列存储，互不覆盖。</p>
+    </div>
+    <div class="right">
+      <span class="tag t-teal">专家隔离生效</span>
+      <button class="btn" data-toast="查看本次评审留痕：建议分、确认分、理由、时间戳">评审留痕</button>
+      <button class="btn primary" data-toast="提交评分（T3 业务写入）：差异超阈值项需填写理由后才能提交">提交评分</button>
+    </div>
+  </div>
+
+  <div class="banner info" style="margin-bottom:12px">
+    <span>i</span><span>匿名编号与投标人真实身份的映射由监督人保管，评标期间任何人不可查。数字员工只读取脱敏后的投标文件副本。</span>
+  </div>
+
+  <div class="grid g4" style="margin-bottom:12px">
+    <div class="kpi"><div class="k">投标人</div><div class="v">4<small>家</small></div><div class="f muted">匿名编号 A–D</div></div>
+    <div class="kpi"><div class="k">资格性通过</div><div class="v">3<small>家</small></div><div class="f"><span class="tag t-bad">D 不通过</span></div></div>
+    <div class="kpi"><div class="k">技术响应偏离</div><div class="v">7<small>项</small></div><div class="f muted">B 家 3 项、C 家 1 项、D 家 3 项</div></div>
+    <div class="kpi"><div class="k">待录入评分</div><div class="v" style="color:#F97316">2<small>家</small></div><div class="f muted">B、C 待录</div></div>
+  </div>
+
+  <div class="row" style="align-items:flex-start">
+    <div class="card" style="flex:1;min-width:0">
+      <div class="card-h"><h2>逐家审查</h2><span class="hint">技术分 40 分制 · AI 建议仅供参考</span>
+        <div class="acts"><span class="tag t-info">评审辅助 Agent</span></div>
+      </div>
+      <div class="card-b tight">
+        <table class="tb">
+          <thead><tr>
+            <th style="width:11%">投标人</th><th style="width:13%">资格性</th><th style="width:22%">技术响应</th>
+            <th class="num" style="width:12%">AI 建议分</th><th class="num" style="width:12%">专家确认分</th><th style="width:10%">存疑项</th><th>操作</th>
+          </tr></thead>
+          <tbody>
+            <tr><td><b>投标人 A</b></td><td><span class="tag t-ok">通过</span></td><td>全部符合，无偏离</td><td class="num">32.5</td><td class="num"><b>32.0</b><span class="sub">差异 −0.5 · 已填理由</span></td><td><span class="tag t-mute">1</span></td><td><button class="btn sm" data-toast="打开 A 家审查明细：评分点逐项依据与引用">明细</button></td></tr>
+            <tr><td><b>投标人 B</b></td><td><span class="tag t-ok">通过</span></td><td>偏离 3 项（智慧水务对接、质保期、人员配置）</td><td class="num">26.0</td><td class="num muted">— 待录入</td><td><span class="tag t-warn">3</span></td><td><button class="btn sm primary" data-toast="录入 B 家评分：偏离项需逐条判定扣分依据">录入</button></td></tr>
+            <tr><td><b>投标人 C</b></td><td><span class="tag t-ok">通过</span></td><td>偏离 1 项（进度计划节点）</td><td class="num">30.5</td><td class="num muted">— 待录入</td><td><span class="tag t-mute">0</span></td><td><button class="btn sm primary" data-toast="录入 C 家评分：无存疑项，可按评分点直接打分">录入</button></td></tr>
+            <tr><td><b>投标人 D</b></td><td><span class="tag t-bad">不通过</span></td><td>保证金缴纳凭证缺项（CL-047）</td><td class="num muted">—</td><td class="num muted">—</td><td><span class="tag t-risk">2</span></td><td><button class="btn sm" data-toast="不通过结论需评审组长复核并说明依据">查看依据</button></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="card-b" style="border-top:1px solid #EDF1F7">
+        <div class="note"><span class="ic">i</span><span>AI 建议分的生成依据：评分点映射 + 响应矩阵 + 引用证据，<b>每一条扣分都要能定位到投标文件页码</b>；模型不得给出最终分值。</span></div>
+      </div>
+    </div>
+
+    <div class="stack" style="flex:0 0 318px">
+      <div class="card">
+        <div class="card-h"><h2>一致性检查</h2><div class="acts"><span class="tag t-warn">1 项超阈值</span></div></div>
+        <div class="card-b" style="font-size:11.5px">
+          <div class="banner warn" style="margin-bottom:9px"><span>⚠</span><span>投标人 B 的「智慧水务对接」维度，AI 建议 4.0 分 / 满分 8 分，专家录入前需核对 CL-083 歧义口径。</span></div>
+          <div class="kv">
+            <div class="k">阈值规则</div><div class="v">专家分与 AI 建议分差异 &gt; 2 分需填写理由</div>
+            <div class="k">当前差异</div><div class="v">A 家 −0.5 分（已填理由）</div>
+            <div class="k">规则版本</div><div class="v mono">eval-consistency v1.2</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><h2>隔离与留痕</h2></div>
+        <div class="card-b">
+          <ul class="dotlist">
+            <li>专家仅可见匿名编号与脱敏副本</li>
+            <li>主观分独立录入，专家之间互不可见</li>
+            <li>AI 建议、专家确认、理由、时间戳全部入审计</li>
+            <li>评审结束后统一解密映射并归档</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="screen" id="s-risk">
+  <div class="page-head">
+    <div>
+      <h1>围串标八维核查</h1>
+      <p class="sub">4 家投标人已跑完 D01–D08 八维初筛。指标由可复现算法计算，模型只负责解释与组织证据；结论不构成认定。</p>
+    </div>
+    <div class="right">
+      <span class="tag t-mute">检测口径可追溯</span>
+      <button class="btn" data-toast="导出核查报告（T2）：含证据链、等级与局限说明">导出报告</button>
+      <button class="btn danger" data-toast="提交法务复核属 T4：需评审组长与法务双签，Agent 不得自主执行">提交法务复核</button>
+    </div>
+  </div>
+
+  <div class="banner bad" style="margin-bottom:12px">
+    <span>!</span><span>重要设计：相似度、统计指标、元数据字段与主体关联均由确定性组件计算；<b>证据组合必须关联主体与时间/项目上下文，不能简单累加不同维度分数</b>（第 8.2）。</span>
+  </div>
+
+  <div class="row" style="align-items:flex-start">
+    <div class="card" style="flex:1;min-width:0">
+      <div class="card-h"><h2>八维概览</h2><span class="hint">点击维度查看证据链</span>
+        <div class="acts"><span class="tag t-risk">1 高危</span><span class="tag t-warn">3 中</span></div>
+      </div>
+      <div class="card-b">
+        <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px" id="dim-grid">
+          <div class="dim on" data-dim="D01" style="border:1px solid #DCE5F2;border-radius:8px;padding:9px;cursor:pointer;background:#FFF7F7">
+            <div style="display:flex;justify-content:space-between;align-items:center"><span class="mono" style="font-size:10px;color:#8895AA">D01</span><span class="tag t-bad">高</span></div>
+            <div style="font-size:11.5px;font-weight:500;margin:3px 0 4px">个性化文本查重</div>
+            <div class="muted" style="font-size:10.5px">命中 1 组 · 相似度 0.82</div>
+            <div class="muted" style="font-size:10px;line-height:1.5;margin-top:4px">通用表述已剔除；仍需排除同一模板复用</div>
+          </div>
+          <div class="dim" data-dim="D02" style="border:1px solid #DCE5F2;border-radius:8px;padding:9px;cursor:pointer">
+            <div style="display:flex;justify-content:space-between;align-items:center"><span class="mono" style="font-size:10px;color:#8895AA">D02</span><span class="tag t-warn">中</span></div>
+            <div style="font-size:11.5px;font-weight:500;margin:3px 0 4px">专属错误一致性</div>
+            <div class="muted" style="font-size:10.5px">命中 2 处</div>
+            <div class="muted" style="font-size:10px;line-height:1.5;margin-top:4px">错别字可能来自同一代笔方，不必然串标</div>
+          </div>
+          <div class="dim" data-dim="D03" style="border:1px solid #DCE5F2;border-radius:8px;padding:9px;cursor:pointer">
+            <div style="display:flex;justify-content:space-between;align-items:center"><span class="mono" style="font-size:10px;color:#8895AA">D03</span><span class="tag t-bad">高</span></div>
+            <div style="font-size:11.5px;font-weight:500;margin:3px 0 4px">版式及编辑痕迹</div>
+            <div class="muted" style="font-size:10.5px">命中 3 项 · 作者字段一致</div>
+            <div class="muted" style="font-size:10px;line-height:1.5;margin-top:4px">元数据可能被清理，缺失即无法核验</div>
+          </div>
+          <div class="dim" data-dim="D04" style="border:1px solid #DCE5F2;border-radius:8px;padding:9px;cursor:pointer">
+            <div style="display:flex;justify-content:space-between;align-items:center"><span class="mono" style="font-size:10px;color:#8895AA">D04</span><span class="tag t-ok">低</span></div>
+            <div style="font-size:11.5px;font-weight:500;margin:3px 0 4px">商务报价规律</div>
+            <div class="muted" style="font-size:10.5px">命中 0 · 离散度正常</div>
+            <div class="muted" style="font-size:10px;line-height:1.5;margin-top:4px">分项离散度受公开限价影响</div>
+          </div>
+          <div class="dim" data-dim="D05" style="border:1px solid #DCE5F2;border-radius:8px;padding:9px;cursor:pointer">
+            <div style="display:flex;justify-content:space-between;align-items:center"><span class="mono" style="font-size:10px;color:#8895AA">D05</span><span class="tag t-warn">中</span></div>
+            <div style="font-size:11.5px;font-weight:500;margin:3px 0 4px">主体及人员关联</div>
+            <div class="muted" style="font-size:10.5px">命中 1 条 · 同一联系人</div>
+            <div class="muted" style="font-size:10px;line-height:1.5;margin-top:4px">工商数据存在滞后，需人工核实</div>
+          </div>
+          <div class="dim" data-dim="D06" style="border:1px solid #DCE5F2;border-radius:8px;padding:9px;cursor:pointer">
+            <div style="display:flex;justify-content:space-between;align-items:center"><span class="mono" style="font-size:10px;color:#8895AA">D06</span><span class="tag t-ok">低</span></div>
+            <div style="font-size:11.5px;font-weight:500;margin:3px 0 4px">法定视同情形</div>
+            <div class="muted" style="font-size:10.5px">命中 0 · 规则库 v2026-09</div>
+            <div class="muted" style="font-size:10px;line-height:1.5;margin-top:4px">地方性规定尚未纳入规则库</div>
+          </div>
+          <div class="dim" data-dim="D07" style="border:1px solid #DCE5F2;border-radius:8px;padding:9px;cursor:pointer">
+            <div style="display:flex;justify-content:space-between;align-items:center"><span class="mono" style="font-size:10px;color:#8895AA">D07</span><span class="tag t-warn">中</span></div>
+            <div style="font-size:11.5px;font-weight:500;margin:3px 0 4px">招投标人串通</div>
+            <div class="muted" style="font-size:10.5px">命中 1 项 · 条款偏向性线索</div>
+            <div class="muted" style="font-size:10px;line-height:1.5;margin-top:4px">需结合项目背景与变更记录判断</div>
+          </div>
+          <div class="dim" data-dim="D08" style="border:1px solid #DCE5F2;border-radius:8px;padding:9px;cursor:pointer">
+            <div style="display:flex;justify-content:space-between;align-items:center"><span class="mono" style="font-size:10px;color:#8895AA">D08</span><span class="tag t-mute">无法核验</span></div>
+            <div style="font-size:11.5px;font-weight:500;margin:3px 0 4px">电子投标痕迹</div>
+            <div class="muted" style="font-size:10.5px">日志字段缺失</div>
+            <div class="muted" style="font-size:10px;line-height:1.5;margin-top:4px">无法比对 IP / 设备 / CA，需平台方补数据</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="flex:0 0 300px">
+      <div class="card-h"><h2>八维分布</h2><span class="hint">命中强度示意</span></div>
+      <div class="card-b" style="display:flex;justify-content:center;padding:6px 8px 10px">
+        <svg id="radar" viewBox="0 0 240 216" style="width:100%;max-width:270px;height:auto"></svg>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:12px">
+    <div class="card-h"><h2>D01 个性化文本查重 · 证据链</h2><span class="hint">投标人 A 与 投标人 C · 段落级定位</span>
+      <div class="acts"><span class="tag t-bad">高风险</span><span class="tag t-mute">证据 3 条</span></div>
+    </div>
+    <div class="card-b">
+      <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px">
+        <div class="docview">
+          <div class="bar"><b>投标人 A · 技术标</b><span>p.112 · 第 4.3 节</span></div>
+          <div class="paper" style="max-height:200px;font-size:11.5px;line-height:1.95">
+            <p>针对本工程进水水质波动大的特点，我方采用<mark>「预处理强化 + 生化段弹性调节 + 深度处理兜底」</mark>的三级保障思路，将调节池有效容积提高至设计值的 1.4 倍，并设置进水在线监测联动加药。</p>
+            <p>当进水 COD 超过设计值 20% 时，系统自动切换至<mark>强化运行模式</mark>，同时降低生化池污泥负荷至 0.08 kgBOD/(kgMLSS·d)。</p>
+          </div>
+        </div>
+        <div class="docview">
+          <div class="bar"><b>投标人 C · 技术标</b><span>p.108 · 第 4.2 节</span></div>
+          <div class="paper" style="max-height:200px;font-size:11.5px;line-height:1.95">
+            <p>考虑到进水水质波动较大的工况，本项目采用<mark>「预处理强化 + 生化段弹性调节 + 深度处理兜底」</mark>的三级保障策略，调节池容积取设计值 1.4 倍，进水端设置在线监测并与加药系统联动。</p>
+            <p>进水 COD 超设计值 20% 时自动进入<mark>强化运行模式</mark>，生化池污泥负荷降至 0.08 kgBOD/(kgMLSS·d)。</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="divider"></div>
+      <table class="tb compact">
+        <thead><tr><th style="width:9%">证据</th><th style="width:22%">等级与性质</th><th style="width:26%">计算/来源</th><th>定位</th></tr></thead>
+        <tbody>
+          <tr><td class="mono">E-01</td><td><span class="tag t-bad">A 级</span> 算法可复现结果</td><td>compare_text_similarity v1.3 · 相似度 0.82</td><td>投标人 A p.112 §4.3 ↔ 投标人 C p.108 §4.2</td></tr>
+          <tr><td class="mono">E-02</td><td><span class="tag t-warn">B 级</span> 元数据字段比对</td><td>compare_metadata · 文档作者字段一致（user_li）</td><td>A 标 .docx 属性 · C 标 .docx 属性</td></tr>
+          <tr><td class="mono">E-03</td><td><span class="tag t-mute">C 级</span> 模型解释，仅供参考</td><td>围串标核查 Agent 归纳：除项目名外表述高度一致</td><td>基于 E-01 片段</td></tr>
+        </tbody>
+      </table>
+
+      <div class="banner bad" style="margin-top:11px">
+        <span>!</span><span><b>相似度不等于串标认定。</b>证据需提交法务复核，并结合主体关联（D05）与时间上下文综合判断；模型解释（C 级）不得单独作为认定依据。</span>
+      </div>
+      <div style="display:flex;gap:8px;margin-top:10px">
+        <button class="btn danger sm" data-toast="已提交法务复核：T4 高风险，需评审组长与法务双签">提交法务复核</button>
+        <button class="btn sm" data-toast="标记为同一模板复用，需补充两家的编制过程说明">标记为模板复用</button>
+        <button class="btn sm" data-toast="已记录：该维度证据不足，转为待补充">证据不足</button>
+      </div>
+    </div>
+  </div>
+</section>
+<section class="screen" id="s-harness">
+  <div class="page-head">
+    <div>
+      <h1>Harness 运行治理</h1>
+      <p class="sub">trace <span class="mono">TR-7f3a92c1</span> · 任务「资信标资料匹配与缺项核查」· 执行者 资信编制 Agent · 当前停在人工审批节点。</p>
+    </div>
+    <div class="right">
+      <span class="tag t-amber t-warn">等待审批</span>
+      <button class="btn" data-toast="导出 trace：包含输入、模型版本、工具调用、知识引用、输出与人工操作">导出 trace</button>
+      <button class="btn primary" data-toast="接管任务：Harness 暂停该 Agent，改由人工执行剩余步骤">人工接管</button>
+    </div>
+  </div>
+
+  <div style="display:grid;grid-template-columns:250px minmax(0,1fr) 296px;gap:12px;align-items:flex-start">
+    <div class="card">
+      <div class="card-h"><h2>执行生命周期</h2><span class="hint">9 步</span></div>
+      <div class="card-b tight" style="padding:8px 10px" id="trace-list">
+        <div class="tstep done" data-step="s1"><span class="mk">✓</span><div><div class="tn">1 接收业务任务</div><div class="td">项目服务创建 · 0.3s</div></div></div>
+        <div class="tstep done" data-step="s2"><span class="mk">✓</span><div><div class="tn">2 策略校验</div><div class="td">权限/数据范围/工具白名单 · 0.6s</div></div></div>
+        <div class="tstep done" data-step="s3"><span class="mk">✓</span><div><div class="tn">3 选择数字员工</div><div class="td">资信编制 · 模板 credit-match@v2.4 · 0.4s</div></div></div>
+        <div class="tstep done" data-step="s4"><span class="mk">✓</span><div><div class="tn">4 准备上下文</div><div class="td">项目知识 4 文件 + 企业知识 3 域 · 2.1s</div></div></div>
+        <div class="tstep on" data-step="s5"><span class="mk">5</span><div><div class="tn">5 执行与调用工具</div><div class="td">4 次工具调用 · 1m42s</div></div></div>
+        <div class="tstep done" data-step="s6"><span class="mk">✓</span><div><div class="tn">6 质量检查</div><div class="td">引用/必填/格式 · 3.4s</div></div></div>
+        <div class="tstep wait" data-step="s7"><span class="mk">!</span><div><div class="tn">7 人工审批</div><div class="td">等待张工确认 · 已等待 2h</div></div></div>
+        <div class="tstep" data-step="s8"><span class="mk">8</span><div><div class="tn">8 结果交付</div><div class="td">待执行</div></div></div>
+        <div class="tstep" data-step="s9"><span class="mk">9</span><div><div class="tn">9 审计归档</div><div class="td">待执行</div></div></div>
+      </div>
+    </div>
+
+    <div class="stack" style="min-width:0">
+      <div class="card">
+        <div class="card-h"><h2>节点详情 · 5 执行与调用工具</h2><div class="acts"><span class="tag t-info">可观测</span></div></div>
+        <div class="card-b">
+          <div class="grid g3" style="gap:10px 16px">
+            <div class="kv" style="grid-template-columns:74px 1fr"><div class="k">数字员工</div><div class="v">资信编制 Agent</div><div class="k">模型</div><div class="v">deepseek-v3 <span class="tag t-mute">占位待定</span></div><div class="k">提示模板</div><div class="v mono">credit-match@v2.4</div></div>
+            <div class="kv" style="grid-template-columns:74px 1fr"><div class="k">上下文</div><div class="v">项目专属知识 4 文件（V1.0 + 补遗 02）<br>企业公共知识 3 域（资质/人员/业绩）</div><div class="k">耗时</div><div class="v">1m42s</div><div class="k">token</div><div class="v">18,640</div></div>
+            <div class="kv" style="grid-template-columns:74px 1fr"><div class="k">重试</div><div class="v">0 次</div><div class="k">上下文版本</div><div class="v">锁版本，补遗前后不混用</div><div class="k">成本</div><div class="v">¥0.42 <span class="tag t-mute">示意</span></div></div>
+          </div>
+          <div class="divider"></div>
+          <div class="sep-h">工具调用与分级（T1–T4）</div>
+          <table class="tb compact">
+            <thead><tr><th style="width:26%">工具</th><th style="width:16%">级别</th><th style="width:22%">MCP 服务</th><th>返回结果</th></tr></thead>
+            <tbody>
+              <tr><td class="mono">parse_document</td><td><span class="tag t-mute">T1 只读</span></td><td>文件解析 MCP</td><td>9 份资料解析完成，返回页码定位</td></tr>
+              <tr><td class="mono">search_enterprise_assets</td><td><span class="tag t-mute">T1 只读</span></td><td>知识检索 MCP</td><td>12 条候选，服务端已做权限过滤</td></tr>
+              <tr><td class="mono">check_qualification</td><td><span class="tag t-info">T2 分析</span></td><td>标书审查 MCP</td><td>6 项通过 / 3 项缺项，规则集 v2.1</td></tr>
+              <tr><td class="mono">save_review_result</td><td><span class="tag t-warn">T3 业务写入</span></td><td>业务服务接口</td><td>暂存草稿，待审批后生成正式版本</td></tr>
+              <tr style="background:#FFF8F8"><td class="mono">export_archive</td><td><span class="tag t-bad">T4 高风险</span></td><td>文档交付 MCP</td><td style="color:#C4382D">被工具权限网关拦截：未获人工审批，禁止 Agent 自主执行</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><h2>护栏与策略检查</h2><span class="hint">第 4.1 策略与护栏</span></div>
+        <div class="card-b" style="display:flex;flex-direction:column;gap:8px;font-size:11.5px">
+          <div class="banner ok"><span>✓</span><span>内容安全：输出未包含无权限资料引用。</span></div>
+          <div class="banner ok"><span>✓</span><span>业务规则：缺少凭证的 3 项未生成「已满足」结论，判为「无法核验」。</span></div>
+          <div class="banner bad"><span>✕</span><span>权限护栏：<b>export_archive</b> 属 T4，Agent 未获授权调用失败（已记入审计）。</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="stack" style="flex:0 0 296px">
+      <div class="card">
+        <div class="card-h"><h2>待你决定</h2><div class="acts"><span class="tag t-warn">审批</span></div></div>
+        <div class="card-b" style="font-size:11.5px">
+          <div style="line-height:1.7">资信匹配结论已生成：<b>6 项通过、3 项缺项</b>。缺项涉及资格性审查，需你确认后进入正式版本。</div>
+          <div class="divider"></div>
+          <div class="kv"><div class="k">风险等级</div><div class="v"><span class="tag t-warn">中（影响资格性）</span></div><div class="k">审批类型</div><div class="v">单签确认</div><div class="k">超时策略</div><div class="v">2 小时后提醒，24 小时自动挂起</div></div>
+          <div style="display:flex;gap:8px;margin-top:11px">
+            <button class="btn primary sm" id="btn-approve" style="flex:1">去审批</button>
+            <button class="btn sm" data-toast="已退回：需补充缺项材料后重新提交">退回</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><h2>运行指标</h2><div class="acts"><span class="tag t-mute">今日</span></div></div>
+        <div class="card-b">
+          <div class="grid g2" style="gap:8px">
+            <div style="background:#F8FAFD;border-radius:8px;padding:8px 10px"><div class="muted" style="font-size:10.5px">成功率</div><div style="font-size:16px;font-weight:600">96.2%</div></div>
+            <div style="background:#F8FAFD;border-radius:8px;padding:8px 10px"><div class="muted" style="font-size:10.5px">P95 耗时</div><div style="font-size:16px;font-weight:600">6m08s</div></div>
+            <div style="background:#FFF7F0;border-radius:8px;padding:8px 10px"><div class="muted" style="font-size:10.5px">人工接管率</div><div style="font-size:16px;font-weight:600;color:#F97316">11.5%</div></div>
+            <div style="background:#F8FAFD;border-radius:8px;padding:8px 10px"><div class="muted" style="font-size:10.5px">单任务成本</div><div style="font-size:16px;font-weight:600">¥0.38</div></div>
+          </div>
+          <div class="note" style="margin-top:9px"><span class="ic">i</span><span>指标为演示示意，口径待第 13 章性能指标确定。</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="screen" id="s-knowledge">
+  <div class="page-head">
+    <div>
+      <h1>知识中心</h1>
+      <p class="sub">6 个知识域按访问范围隔离；检索先做权限过滤再排序，不允许先检索全库再隐藏无权限结果。</p>
+    </div>
+    <div class="right">
+      <button class="btn" data-toast="索引重建：T2 分析级，按版本重建，不影响线上检索">重建索引</button>
+      <button class="btn primary" data-toast="上传文件：先记录项目、来源、版本与权限标签，再进入解析流水线">上传入库</button>
+    </div>
+  </div>
+
+  <div class="grid g3" style="margin-bottom:12px">
+    <div class="card"><div class="card-b">
+      <div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:12.5px">企业公共知识</b><span class="tag t-info">3 域</span></div>
+      <div class="muted" style="font-size:11px;line-height:1.7;margin-top:5px">企业基本信息、资质、人员、业绩、获奖、制度和标准模板</div>
+      <div class="divider" style="margin:8px 0"></div>
+      <div class="muted" style="font-size:10.5px">访问范围：按组织 / 岗位 / 资料密级授权</div>
+    </div></div>
+    <div class="card"><div class="card-b">
+      <div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:12.5px">项目专属知识</b><span class="tag t-info">本项 4 文件</span></div>
+      <div class="muted" style="font-size:11px;line-height:1.7;margin-top:5px">招标文件、补遗、投标文件、项目澄清、评审记录</div>
+      <div class="divider" style="margin:8px 0"></div>
+      <div class="muted" style="font-size:10.5px">访问范围：仅项目授权成员与获准数字员工</div>
+    </div></div>
+    <div class="card"><div class="card-b">
+      <div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:12.5px">专业规则知识</b><span class="tag t-info">规则 6 套</span></div>
+      <div class="muted" style="font-size:11px;line-height:1.7;margin-top:5px">资格要求、废标红线、技术规范、评分规则、暗标规则、法规条款</div>
+      <div class="divider" style="margin:8px 0"></div>
+      <div class="muted" style="font-size:10.5px">访问范围：按业务角色授权，具备版本与生效日期</div>
+    </div></div>
+    <div class="card"><div class="card-b">
+      <div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:12.5px">历史项目知识</b><span class="tag t-mute">脱敏</span></div>
+      <div class="muted" style="font-size:11px;line-height:1.7;margin-top:5px">历史标书、技术方案、报价案例、项目经验</div>
+      <div class="divider" style="margin:8px 0"></div>
+      <div class="muted" style="font-size:10.5px">访问范围：按脱敏策略与复用授权访问</div>
+    </div></div>
+    <div class="card"><div class="card-b">
+      <div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:12.5px">成本与询价知识</b><span class="tag t-risk">严格隔离</span></div>
+      <div class="muted" style="font-size:11px;line-height:1.7;margin-top:5px">集采价、历史询价、成本数据、供应商报价</div>
+      <div class="divider" style="margin:8px 0"></div>
+      <div class="muted" style="font-size:10.5px">访问范围：严格按商务权限隔离</div>
+    </div></div>
+    <div class="card"><div class="card-b">
+      <div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:12.5px">外部数据</b><span class="tag t-warn">待授权</span></div>
+      <div class="muted" style="font-size:11px;line-height:1.7;margin-top:5px">经授权的企业工商、信用等外部查询信息</div>
+      <div class="divider" style="margin:8px 0"></div>
+      <div class="muted" style="font-size:10.5px">访问范围：按接口授权、用途与留存约束访问</div>
+    </div></div>
+  </div>
+
+  <div class="card">
+    <div class="card-h"><h2>文档入库流水线</h2><span class="hint">7 步 · 当前有 2 份文件在流水线中</span>
+      <div class="acts"><span class="tag t-info">解析 · 结构切分 · 元数据 · 索引 · 质量检查</span></div>
+    </div>
+    <div class="card-b">
+      <div class="steps wrap" style="margin-bottom:12px">
+        <div class="step done"><span class="n">✓</span>文件接入<span class="ln"></span></div>
+        <div class="step done"><span class="n">✓</span>解析预处理<span class="ln"></span></div>
+        <div class="step done"><span class="n">✓</span>结构切分<span class="ln"></span></div>
+        <div class="step cur"><span class="n">4</span>元数据绑定<span class="ln"></span></div>
+        <div class="step"><span class="n">5</span>索引构建<span class="ln"></span></div>
+        <div class="step"><span class="n">6</span>质量检查<span class="ln"></span></div>
+        <div class="step"><span class="n">7</span>入库发布</div>
+      </div>
+      <table class="tb compact">
+        <thead><tr><th style="width:30%">文件</th><th style="width:16%">知识域</th><th style="width:10%">版本</th><th style="width:12%">有效期</th><th style="width:9%">密级</th><th>状态</th></tr></thead>
+        <tbody>
+          <tr><td>招标文件 V1.0.pdf<span class="sub">128 页 · 已定位条款 128 条</span></td><td>项目专属知识</td><td>V1.0</td><td>—</td><td>内部</td><td><span class="tag t-ok">已发布</span></td></tr>
+          <tr><td>补遗书 02.pdf<span class="sub">3 页 · 影响 12 条条款</span></td><td>项目专属知识</td><td>V1.0</td><td>—</td><td>内部</td><td><span class="tag t-info">元数据绑定中</span></td></tr>
+          <tr><td>答疑纪要.docx<span class="sub">2 页 · 来源：招标人澄清</span></td><td>项目专属知识</td><td>V1.0</td><td>—</td><td>内部</td><td><span class="tag t-mute">待接入</span></td></tr>
+          <tr><td>资质证书-市政一级.pdf</td><td>企业公共知识</td><td>2024 版</td><td>2027-06-30</td><td>内部</td><td><span class="tag t-ok">已发布</span></td></tr>
+          <tr><td>安全生产许可证.pdf<span class="sub">临期，到期后自动降级为历史引用</span></td><td>企业公共知识</td><td>2023 版</td><td><b style="color:#B45309">2026-12-20</b></td><td>内部</td><td><span class="tag t-warn">临期</span></td></tr>
+          <tr><td>dark-bid-rules v2.1.yaml</td><td>专业规则知识</td><td>v2.1</td><td>2026-09 生效</td><td>—</td><td><span class="tag t-ok">已发布</span></td></tr>
+        </tbody>
+      </table>
+      <div class="note" style="margin-top:10px"><span class="ic">i</span><span>结构切分按文件、章节、条款、表格与页码区域建立层级，不只按固定字数切块；失效文件保留历史引用，但不作为默认最新依据。</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="screen" id="s-audit">
+  <div class="page-head">
+    <div>
+      <h1>审计追溯</h1>
+      <p class="sub">每个任务可追溯输入、模型、工具、知识引用、输出、耗时、成本与人工操作。按 trace 或证据反查结论来源。</p>
+    </div>
+    <div class="right">
+      <div class="seg" data-seg="av"><button class="on" data-tab="all">全部</button><button data-tab="human">人工操作</button><button data-tab="agent">数字员工</button></div>
+      <button class="btn" data-toast="导出审计包：含 trace、证据引用链、模型与规则版本（T3）">导出审计包</button>
+    </div>
+  </div>
+
+  <div class="row" style="align-items:flex-start">
+    <div class="card" style="flex:1;min-width:0">
+      <div class="card-h"><h2>执行记录</h2><span class="hint">按时间倒序 · 演示数据</span>
+        <div class="acts"><span class="mono" style="font-size:11px;color:#8895AA">trace TR-7f3a92c1</span></div>
+      </div>
+      <div class="card-b tight">
+        <table class="tb compact">
+          <thead><tr><th style="width:14%">时间</th><th style="width:22%">对象</th><th style="width:20%">动作</th><th style="width:15%">执行者</th><th style="width:15%">模型 / 规则版本</th><th>结果</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">17:42:10</td><td>资信标 · 3 项缺项</td><td>生成缺项处理建议</td><td><span class="agent-badge"><span class="a">资</span>资信编制</span></td><td class="mono">credit-match@v2.4</td><td><span class="tag t-ok">成功</span></td></tr>
+            <tr><td class="mono">17:40:58</td><td>工具调用 export_archive</td><td>导出归档包</td><td>工具权限网关</td><td>—</td><td><span class="tag t-bad">拦截（T4 未授权）</span></td></tr>
+            <tr><td class="mono">17:39:22</td><td>资信匹配结论</td><td>质量检查</td><td>Harness · 质量检查器</td><td class="mono">schema v3</td><td><span class="tag t-ok">通过</span></td></tr>
+            <tr><td class="mono">17:36:04</td><td>企业资质 12 条候选</td><td>知识检索（权限过滤）</td><td><span class="agent-badge"><span class="a">资</span>资信编制</span></td><td class="mono">search-index v5</td><td><span class="tag t-ok">返回 12 条</span></td></tr>
+            <tr><td class="mono">16:12:47</td><td>条款 CL-083</td><td>标记待人工确认</td><td>张工（人工）</td><td>—</td><td><span class="tag t-warn">歧义待判断</span></td></tr>
+            <tr><td class="mono">15:58:31</td><td>招标文件 V1.0</td><td>条款抽取与十类归口</td><td><span class="agent-badge"><span class="a">解</span>招标解读</span></td><td class="mono">clause-taxonomy v3</td><td><span class="tag t-ok">128 条</span></td></tr>
+            <tr><td class="mono">15:51:09</td><td>投标截止时间</td><td>创建进度提醒</td><td>项目服务</td><td>—</td><td><span class="tag t-ok">成功</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="stack" style="flex:0 0 330px">
+      <div class="card">
+        <div class="card-h"><h2>证据引用关系</h2><span class="hint">结论 → 证据 → 原文</span></div>
+        <div class="card-b" style="font-size:11.5px;line-height:1.9">
+          <div style="border-left:2px solid #1F5AE0;padding-left:10px">
+            <div><b>结论 R-0128</b> 已核验 · 资质等级满足</div>
+            <div class="muted" style="font-size:11px">↓ 引用</div>
+            <div>条款 <span class="mono">CL-012</span> 资格条件</div>
+            <div class="muted" style="font-size:11px">↓ 定位</div>
+            <div>招标文件 V1.0 · p.18 · 第 3.1 条</div>
+            <div class="muted" style="font-size:11px">↓ 交叉验证</div>
+            <div>企业公共知识 · 资质证书-市政一级.pdf（有效期 2027-06-30）</div>
+          </div>
+          <div class="divider"></div>
+          <div class="kv">
+            <div class="k">引用 ID</div><div class="v mono">R-0128 → E-3311</div>
+            <div class="k">文件版本</div><div class="v">招标文件 V1.0（补遗 02 后重算）</div>
+            <div class="k">人工操作</div><div class="v">已确认 · 张工 · 16:04</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><h2>可观测覆盖</h2></div>
+        <div class="card-b">
+          <ul class="dotlist">
+            <li>输入：文件、版本、权限范围</li>
+            <li>模型：模型与提示模板版本</li>
+            <li>工具：调用参数、级别与结果</li>
+            <li>知识：引用 ID 与权限标签</li>
+            <li>输出：结构化结果与质量检查</li>
+            <li>耗时与成本：按节点聚合</li>
+            <li>人工操作：确认、退回、接管</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+    </div>
+  </div>
+</div>
+<div id="toast"></div>
+<div id="mask"><div class="modal" id="modal"></div></div>
+<script>
+(function(){
+  var SCREENS = {home:'原型导览',workbench:'统一工作台',project:'项目空间',tender:'招标解读',credit:'资信标编制',
+    tech:'技术标编制',price:'报价标分析',eval:'评标辅助',risk:'围串标核查',harness:'Harness 运行治理',
+    knowledge:'知识中心',audit:'审计追溯'};
+
+  function go(id){
+    if(!SCREENS[id]) return;
+    document.querySelectorAll('.screen').forEach(function(s){ s.classList.toggle('on', s.id === 's-'+id); });
+    document.querySelectorAll('.nav-item').forEach(function(n){ n.classList.toggle('on', n.dataset.screen === id); });
+    var c = document.getElementById('crumb'); if(c) c.textContent = SCREENS[id];
+    document.getElementById('viewport').scrollTop = 0;
+    if(id === 'risk') drawRadar();
+  }
+  document.querySelectorAll('.nav-item').forEach(function(n){
+    n.addEventListener('click', function(){ go(n.dataset.screen); });
+  });
+  document.querySelectorAll('[data-go]').forEach(function(n){
+    n.addEventListener('click', function(){ go(n.dataset.go); });
+  });
+
+  /* toast */
+  var toastTimer = null;
+  function toast(msg){
+    var t = document.getElementById('toast');
+    t.textContent = msg; t.classList.add('on');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function(){ t.classList.remove('on'); }, 2600);
+  }
+  window.__toast = toast;
+  document.addEventListener('click', function(e){
+    var el = e.target.closest('[data-toast]');
+    if(el){ toast(el.getAttribute('data-toast')); }
+    var x = e.target.closest('.banner .x');
+    if(x){ var b = x.closest('.banner'); if(b) b.style.display='none'; }
+  });
+
+  /* segmented tabs + row filters */
+  document.querySelectorAll('.seg').forEach(function(seg){
+    seg.querySelectorAll('button').forEach(function(btn){
+      btn.addEventListener('click', function(){
+        seg.querySelectorAll('button').forEach(function(b){ b.classList.remove('on'); });
+        btn.classList.add('on');
+        var key = seg.dataset.seg, tab = btn.dataset.tab;
+        if(key === 'tasks'){
+          document.querySelectorAll('#task-rows tr').forEach(function(tr){
+            tr.style.display = (tab==='all' || (tab==='wait' && tr.dataset.st==='wait') || (tab==='run' && tr.dataset.st==='run')) ? '' : 'none';
+          });
+        }
+        if(key === 'cv'){
+          document.querySelectorAll('#credit-rows tr').forEach(function(tr){
+            tr.style.display = (tab==='all' || (tab==='gap' && tr.dataset.st==='gap') || (tab==='exp' && tr.dataset.st==='exp')) ? '' : 'none';
+          });
+        }
+        if(key === 'tv' && tab === 'tab'){ toast('归口统计视图：128 条按十类分布，演示版以清单为主'); }
+        if(key === 'techv' && tab === 'resp'){ toast('响应矩阵：评分点 × 投标文件章节的逐条响应关系'); }
+        if(key === 'pv' && tab === 'diff'){ toast('差异视图：字段级比对，新增/删除/工程量/描述分别记录'); }
+        if(key === 'av' && tab !== 'all'){ toast('已筛选：' + (tab==='human'?'仅人工操作':'仅数字员工') + '（演示数据未拆分）'); }
+      });
+    });
+  });
+
+  /* clause list -> right panels */
+  var CLAUSES = {
+    c1:{file:'p.18 · 第 3.1 条', tag:'t-ok', tagText:'已核验',
+      paper:'<div class="h">第三章 投标人资格要求</div><p>3.1 <mark>投标人须具备市政公用工程施工总承包一级及以上资质</mark>，并具有有效的安全生产许可证。资质证书须在投标截止时间处于有效期内，提供加盖公章的复印件。</p><p>3.2 投标人近三年应至少完成 2 项处理规模不小于 5 万吨/日的污水处理工程业绩。</p><p>3.3 拟派项目经理须具备市政公用工程专业一级建造师注册证书及安全生产考核合格证书（B 证）。</p>',
+      concl:'资格门槛为<b>市政公用工程施工总承包一级</b>及以上，同时要求安全生产许可证在投标截止日有效。企业资质库中该证书有效期至 2027-06-30，满足要求；但安全生产许可证 2026-12-20 到期，需人工作出判断。',
+      src:'招标文件 V1.0 · p.18 · 第 3.1 条 · 引用 ID R-0128', kind:'企业公共知识 · 资质证书（密级：内部）',
+      limit:'仅校验等级与有效期，未核验证书原件真伪；明确结论需人工确认。'},
+    c2:{file:'p.26 · 第 5.4 条', tag:'t-info', tagText:'高可信',
+      paper:'<div class="h">第五章 投标保证金</div><p>5.4 <mark>未按招标文件要求提交投标保证金的，其投标将被否决</mark>。保证金金额为人民币捌拾万元整，须于投标截止时间前 48 小时到账，以招标人账户实际到账为准。</p><p>5.5 保证金退还按中标通知书发出后 5 个工作日内办理。</p>',
+      concl:'该条属<b>废标红线</b>：金额 80 万元、到账时点早于截止 48 小时。资信匹配中「投标保证金缴纳凭证」为缺项，当前状态为「无法核验」，已触发风险提示。',
+      src:'招标文件 V1.0 · p.26 · 第 5.4 条 · 引用 ID R-0312', kind:'专业规则知识 · 废标红线（规则集 bid-redline v3）',
+      limit:'到账时间需以银行回单为准，系统无法查账；到账事实须人工确认。'},
+    c3:{file:'p.44 · 评分表第 6 项', tag:'t-warn', tagText:'待人工确认',
+      paper:'<div class="h">第七章 评分办法 · 技术评分表</div><p>第 6 项 智慧水务平台对接方案（<mark>满分 8 分</mark>）：根据投标人对既有 SCADA 系统的对接方案合理性、数据完整性、实施可行性评分。方案完整且可实施的得 7–8 分；基本可行得 4–6 分；<mark>「对接」是否包含既有系统改造未予明确</mark>。</p>',
+      concl:'评分点已识别，但「对接」范围表述<b>存在歧义</b>：若含既有系统改造，则 8 分对应的方案工作量显著增加。该歧义同时影响技术标编写口径与评标打分口径，已标记待人工确认。',
+      src:'招标文件 V1.0 · p.44 · 评分表第 6 项 · 引用 ID R-0561', kind:'项目专属知识 · 招标文件（歧义条款）',
+      limit:'歧义属招标文件本身表述问题，模型不得自行选定解释；应按澄清程序处理。'},
+    c4:{file:'p.52 · 第 7.2 条', tag:'t-ok', tagText:'已核验',
+      paper:'<div class="h">第七章 技术要求</div><p>7.2 <mark>出水水质执行 GB 18918-2002 一级 A 标准</mark>，其中 COD ≤ 50 mg/L、氨氮 ≤ 5 mg/L、总磷 ≤ 0.5 mg/L。在线监测数据须与环保部门平台联网。</p>',
+      concl:'规范引用<b>准确且现行有效</b>，指标限值与规范库一致。报价与技术方案需按一级 A 标准配置深度处理工艺，已同步至技术标评分点与技术方案模板。',
+      src:'招标文件 V1.0 · p.52 · 第 7.2 条 · 引用 ID R-0648', kind:'专业规则知识 · 技术规范库（GB 18918-2002）',
+      limit:'规范版本有效性核验截至索引日期；地方标准更严时应以更严者为准。'},
+    c5:{file:'p.49 · 第 6.8 条', tag:'t-warn', tagText:'待人工确认',
+      paper:'<div class="h">第六章 商务要求</div><p>6.8 <mark>弃土运距不小于 15 公里，相关费用包含在综合单价内</mark>，招标人不另行支付。投标人应自行踏勘现场并核实弃土场位置。</p>',
+      concl:'该条与报价清单口径<b>存在冲突风险</b>：企业定额按 5 公里运距测算，若按 15 公里计，综合单价将低估约 18.6 万元。已在报价分析中标记为隐性成本，待人工确认是否调整。',
+      src:'招标文件 V1.0 · p.49 · 第 6.8 条 · 引用 ID R-0602', kind:'成本与询价知识 · 企业定额 Q-2026（商务权限）',
+      limit:'运距与弃土场实际位置需现场踏勘确认，估算不能替代实测。'},
+    c6:{file:'p.58 · 第 9.1 条', tag:'t-ok', tagText:'已核验',
+      paper:'<div class="h">第九章 投标文件编制格式</div><p>9.1 <mark>技术标采用暗标，不得出现任何可识别投标人的标记</mark>，包括公司名称、标识、页眉页脚、项目人员姓名及联系方式。违反者按废标处理。</p><p>9.2 技术标正文统一采用宋体小四，行距 1.5 倍，A4 双面打印。</p>',
+      concl:'暗标要求已转化为<b>可执行检查规则集</b>（dark-bid-rules v2.1）：页眉标识、字体混用、附图编号、人员姓名四类检查。当前技术标检查发现 1 项高风险（页眉含公司简称）。',
+      src:'招标文件 V1.0 · p.58 · 第 9.1 条 · 引用 ID R-0733', kind:'专业规则知识 · 暗标规则（v2.1 · 2026-09 生效）',
+      limit:'格式类检查可复现；装订与密封等物理要求无法由系统核验。'}
+  };
+
+  var clauseList = document.getElementById('clause-list');
+  if(clauseList){
+    clauseList.querySelectorAll('.li').forEach(function(li){
+      li.addEventListener('click', function(){
+        clauseList.querySelectorAll('.li').forEach(function(o){ o.classList.remove('on'); });
+        li.classList.add('on');
+        var d = CLAUSES[li.dataset.panel]; if(!d) return;
+        document.getElementById('dp-file').textContent = d.file;
+        document.getElementById('dp-paper').innerHTML = d.paper;
+        document.getElementById('dp-concl').innerHTML = d.concl;
+        document.getElementById('dp-src').textContent = d.src;
+        document.getElementById('dp-kind').textContent = d.kind;
+        document.getElementById('dp-limit').textContent = d.limit;
+        var tagEl = document.getElementById('dp-tag');
+        tagEl.className = 'tag ' + d.tag;
+        tagEl.innerHTML = '<span class="d"></span>' + d.tagText;
+      });
+    });
+    clauseList.querySelectorAll('.li[data-panel="c1"]')[0].click();
+  }
+
+  /* trace steps */
+  var traceList = document.getElementById('trace-list');
+  if(traceList){
+    traceList.querySelectorAll('.tstep').forEach(function(st){
+      st.addEventListener('click', function(){
+        traceList.querySelectorAll('.tstep').forEach(function(o){ o.classList.remove('on'); });
+        st.classList.add('on');
+        var t = st.querySelector('.tn').textContent;
+        toast('已定位节点：' + t);
+      });
+    });
+  }
+
+  /* dim cards */
+  document.querySelectorAll('#dim-grid .dim').forEach(function(d){
+    d.addEventListener('click', function(){
+      document.querySelectorAll('#dim-grid .dim').forEach(function(o){ o.style.outline=''; o.style.background=''; });
+      d.style.outline = '1px solid #1F5AE0'; d.style.background = '#F4F8FF';
+      toast('切换到 ' + d.dataset.dim + ' 维度的证据链（演示版展示 D01 详情）');
+    });
+  });
+
+  /* approval modal */
+  document.addEventListener('click', function(e){
+    if(e.target.id === 'btn-approve'){
+      var mask = document.getElementById('mask'), m = document.getElementById('modal');
+      m.innerHTML = '<div class="mh">确认资信匹配结论</div>' +
+        '<div class="mb">本次结论为 <b>6 项通过、3 项缺项</b>。缺项涉及资格性审查，确认后生成正式版本并进入投标文件编制。<br><br>' +
+        '<span style="color:#B45309">提示：3 项缺项未闭合，定稿（T4）仍将被拦截。</span></div>' +
+        '<div class="mf"><button class="btn" id="m-cancel">取消</button><button class="btn primary" id="m-ok">确认并生成版本</button></div>';
+      mask.classList.add('on');
+    }
+    if(e.target.id === 'm-ok'){
+      document.getElementById('mask').classList.remove('on');
+      toast('已确认：结论写入正式版本 v1，人工操作已记入审计');
+    }
+    if(e.target.id === 'm-cancel' || e.target.id === 'mask'){
+      document.getElementById('mask').classList.remove('on');
+    }
+  });
+
+  /* radar */
+  function drawRadar(){
+    var svg = document.getElementById('radar'); if(!svg || svg.dataset.done) return;
+    var vals = [0.92,0.6,0.85,0.12,0.5,0.08,0.42,0.05];
+    var labels = ['D01','D02','D03','D04','D05','D06','D07','D08'];
+    var cx=118, cy=104, R=72, n=8, out='';
+    function pt(i,r){ var a = -Math.PI/2 + i*2*Math.PI/n; return [cx+r*Math.cos(a), cy+r*Math.sin(a)]; }
+    [0.25,0.5,0.75,1].forEach(function(k){
+      var p=[]; for(var i=0;i<n;i++){ var q=pt(i,R*k); p.push(q[0].toFixed(1)+','+q[1].toFixed(1)); }
+      out += '<polygon points="'+p.join(' ')+'" fill="none" stroke="#E3EAF5" stroke-width="1"/>';
+    });
+    for(var i=0;i<n;i++){ var q=pt(i,R); out += '<line x1="'+cx+'" y1="'+cy+'" x2="'+q[0].toFixed(1)+'" y2="'+q[1].toFixed(1)+'" stroke="#E3EAF5"/>'; }
+    var dp=[]; for(var j=0;j<n;j++){ var w=pt(j, R*Math.max(vals[j],0.04)); dp.push(w[0].toFixed(1)+','+w[1].toFixed(1)); }
+    out += '<polygon points="'+dp.join(' ')+'" fill="rgba(31,90,224,.16)" stroke="#1F5AE0" stroke-width="1.6"/>';
+    for(var k2=0;k2<n;k2++){ var v=pt(k2, R*Math.max(vals[k2],0.04)); out += '<circle cx="'+v[0].toFixed(1)+'" cy="'+v[1].toFixed(1)+'" r="2.6" fill="#F97316"/>'; }
+    for(var m=0;m<n;m++){ var lp=pt(m, R+17); out += '<text x="'+lp[0].toFixed(1)+'" y="'+(lp[1]+3).toFixed(1)+'" font-size="9" fill="#8895AA" text-anchor="middle" font-family="monospace">'+labels[m]+'</text>'; }
+    svg.innerHTML = out; svg.dataset.done = '1';
+  }
+
+  /* filters by 归口类别 in tender left list */
+  document.querySelectorAll('#s-tender .card .li[data-filter]').forEach(function(li){
+    li.addEventListener('click', function(){
+      document.querySelectorAll('#s-tender .card .li[data-filter]').forEach(function(o){ o.classList.remove('on'); });
+      li.classList.add('on');
+      var f = li.dataset.filter;
+      document.querySelectorAll('#clause-list .li').forEach(function(row){
+        if(f === 'all'){ row.style.display = ''; return; }
+        var txt = row.textContent;
+        row.style.display = txt.indexOf(f) > -1 ? '' : 'none';
+      });
+    });
+  });
+
+  /* init */
+  drawRadar();
+  document.querySelectorAll('.nav-item').forEach(function(n){ if(n.classList.contains('on')) go(n.dataset.screen); });
+})();
+</script>
+</body>
+</html>

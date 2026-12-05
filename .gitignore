@@ -1,0 +1,15 @@
+# macOS
+.DS_Store
+**/.DS_Store
+
+# DSH 运行时依赖与本地状态（含凭据，绝不入库）
+INLOE-DSH-POC/dsh-runtime/node_modules/
+INLOE-DSH-POC/dsh-runtime/.dsh-home/
+
+# POC 运行数据与构建产物
+INLOE-DSH-POC/gateway/data/
+INLOE-DSH-POC/api/target/
+*.log
+
+# 交付打包
+*.zip

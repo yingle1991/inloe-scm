@@ -1,0 +1,107 @@
+services:
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-inloe_poc}
+      MYSQL_DATABASE: inloe
+      TZ: Asia/Shanghai
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_0900_ai_ci
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ../db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-p${MYSQL_ROOT_PASSWORD:-inloe_poc}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    ports:
+      - "3306:3306"
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  gateway:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.gateway
+    environment:
+      PORT: "8090"
+      INLOE_RUNTIME: ${INLOE_RUNTIME:-mock}
+      MOCK_STEP_DELAY_MS: "60"
+      INLOE_STORAGE_ROOT: /app/data/files
+      INLOE_RESULT_ROOT: /app/data/results
+      DSH_BIN: /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js
+      DSH_HOME: /opt/dsh/.dsh-home
+    volumes:
+      - gateway-files:/app/data/files
+      - gateway-results:/app/data/results
+    ports:
+      - "8090:8090"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8090/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    depends_on:
+      - mysql
+      - redis
+
+  # 真实 DSH 模式：docker compose --profile dsh up -d gateway-dsh
+  # 需要宿主注入 DEEPSEEK_API_KEY；api 侧用 INLOE_GATEWAY_URL=http://gateway-dsh:8090 切换
+  gateway-dsh:
+    profiles: ["dsh"]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.gateway-dsh
+    environment:
+      PORT: "8090"
+      INLOE_RUNTIME: dsh
+      INLOE_STORAGE_ROOT: /app/gateway/data/files
+      INLOE_RESULT_ROOT: /app/gateway/data/results
+      DSH_PROVIDER: deepseek-official
+      DSH_MODEL: deepseek-flash
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+    volumes:
+      - gateway-files:/app/gateway/data/files
+      - gateway-results:/app/gateway/data/results
+      - dsh-home:/opt/dsh/.dsh-home
+    ports:
+      - "8091:8090"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+    environment:
+      INLOE_GATEWAY_URL: ${INLOE_GATEWAY_URL:-http://gateway:8090}
+      INLOE_TENANT: tenant_001
+      INLOE_DB_URL: jdbc:mysql://mysql:3306/inloe?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+      INLOE_DB_USER: root
+      INLOE_DB_PASSWORD: ${MYSQL_ROOT_PASSWORD:-inloe_poc}
+    ports:
+      - "8080:8080"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      gateway:
+        condition: service_healthy
+
+volumes:
+  mysql-data:
+  redis-data:
+  gateway-files:
+  gateway-results:
+  dsh-home:

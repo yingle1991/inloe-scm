@@ -1,0 +1,17 @@
+# INLOE DSH Gateway（POC）
+# Gateway 与插件均零第三方依赖，Node 20 即可运行
+FROM node:20-alpine
+
+WORKDIR /app
+
+COPY gateway/package.json ./gateway/package.json
+COPY gateway ./gateway
+COPY plugins ./plugins
+
+RUN mkdir -p /app/gateway/data/files /app/gateway/data/results
+ENV INLOE_STORAGE_ROOT=/app/gateway/data/files
+ENV INLOE_RESULT_ROOT=/app/gateway/data/results
+
+WORKDIR /app/gateway
+EXPOSE 8090
+CMD ["node", "src/index.mjs"]

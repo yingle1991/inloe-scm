@@ -1,0 +1,29 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: inloe-api
+  datasource:
+    url: ${INLOE_DB_URL:jdbc:mysql://127.0.0.1:3306/inloe?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true}
+    username: ${INLOE_DB_USER:root}
+    password: ${INLOE_DB_PASSWORD:inloe_poc}
+    hikari:
+      maximum-pool-size: 5
+      minimum-idle: 1
+
+inloe:
+  gateway:
+    base-url: ${INLOE_GATEWAY_URL:http://127.0.0.1:8090}
+    tenant-id: ${INLOE_TENANT:tenant_001}
+    timeout-seconds: 10
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+
+logging:
+  level:
+    com.inloe.poc: INFO

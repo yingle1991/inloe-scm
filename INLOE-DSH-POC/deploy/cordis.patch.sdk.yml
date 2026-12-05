@@ -1,0 +1,20 @@
+# dsh sdk profile 的 patch 层（部署用，容器内路径）
+# 挂载 INLOE 工具插件；并关闭编码助手通用工具，只保留业务白名单。
+# 文件沙箱纵深防御：DSH 自身文件效果默认只读（INLOE 工具另有路径围栏）
+- id: sandbox-policy
+  config:
+    mode: read-only
+    workspaceRoot: /app/gateway
+- insert:
+    - id: inloe-tools
+      name: /app/plugins/inloe-dsh-plugin/src/index.mjs
+- id: tool-bash
+  disabled: true
+- id: tool-pwsh
+  disabled: true
+- id: tool-fs
+  disabled: true
+- id: tool-fs-search
+  disabled: true
+- id: tool-web
+  disabled: true

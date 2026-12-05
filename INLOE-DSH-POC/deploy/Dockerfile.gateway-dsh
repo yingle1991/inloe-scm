@@ -1,0 +1,37 @@
+# INLOE DSH Gateway（真实模型模式）
+# DSH 以子进程 + stdio JSON-RPC 方式运行，必须与网关同容器，不能拆成独立服务。
+FROM node:24-slim
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+# 官方 DSH 与平台原生绑定（arm64 需补 require-builtin；其它平台由官方依赖提供）
+WORKDIR /opt/dsh
+RUN npm config set registry https://registry.npmmirror.com \
+ && npm init -y >/dev/null \
+ && npm i @deepseek-ai/dsh@0.2.2-rc.5 --no-audit --no-fund \
+ && (npm i node-addon-require-builtin-linux-arm64-gnu@0.1.10 --no-audit --no-fund || true) \
+ && mkdir -p /opt/dsh/.dsh-home
+
+WORKDIR /app
+COPY gateway ./gateway
+COPY plugins ./plugins
+COPY deploy/cordis.patch.sdk.yml /opt/dsh/.dsh-home/profiles/sdk/cordis.patch.yml
+RUN mkdir -p /app/gateway/data/files /app/gateway/data/results /app/gateway/data/scopes
+
+ENV PORT=8090 \
+    INLOE_RUNTIME=dsh \
+    INLOE_STORAGE_ROOT=/app/gateway/data/files \
+    INLOE_RESULT_ROOT=/app/gateway/data/results \
+    INLOE_SCOPE_ROOT=/app/gateway/data/scopes \
+    DSH_BIN=/opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js \
+    DSH_HOME=/opt/dsh/.dsh-home \
+    DSH_PROVIDER=deepseek-official \
+    DSH_MODEL=deepseek-flash
+
+WORKDIR /app/gateway
+EXPOSE 8090
+HEALTHCHECK --interval=15s --timeout=5s --retries=5 \
+  CMD node -e "fetch('http://127.0.0.1:8090/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+CMD ["node", "src/index.mjs"]

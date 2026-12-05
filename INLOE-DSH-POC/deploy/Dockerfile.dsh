@@ -1,0 +1,15 @@
+# DSH Worker（真实运行时，需 Node >= 24.9.0）
+# 仅在 INLOE_RUNTIME=dsh 且已配置模型凭据时使用
+FROM node:24-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /opt/dsh
+RUN npm init -y >/dev/null && npm i @deepseek-ai/dsh@0.2.2-rc.5 --no-audit --no-fund \
+ && npm i node-addon-require-builtin-linux-arm64-gnu --no-audit --no-fund || true
+
+ENV DSH_HOME=/opt/dsh/.dsh-home
+RUN mkdir -p /opt/dsh/.dsh-home
+
+# Gateway 通过 stdio 管理该进程；本镜像不对外暴露端口
+CMD ["node", "/opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js", "--profile", "sdk"]

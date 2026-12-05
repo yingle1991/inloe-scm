@@ -7,6 +7,7 @@ import net from 'node:net';
 import tls from 'node:tls';
 
 const CHANNEL_PREFIX = 'gw:task:';
+const CONTROL_CHANNEL = 'gw:control';
 
 export function channelFor(taskId) {
   return `${CHANNEL_PREFIX}${taskId}`;
@@ -188,6 +189,8 @@ export class RedisBroadcaster {
     this.instanceId = instanceId;
     this.onError = onError ?? ((err) => console.error('[gateway] redis', err.code ?? err.message));
     this.handlers = new Map();
+    this.controlHandlers = new Set();
+    this.controlSubscribed = false;
     this.pub = null;
     this.sub = null;
     this.closed = false;
@@ -218,6 +221,39 @@ export class RedisBroadcaster {
     if (this.closed) return;
     const conn = await this.#ensurePub();
     await conn.command(['PUBLISH', channelFor(taskId), JSON.stringify(payload)]);
+  }
+
+  // 跨副本控制面：审批结果/取消只发给任务持有副本；事件仍走任务频道。
+  async publishControl(payload) {
+    if (this.closed) return;
+    const conn = await this.#ensurePub();
+    await conn.command(['PUBLISH', CONTROL_CHANNEL, JSON.stringify({ ...payload, origin: this.instanceId })]);
+  }
+
+  async subscribeControl(handler) {
+    this.controlHandlers.add(handler);
+    const unsubscribe = () => {
+      this.controlHandlers.delete(handler);
+    };
+    try {
+      await this.#ensureSub();
+    } catch (err) {
+      this.#report(err);
+      this.#scheduleReconnect();
+      return unsubscribe;
+    }
+    if (!this.controlSubscribed) {
+      this.sub?.send(['SUBSCRIBE', CONTROL_CHANNEL]);
+      this.controlSubscribed = true;
+    }
+    return unsubscribe;
+  }
+
+  async ping() {
+    if (this.closed) return false;
+    const conn = await this.#ensurePub();
+    const reply = await conn.command(['PING']);
+    return reply === 'PONG';
   }
 
   async subscribe(taskId, handler) {
@@ -251,6 +287,7 @@ export class RedisBroadcaster {
           onClose: () => {
             this.sub = null;
             this.subConnecting = null;
+            this.controlSubscribed = false;
             this.#scheduleReconnect();
           },
         });
@@ -259,6 +296,10 @@ export class RedisBroadcaster {
       await conn.connect();
       if (this.sub !== conn) return;
       for (const taskId of this.handlers.keys()) conn.send(['SUBSCRIBE', channelFor(taskId)]);
+      if (this.controlHandlers.size > 0) {
+        conn.send(['SUBSCRIBE', CONTROL_CHANNEL]);
+        this.controlSubscribed = true;
+      }
     })().finally(() => {
       this.subConnecting = null;
     });
@@ -268,8 +309,6 @@ export class RedisBroadcaster {
   #onPush(frame) {
     if (frame[0] !== 'message') return;
     const channel = String(frame[1] ?? '');
-    if (!channel.startsWith(CHANNEL_PREFIX)) return;
-    const taskId = channel.slice(CHANNEL_PREFIX.length);
     let payload = {};
     try {
       payload = JSON.parse(frame[2]);
@@ -277,12 +316,21 @@ export class RedisBroadcaster {
       /* 非 JSON 通知忽略 */
     }
     if (payload.origin && payload.origin === this.instanceId) return;
+
+    if (channel === CONTROL_CHANNEL) {
+      for (const handler of [...this.controlHandlers]) {
+        Promise.resolve(handler(payload)).catch((err) => this.#report(err));
+      }
+      return;
+    }
+    if (!channel.startsWith(CHANNEL_PREFIX)) return;
+    const taskId = channel.slice(CHANNEL_PREFIX.length);
     const handler = this.handlers.get(taskId);
     if (handler) Promise.resolve(handler(payload)).catch((err) => this.#report(err));
   }
 
   #scheduleReconnect() {
-    if (this.closed || this.handlers.size === 0 || this.reconnectTimer) return;
+    if (this.closed || (this.handlers.size === 0 && this.controlHandlers.size === 0) || this.reconnectTimer) return;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.#ensureSub().catch((err) => {
@@ -302,6 +350,8 @@ export class RedisBroadcaster {
     this.sub = null;
     this.pub = null;
     this.handlers.clear();
+    this.controlHandlers.clear();
+    this.controlSubscribed = false;
   }
 }
 

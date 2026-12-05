@@ -6,8 +6,9 @@
  *  INLOE_DSH_STARTUP_TIMEOUT_MS / INLOE_DSH_QUEUE_TIMEOUT_MS     握手与排队超时（默认 8000 / 30000）
  *  INLOE_STATE_STORE=memory|mysql  任务仓储（默认 memory）
  *  INLOE_REDIS_URL           Redis Pub/Sub 地址；多副本时必填，单副本不配也能回放
- *  INLOE_INSTANCE_ID         副本标识（默认自动生成），用于过滤自身广播
- *  INLOE_RECOVER_ON_START   启动时恢复未终结任务（默认 1；多副本滚动发布须只在单副本开启）
+ *  INLOE_INSTANCE_ID         副本标识（默认自动生成），用于过滤自身广播与任务归属
+ *  INLOE_OWNER_LEASE_MS      任务归属租约（默认 30000）；心跳超时的任务可被其他副本接管
+ *  INLOE_RECOVER_ON_START   启动时接管无主/过期任务并开启孤儿扫描（默认 1）
  *  INLOE_RESULT_ROOT        结果文件目录（启动时清理残留 .tmp）
  *  PORT                     监听端口（默认 8090）
  *  INLOE_STORAGE_ROOT       文件存储目录
@@ -37,13 +38,16 @@ server.gateway.ready
   .then((summary) => {
     if (summary) {
       console.log(
-        `[gateway] recovery scanned=${summary.scanned} requeued=${summary.requeued.length} ` +
-          `timedOut=${summary.timedOut.length} failed=${summary.failed.length} ` +
-          `executionsClosed=${summary.executionsClosed} tempFilesRemoved=${summary.tempFilesRemoved}`,
+        `[gateway] recovery scanned=${summary.scanned} skipped=${summary.skipped ?? 0} ` +
+          `requeued=${summary.requeued.length} timedOut=${summary.timedOut.length} ` +
+          `failed=${summary.failed.length} executionsClosed=${summary.executionsClosed} ` +
+          `tempFilesRemoved=${summary.tempFilesRemoved}`,
       );
     }
     server.listen(port, () => {
-      console.log(`[gateway] listening on ${port} runtime=${runtime.name}`);
+      console.log(
+        `[gateway] listening on ${port} runtime=${runtime.name} instance=${server.gateway.instanceId}`,
+      );
     });
   })
   .catch((err) => {
@@ -51,7 +55,33 @@ server.gateway.ready
     process.exit(1);
   });
 
-process.on('SIGTERM', () => {
-  runtime.cancel?.();
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+
+let shuttingDown = false;
+async function shutdown(signal) {
+  // 先置 draining：/readyz 立即失败，K8s 停止转发新流量；新任务请求返回 503 GW_DRAINING
+  if (shuttingDown) return;
+  shuttingDown = true;
+  server.gateway.setDraining(true);
+  const drainTimeoutMs = Number(process.env.INLOE_DRAIN_TIMEOUT_MS ?? 20000);
+  console.log(`[gateway] ${signal} draining timeout=${drainTimeoutMs}ms`);
+
+  // 在途任务尽量跑完；排队任务保留在 DB，由另一副本按租约接管，不在此主动取消
+  const result = await server.gateway.waitForIdle({ timeoutMs: drainTimeoutMs });
+  if (result.idle) {
+    console.log('[gateway] drained: no local unfinished tasks');
+  } else {
+    console.log(
+      `[gateway] drain timeout remaining=${result.remaining ?? 'db-unavailable'} ` +
+        `active=${result.active ?? 'n/a'} reason=${result.reason ?? 'timeout'}，终止本地运行进程`,
+    );
+    runtime.cancel?.();
+  }
+
+  // 先断开 SSE 长连接，server.close 才能等到在途请求结束
+  server.gateway.closeSse();
   server.close(() => process.exit(0));
-});
+  const force = setTimeout(() => process.exit(0), Math.min(5000, Math.max(1000, Math.floor(drainTimeoutMs / 4))));
+  force.unref?.();
+}

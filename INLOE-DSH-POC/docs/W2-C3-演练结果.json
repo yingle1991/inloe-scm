@@ -1,0 +1,29 @@
+{
+  "at": "2026-12-05T09:56:16.804Z",
+  "leaseMs": 4000,
+  "drainTimeoutMs": 8000,
+  "rolling": {
+    "tasks": 8,
+    "completed": 8,
+    "recoveredFailed": 0,
+    "lost": 0,
+    "duplicateApprovals": 0,
+    "drainMs": 2414,
+    "restartMs": 2519
+  },
+  "sse": {
+    "taskId": "task_b92fe22558d3455d94f0",
+    "reconnectedTo": "drill-b",
+    "reconnectMs": 55,
+    "replayedEvents": 19,
+    "missingSeqs": []
+  },
+  "kill": {
+    "taskId": "task_c5c289f96a474b85835d",
+    "killed": "drill-a2",
+    "takeoverMs": 4735,
+    "finalState": "FAILED",
+    "errorCode": "GW_RECOVERED_ORPHAN"
+  },
+  "pass": true
+}

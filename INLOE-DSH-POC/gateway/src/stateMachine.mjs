@@ -39,8 +39,8 @@ export function canTransition(from, to) {
 
 export function assertTransition(from, to) {
   if (!canTransition(from, to)) {
-    const err = new Error(`非法状态迁移 ${from} -> ${to}`);
-    err.code = 'STATE_ILLEGAL';
+    const err = new Error(`状态冲突：非法迁移 ${from} -> ${to}`);
+    err.code = 'GW_STATE_CONFLICT';
     err.status = 409;
     throw err;
   }

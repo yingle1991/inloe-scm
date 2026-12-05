@@ -1,0 +1,46 @@
+{
+  "at": "2026-12-05T10:18:11.320Z",
+  "runtime": "fake-dsh",
+  "concurrency": 8,
+  "durationMs": 45000,
+  "workMs": 300,
+  "maxProcesses": 8,
+  "maxProcessesPerTenant": 8,
+  "tenants": 1,
+  "cancelRatio": 0.12,
+  "tasks": {
+    "created": 1106,
+    "completed": 969,
+    "failed": 0,
+    "canceled": 137
+  },
+  "successRate": 1,
+  "latencyMs": {
+    "p50": 357,
+    "p95": 368,
+    "max": 422
+  },
+  "cancelLatencyMs": {
+    "count": 137,
+    "p95": 52,
+    "max": 63
+  },
+  "state": {
+    "readyMs": 65,
+    "firstRunMs": 7,
+    "measuredMs": 45385
+  },
+  "rss": {
+    "gatewayMb": 105.4,
+    "dshChildrenSumMb": 366.7,
+    "peakChildCount": 8
+  },
+  "processes": {
+    "started": 969,
+    "exited": 969,
+    "notExited": 0,
+    "zombies": 0
+  },
+  "errors": [],
+  "pass": true
+}

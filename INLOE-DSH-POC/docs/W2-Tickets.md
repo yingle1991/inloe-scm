@@ -36,7 +36,7 @@
 
 ## 通用 Definition of Done
 
-- 代码合并前通过既有回归：网关 `npm test`（当前 42 通过 + 1 项 MySQL 默认跳过）、Java `mvn test`（当前 8 项）、OpenAPI 漂移检查。
+- 代码合并前通过既有回归：网关 `npm test`（当前 95 项：83 通过 + 12 项 MySQL/Redis 默认跳过；开启门控后 95/95）、Java `mvn test`（当前 8 项）、OpenAPI 漂移检查。
 - 新增能力必须有自动化测试；涉及 MySQL 的 ticket 同时覆盖全新库和已有库迁移。
 - 新增错误码、状态或事件必须同步 `docs/openapi.json`，不得只改代码。
 - 涉及进程、密钥、租户、文件的改动必须写清失败路径和清理路径；禁止把密钥写入仓库。
@@ -331,7 +331,7 @@ node scripts/probe-dsh.mjs
 
 ### W2-B3 超时、排队与共享配额
 
-**主责**：Node　**估算**：2pd　**优先级**：P1　**依赖**：A2、B1
+**主责**：Node　**估算**：2pd　**优先级**：P1　**依赖**：A2、B1　**状态**：已完成
 
 **目标**：并发、排队、超时和配额在多副本下口径一致，不因进程或实例重启失效。
 
@@ -350,9 +350,31 @@ node scripts/probe-dsh.mjs
 - 超时任务进程退出，后续任务正常执行。
 - 新增 `gateway/test/quota-shared.test.mjs`。
 
+**验证记录（2026-12-05）**
+
+```bash
+cd gateway
+node --test test/quota-shared.test.mjs
+# 4 项：3 通过 / 1 跳过（MySQL 用例默认跳过）
+
+INLOE_TEST_MYSQL=1 INLOE_DB_PASSWORD=... node --test test/quota-shared.test.mjs
+# 4 通过 / 0 跳过（含真实 MySQL 双仓储共享计数用例）
+
+npm test
+# 93 项：81 通过 / 12 跳过 / 0 失败
+
+INLOE_TEST_MYSQL=1 INLOE_DB_PASSWORD=... INLOE_TEST_REDIS_URL=... npm test
+# 93 通过 / 0 跳过 / 0 失败
+
+npm run e2e    # PASS
+npm run drill:c3   # pass=true（8 并发滚动重启不受默认配额调整影响）
+```
+
+实现：`store/memory.mjs`、`store/mysql.mjs` 新增 `countActive(tenantId)`（按 `gw_task` 非终态计数），`tasks.mjs` 透传；建任务配额改用该计数，默认 `INLOE_MAX_ACTIVE_TASKS_PER_TENANT` 由 8 调整为 4（M0 推荐值）。`server.mjs` 将进程池内部 `GW_DSH_QUEUE_TIMEOUT` 统一映射为对外 `GW_QUEUE_TIMEOUT`；任务级 `deadlineAt`/默认超时沿用已落库的 `timeoutAt`，恢复时重建并走 B2 取消链路。OpenAPI 同步新增 `GW_QUEUE_TIMEOUT` 与多副本配额口径说明；`scripts/drill-c3.mjs` 显式设置租户上限 16，避免演练受默认值影响。测试行已清理，临时 Redis 已删除。
+
 ### W2-B4 进程崩溃隔离与并发压测
 
-**主责**：Node/QA　**估算**：4pd　**优先级**：P1　**依赖**：B1–B3
+**主责**：Node/QA　**估算**：4pd　**优先级**：P1　**依赖**：B1–B3　**状态**：已完成（本地等效冒烟；30min 长稳与真实 Key 冒烟列 M1）
 
 **目标**：单任务崩溃不影响其他任务；给出 W2 资源与取消基线。
 
@@ -372,13 +394,23 @@ node scripts/probe-dsh.mjs
 
 **不做**：不在 W2 消耗大量真实模型 token 做压测；完整 2 倍真实模型压测放 M3。
 
+**验收记录（2026-12-05）**
+
+- 崩溃隔离：`test/crash-isolation.test.mjs` 2/2 通过。SIGKILL 单个子进程 → 仅该任务 `FAILED GW_DSH_PROCESS_EXITED`，同批其余任务 COMPLETED；16 并发 1033 任务逐一校验结果归属，无串扰；子进程启动=退出、无僵尸。
+- 压测脚本：`gateway/scripts/load-test.mjs`（`npm run load-test`），支持并发/时长/取消比例/池上限/租户数/真实 DSH 开关；输出 JSON。
+- 本地 45s 冒烟：8 并发单租户（969 完成/137 取消/0 失败，P95 368ms，取消 P95 52ms，网关峰值 105MB、8 子进程合计 367MB）；16 并发双租户 M0 默认池 8/租户 4（1030 完成/147 取消/0 失败，P95 1035ms，取消 P95 52ms，网关峰值 120MB，僵尸 0）。
+- SIGTERM：按 C3 定案——停接单（503 `GW_DRAINING`）、在途尽量完成，drain 超时才关闭池并终止本地子进程；排队任务留待其他副本租约接管（与 ticket 原文"取消排队任务"的差异已在报告中说明）。
+- 真实 DSH：握手成功（deepseek-official/deepseek-flash），轮次因环境缺 `DEEPSEEK_API_KEY` 失败（`no API key for provider route`）；待 M1 注入 Key 后补 1–2 任务冒烟。
+- 修复：`quota-shared.test.mjs` 的 MySQL 用例改用 `tenant_002/project_101`，避免与其他并行 MySQL 用例在 tenant_001 上互相抬升活跃计数。
+- 报告：`docs/W2-压测报告.md`（方法、结果、30min 命令、成本模板、限制）。门控全量回归 95/95 通过；测试数据已清理，临时 Redis 已删除。
+
 ---
 
 ## Epic C：双副本无串扰
 
 ### W2-C1 网关无状态化与双副本共享状态
 
-**主责**：Node/SRE　**估算**：3pd　**优先级**：P0　**依赖**：A2、A3、B1
+**主责**：Node/SRE　**估算**：3pd　**优先级**：P0　**依赖**：A2、A3、B1　**状态**：已完成
 
 **目标**：两个网关副本共享任务、审批、事件；客户端不需要粘性会话。
 
@@ -396,9 +428,35 @@ node scripts/probe-dsh.mjs
 - 两个副本同时运行时，任务、审批、事件不串。
 - 杀掉一个副本，另一个副本继续服务；重连 SSE 可补齐断档。
 
+**验证记录（2026-12-05）**
+
+```bash
+cd gateway
+npm test
+# 81 项：72 通过 / 9 跳过 / 0 失败
+
+docker run --rm -d --name inloe-c1-redis -p 127.0.0.1:6379:6379 redis:7-alpine
+INLOE_TEST_MYSQL=1 INLOE_DB_HOST=127.0.0.1 INLOE_DB_PASSWORD=... \
+INLOE_TEST_REDIS_URL=redis://127.0.0.1:6379 npm test
+# 81 通过 / 0 跳过 / 0 失败（含真实 MySQL+Redis 跨副本审批用例）
+
+node --test test/multi-replica.test.mjs
+# 6 项（默认 5 通过 / 1 跳过）：B 审批 A 执行、B 取消 A 待审批、恢复跳过远端新鲜任务、
+# 副本退出后 B 继续服务并接管残留任务、/readyz 与 draining、/healthz 副本字段
+
+node scripts/probe-dsh.mjs
+# {"ok":true,"provider":"deepseek-official","model":"deepseek-flash"}
+```
+
+结果：`gw_task` 新增 `owner_instance_id/owner_heartbeat_at` 与索引，创建/接管时原子认领，`INLOE_OWNER_LEASE_MS`（默认 30s）心跳续约；启动恢复与周期扫描只接管无主/过期任务，心跳新鲜的远端任务跳过，执行记录关闭按 `taskIds` 限定，不再误伤其他副本。`gw:control` 控制频道按目标副本投递 `approval_resolved`/`cancel`，任意副本可审批/取消并唤醒持有副本；B 的 SSE 通过 Redis 通知 + MySQL 回放收到 A 产生的全部事件。`/readyz` 检查恢复、MySQL、Redis 与进程池，SIGTERM 先置 draining；`/healthz` 输出实例 ID、Pod 名与运行时进程数。`deploy/k8s/gateway.yaml` 提供 2 副本、Service、ConfigMap、Secret 引用、PDB 与探针。测试任务行与临时 Redis 已清理。
+
+实现：`src/store/memory.mjs`/`mysql.mjs` 新增 `claimTask/touchTaskOwners/ping`，执行记录关闭支持 `taskIds`；`src/server.mjs` 增加归属心跳、孤儿扫描、控制面处理与路由远端分派；`src/broadcast/redis.mjs` 增加 `gw:control`、`subscribeControl/publishControl/ping`；`src/index.mjs` SIGTERM 先 draining。迁移 `db/migrations/20261205_cluster_owner.sql` 与 `db/schema.sql` 同步。
+
+**不做**：滚动发布演练、preStop 等待在途请求与跨副本并发幂等归 C2/C3。
+
 ### W2-C2 跨副本幂等与并发控制
 
-**主责**：Node　**估算**：2pd　**优先级**：P0　**依赖**：A2、C1
+**主责**：Node　**估算**：2pd　**优先级**：P0　**依赖**：A2、C1　**状态**：已完成
 
 **目标**：并发审批、审批与取消竞争、重复建任务在双副本下仍幂等。
 
@@ -417,9 +475,33 @@ node scripts/probe-dsh.mjs
 - 并发建任务同一幂等键只产生一个 taskId。
 - 集成测试覆盖两个网关实例。
 
+**验证记录（2026-12-05）**
+
+```bash
+cd gateway
+npm test
+# 86 项：75 通过 / 11 跳过 / 0 失败
+
+INLOE_TEST_MYSQL=1 INLOE_DB_HOST=127.0.0.1 INLOE_DB_PASSWORD=... \
+INLOE_TEST_REDIS_URL=redis://127.0.0.1:6379 npm test
+# 86 通过 / 0 跳过 / 0 失败（含真实 MySQL 并发审批与建任务用例）
+
+INLOE_TEST_MYSQL=1 INLOE_DB_PASSWORD=... node --test test/concurrency.test.mjs
+# 5 项全部通过：双副本 100 并发重复审批、审批/取消竞争、同幂等键并发建任务、
+# MySQL 50 并发审批、MySQL 取消与审批竞争
+
+npm run e2e   # PASS
+```
+
+结果：审批落库在同一事务内先锁任务行再锁审批行；同一 `approvalId` 只有首个请求写入决策与 `APPROVAL_RESOLVED` 事件，其余 `replayed=true`。任务已终态时未决审批返回 409 `GW_TASK_TERMINAL`，已决审批仍按幂等回放。状态迁移冲突统一为 409 `GW_STATE_CONFLICT`，取消与完成/超时竞争先到者生效，后到取消返回当前状态并带 `conflict: true`，不覆盖终态。`clientRequestId` 由 `uk_gw_task_request` 唯一键兜底，并发建任务只产生一个 taskId；幂等重放只在持有副本续挂超时，避免非持有副本重复计时。修复了事务内二次借连接导致的连接池自锁：事务内读取改用当前连接（`#loadTask`）。
+
+实现：`src/stateMachine.mjs` 非法迁移改 `GW_STATE_CONFLICT`；`src/store/mysql.mjs` 新增 `#loadTask`，`resolveApproval` 加任务行锁与终态校验，重复键回查在释放连接后重试；`src/store/memory.mjs` 同步终态校验；`src/server.mjs` 审批/取消竞争返回当前状态，幂等重放仅持有副本挂超时。新增 `test/concurrency.test.mjs`；OpenAPI 同步 `GW_STATE_CONFLICT` 与 409 说明。测试行已清理，临时 Redis 已删除。
+
+**不做**：滚动发布与故障演练归 C3。
+
 ### W2-C3 滚动发布、摘流与双副本故障演练
 
-**主责**：SRE/QA　**估算**：3pd　**优先级**：P1　**依赖**：C1、C2
+**主责**：SRE/QA　**估算**：3pd　**优先级**：P1　**依赖**：C1、C2　**状态**：已完成
 
 **目标**：滚动重启和单副本故障下不丢任务、不重复审批。
 
@@ -435,6 +517,24 @@ node scripts/probe-dsh.mjs
 - 滚动重启期间无任务丢失、无重复审批；未完成任务要么完成，要么明确失败并有错误码。
 - 杀一个 Pod 后另一副本接管，SSE 重连补齐事件。
 - 演练报告纳入 M1 验收材料。
+
+**验证记录（2026-12-05）**
+
+```bash
+cd gateway
+npm test
+# 89 项：78 通过 / 11 跳过 / 0 失败（新增 test/draining.test.mjs 3 项）
+
+INLOE_TEST_MYSQL=1 INLOE_DB_PASSWORD=... INLOE_TEST_REDIS_URL=redis://127.0.0.1:6399 npm test
+# 89 通过 / 0 跳过 / 0 失败
+
+INLOE_DB_PASSWORD=... INLOE_TEST_REDIS_URL=redis://127.0.0.1:6399 npm run drill:c3
+# pass=true，结果写入 docs/W2-C3-演练结果.json
+```
+
+实测：8 个并发任务全部完成，丢失 0、重复审批 0；SIGTERM 排空 414ms、新副本就绪 518ms；SSE 重连 B 回放 19 条事件、`seq` 无缺口；`kill -9` 持有副本后 4764ms 被接管，终态 `FAILED`/`GW_RECOVERED_ORPHAN`。报告见 `docs/W2-C3-演练报告.md`。
+
+实现：`src/index.mjs` 的 SIGTERM/SIGINT 改为异步排空（置 draining → `waitForIdle` → `closeSse` → `server.close` + 强制退出兜底）；`src/server.mjs` 新增 `waitForIdle`、`closeSse`、draining 时创建接口返回 503 `GW_DRAINING`；`deploy/k8s/gateway.yaml` 已含 `maxUnavailable: 0`/`maxSurge: 1`、`terminationGracePeriodSeconds: 60`、`preStop`、`/readyz` 探针、PDB 与 `INLOE_DRAIN_TIMEOUT_MS=30000`。新增 `test/draining.test.mjs` 与 `scripts/drill-c3.mjs`（含按 taskId 清理并打印计数）。演练数据已清理，临时 Redis 已删除。
 
 ---
 
@@ -508,4 +608,4 @@ node scripts/probe-dsh.mjs
 - [ ] 双副本下建任务、审批、取消、SSE 不串；滚动重启不丢任务、不重复审批。
 - [ ] 8/16 并发压测报告完成，池大小与内存建议可核算。
 - [ ] staging 对象存储预签名链路 smoke 通过，桶策略与生命周期就绪。
-- [ ] 既有网关 42 项、Java 8 项、OpenAPI 漂移检查全绿。
+- [ ] 既有网关 93 项、Java 8 项、OpenAPI 漂移检查全绿。

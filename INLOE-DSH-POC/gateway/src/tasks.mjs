@@ -75,6 +75,8 @@ export class TaskStore {
       result: null,
       errorCode: null,
       sessionRef: null,
+      ownerInstanceId: null,
+      ownerHeartbeatAt: null,
       approvals: [],
       createdAt: at,
     };
@@ -145,5 +147,25 @@ export class TaskStore {
 
   async list({ tenantId, projectId } = {}) {
     return this.repository.list({ tenantId, projectId });
+  }
+
+  async claimOwner(taskId, instanceId, { at, staleBefore } = {}) {
+    return this.repository.claimTask(taskId, instanceId, { at, staleBefore });
+  }
+
+  async touchOwners(instanceId, at) {
+    return this.repository.touchTaskOwners(instanceId, at);
+  }
+
+  async listUnfinished() {
+    return this.repository.listUnfinished();
+  }
+
+  async countActive(tenantId) {
+    return this.repository.countActive(tenantId);
+  }
+
+  async ping() {
+    return this.repository.ping();
   }
 }

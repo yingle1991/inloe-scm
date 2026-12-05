@@ -14,6 +14,8 @@ import { appendFileSync } from 'node:fs';
 const modeArg = process.argv.find((a) => a.startsWith('--mode='));
 const mode = modeArg ? modeArg.slice('--mode='.length) : (process.env.FAKE_DSH_MODE ?? 'ok');
 const logPath = process.env.FAKE_DSH_LOG;
+// ok/approval 模式下模拟真实执行耗时，供压测与取消时延观测
+const workDelayMs = Math.max(0, Number(process.env.FAKE_DSH_DELAY_MS ?? 0) || 0);
 
 function log(event, extra = {}) {
   if (!logPath) return;
@@ -42,6 +44,7 @@ let approvalRequestId = null;
 let approvalDone = false;
 let pendingWaitId = null;
 let currentSessionId = null;
+let okTurnPending = false;
 log('start', { mode });
 
 function logExit(info) {
@@ -124,12 +127,22 @@ process.stdin.on('data', (chunk) => {
           params: { sessionId, toolName: 'inloe_result_submit', reason: 'fake T3 approval' },
         });
       } else {
-        emitEvent(sessionId, 'assistant/message', {
-          message: { content: [{ type: 'text', text: `fake result ${sessionId}` }] },
-        });
-        emitEvent(sessionId, 'turn/end', {
-          reason: { kind: 'completed', error: null },
-        });
+        okTurnPending = true;
+        const finish = () => {
+          okTurnPending = false;
+          emitEvent(sessionId, 'assistant/message', {
+            message: { content: [{ type: 'text', text: `fake result ${sessionId}` }] },
+          });
+          emitEvent(sessionId, 'turn/end', {
+            reason: { kind: 'completed', error: null },
+          });
+          if (pendingWaitId != null) {
+            reply(pendingWaitId);
+            pendingWaitId = null;
+          }
+        };
+        if (workDelayMs > 0) setTimeout(finish, workDelayMs);
+        else finish();
       }
       continue;
     }
@@ -137,7 +150,7 @@ process.stdin.on('data', (chunk) => {
     if (frame.method === 'session/wait') {
       log('wait', { sessionId });
       if (mode === 'hang') continue;
-      if (mode === 'approval' && !approvalDone) {
+      if (okTurnPending || (mode === 'approval' && !approvalDone)) {
         pendingWaitId = frame.id;
         continue;
       }

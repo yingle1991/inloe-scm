@@ -3,7 +3,7 @@
   "info": {
     "title": "INLOE × DSH POC API",
     "version": "1.0.0-poc",
-    "description": "INLOE 招采数字员工可行性 POC 的接口契约。\n\n包含两层：\n1. `/internal/**`：DSH 集成网关内部 API（Node，默认 8090），供 Java 业务侧调用。\n2. `/api/tasks/**`：Java 业务 API（默认 8080），供前端/业务系统调用，负责权限、落库、审批审计与事件投影。\n\n统一约定：\n- 任务状态为九态封闭状态机：CREATED → AUTHORIZED → QUEUED → RUNNING ⇄ WAITING_APPROVAL → COMPLETED，另有 FAILED / CANCELLED / TIMEOUT 终态；终态不可迁出，迟到结果被丢弃。\n- 建任务 `clientRequestId` 幂等；审批 `approvalId` 幂等；重复请求返回 `replayed: true`。\n- 错误统一为 `{\"error\":{\"code\",\"message\"}}`，HTTP 状态码随错误语义返回。\n- 事件流 `seq` 单调连续，支持 `Last-Event-ID` 续传；事件体不含模型思维链。\n- 任务超时：建任务可传 `context.deadlineAt`（ISO 8601，须晚于当前且不超过 24h），否则按 `INLOE_TASK_TIMEOUT_MS`（默认 300s）；到期转 `TIMEOUT` 并在途审批自动拒绝。每任务独立 DSH 子进程，超时/取消先拒绝未决审批并落终态，再 `SIGTERM` 终止所属进程，3s 未退出升级 `SIGKILL`；迟到事件、审批帧与结果文件全部丢弃，`gw_task_execution.cancel_requested_at/process_exited_at/exit_code` 记录真实取消时延。网关重启时扫描未终结任务：QUEUED 未过期则重新入队、过期转 TIMEOUT；RUNNING 与待审批任务转 FAILED（GW_RECOVERED_ORPHAN），不自动重跑。\n- 进程池：`INLOE_DSH_MAX_PROCESSES`（默认 8）、`INLOE_DSH_MAX_PROCESSES_PER_TENANT`（默认 4）限制并发，超出 FIFO 排队；`INLOE_DSH_QUEUE_TIMEOUT_MS`（默认 30s）排队超时返回任务失败 GW_DSH_QUEUE_TIMEOUT；启动失败/握手超时/异常退出映射 GW_DSH_SPAWN_FAILED / GW_DSH_STARTUP_TIMEOUT / GW_DSH_HANDSHAKE_FAILED / GW_DSH_PROCESS_EXITED。\n- 配额：租户活跃任务超限返回 429 `GW_QUOTA_EXCEEDED`；单任务工具调用超限报 `GW_TOOL_QUOTA_EXCEEDED`。\n- 状态外置故障：`INLOE_STATE_STORE=mysql` 时数据库不可用返回 503 `GW_DB_UNAVAILABLE`（不静默成功）；Redis 仅做实时通知，不可用时降级为按 `seq` 从 MySQL 回放，事件不丢。\n\nPOC 已知边界（生产需补）：文件归属仅绑定租户，尚未绑定项目；除建任务外的内部读取接口依赖内网可信，未逐请求校验租户。\n\n主要错误码：GW_BAD_REQUEST / GW_BAD_JSON / GW_INVALID_FILENAME / GW_FILE_TOO_LARGE / GW_FILE_FORBIDDEN / GW_FILE_OWNER_WRITE_FAILED / GW_PAYLOAD_TOO_LARGE / GW_TENANT_MISMATCH / GW_PROJECT_FORBIDDEN / GW_TOOL_NOT_ALLOWED / GW_AGENT_PROFILE_UNKNOWN / GW_INVALID_DEADLINE / GW_QUOTA_EXCEEDED / GW_TOOL_QUOTA_EXCEEDED / GW_TASK_NOT_FOUND / GW_TASK_TERMINAL / GW_APPROVAL_NOT_FOUND / GW_SESSION_NOT_FOUND / GW_TASK_TIMEOUT / GW_RECOVERED_ORPHAN / GW_DB_UNAVAILABLE / GW_DSH_QUEUE_TIMEOUT / GW_DSH_STARTUP_TIMEOUT / GW_DSH_SPAWN_FAILED / GW_DSH_HANDSHAKE_FAILED / GW_DSH_PROCESS_EXITED / GW_UPSTREAM_ERROR / GW_UNREACHABLE / SANDBOX_INVALID_FILE_ID / SANDBOX_FILE_NOT_FOUND。"
+    "description": "INLOE 招采数字员工可行性 POC 的接口契约。\n\n包含两层：\n1. `/internal/**`：DSH 集成网关内部 API（Node，默认 8090），供 Java 业务侧调用。\n2. `/api/tasks/**`：Java 业务 API（默认 8080），供前端/业务系统调用，负责权限、落库、审批审计与事件投影。\n\n统一约定：\n- 任务状态为九态封闭状态机：CREATED → AUTHORIZED → QUEUED → RUNNING ⇄ WAITING_APPROVAL → COMPLETED，另有 FAILED / CANCELLED / TIMEOUT 终态；终态不可迁出，迟到结果被丢弃。\n- 建任务 `clientRequestId` 幂等；审批 `approvalId` 幂等；重复请求返回 `replayed: true`。\n- 错误统一为 `{\"error\":{\"code\",\"message\"}}`，HTTP 状态码随错误语义返回。\n- 事件流 `seq` 单调连续，支持 `Last-Event-ID` 续传；事件体不含模型思维链。\n- 任务超时：建任务可传 `context.deadlineAt`（ISO 8601，须晚于当前且不超过 24h），否则按 `INLOE_TASK_TIMEOUT_MS`（默认 300s）；到期转 `TIMEOUT` 并在途审批自动拒绝。每任务独立 DSH 子进程，超时/取消先拒绝未决审批并落终态，再 `SIGTERM` 终止所属进程，3s 未退出升级 `SIGKILL`；迟到事件、审批帧与结果文件全部丢弃，`gw_task_execution.cancel_requested_at/process_exited_at/exit_code` 记录真实取消时延。网关重启时扫描未终结任务：QUEUED 未过期则重新入队、过期转 TIMEOUT；RUNNING 与待审批任务转 FAILED（GW_RECOVERED_ORPHAN），不自动重跑。\n- 进程池：`INLOE_DSH_MAX_PROCESSES`（默认 8）、`INLOE_DSH_MAX_PROCESSES_PER_TENANT`（默认 4）限制并发，超出 FIFO 排队；`INLOE_DSH_QUEUE_TIMEOUT_MS`（默认 30s）排队超时任务失败并标记 `GW_QUEUE_TIMEOUT`（进程池内部 `GW_DSH_QUEUE_TIMEOUT` 统一映射）；启动失败/握手超时/异常退出映射 GW_DSH_SPAWN_FAILED / GW_DSH_STARTUP_TIMEOUT / GW_DSH_HANDSHAKE_FAILED / GW_DSH_PROCESS_EXITED。\n- 配额：租户活跃任务超限返回 429 `GW_QUOTA_EXCEEDED`（按 `gw_task` 非终态计数，多副本口径一致）；单任务工具调用超限报 `GW_TOOL_QUOTA_EXCEEDED`。\n- 状态外置故障：`INLOE_STATE_STORE=mysql` 时数据库不可用返回 503 `GW_DB_UNAVAILABLE`（不静默成功）；Redis 仅做实时通知，不可用时降级为按 `seq` 从 MySQL 回放，事件不丢。\n\nPOC 已知边界（生产需补）：文件归属仅绑定租户，尚未绑定项目；除建任务外的内部读取接口依赖内网可信，未逐请求校验租户。\n\n主要错误码：GW_BAD_REQUEST / GW_BAD_JSON / GW_INVALID_FILENAME / GW_FILE_TOO_LARGE / GW_FILE_FORBIDDEN / GW_FILE_OWNER_WRITE_FAILED / GW_PAYLOAD_TOO_LARGE / GW_TENANT_MISMATCH / GW_PROJECT_FORBIDDEN / GW_TOOL_NOT_ALLOWED / GW_AGENT_PROFILE_UNKNOWN / GW_INVALID_DEADLINE / GW_QUOTA_EXCEEDED / GW_TOOL_QUOTA_EXCEEDED / GW_TASK_NOT_FOUND / GW_STATE_CONFLICT / GW_TASK_TERMINAL / GW_APPROVAL_NOT_FOUND / GW_SESSION_NOT_FOUND / GW_TASK_TIMEOUT / GW_QUEUE_TIMEOUT / GW_RECOVERED_ORPHAN / GW_DB_UNAVAILABLE / GW_DSH_QUEUE_TIMEOUT / GW_DSH_STARTUP_TIMEOUT / GW_DSH_SPAWN_FAILED / GW_DSH_HANDSHAKE_FAILED / GW_DSH_PROCESS_EXITED / GW_UPSTREAM_ERROR / GW_UNREACHABLE / SANDBOX_INVALID_FILE_ID / SANDBOX_FILE_NOT_FOUND。"
   },
   "servers": [
     {
@@ -59,8 +59,49 @@
                 },
                 "example": {
                   "ok": true,
+                  "instanceId": "gateway-7c9f5b8d4-x2k9p",
+                  "replica": "gateway-7c9f5b8d4-x2k9p",
                   "runtime": "dsh",
-                  "tasks": 0
+                  "stateStore": "mysql",
+                  "draining": false,
+                  "tasks": 1,
+                  "processes": {
+                    "active": 1,
+                    "queued": 0,
+                    "max": 8
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/readyz": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "operationId": "getReady",
+        "summary": "网关就绪检查（K8s readinessProbe）",
+        "description": "检查 MySQL、Redis、进程池与排空标记。SIGTERM 后先置 draining，本接口立即返回 503，K8s 停止转发新流量。",
+        "responses": {
+          "200": {
+            "description": "可接收流量",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadyResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未就绪或正在排空",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadyResponse"
                 }
               }
             }
@@ -309,7 +350,7 @@
         ],
         "operationId": "cancelTask",
         "summary": "取消任务",
-        "description": "非终态任务转 `CANCELLED`，并在进终态前自动拒绝所有未决审批（reviewer=system）。每任务独立 DSH 进程：排队中直接出队，运行中先 `SIGTERM`，3s 未退出升级 `SIGKILL`；取消后到达的事件、审批与结果文件被丢弃。已终态任务原样返回；终态后到达的审批请求返回 409 `GW_TASK_TERMINAL`。",
+        "description": "非终态任务转 `CANCELLED`，并在进终态前自动拒绝所有未决审批（reviewer=system）。每任务独立 DSH 进程：排队中直接出队，运行中先 `SIGTERM`，3s 未退出升级 `SIGKILL`；取消后到达的事件、审批与结果文件被丢弃。已终态任务原样返回；终态后到达的审批请求返回 409 `GW_TASK_TERMINAL`。多副本下可在任意副本调用：状态落 MySQL 后经 `gw:control` 通知任务持有副本终止其本地进程。 与完成/超时竞争时先到的终态生效，不覆盖已落库终态，必要时返回当前状态并带 `conflict: true`。",
         "parameters": [
           {
             "$ref": "#/components/parameters/TaskId"
@@ -349,7 +390,7 @@
         ],
         "operationId": "approveTask",
         "summary": "提交审批",
-        "description": "对 WAITING_APPROVAL 任务提交审批。`approvalId` 幂等：已处理的审批重复提交返回 `replayed: true`。",
+        "description": "对 WAITING_APPROVAL 任务提交审批。`approvalId` 幂等：已处理的审批重复提交返回 `replayed: true`。多副本下可在任意副本调用：状态落 MySQL 后经 `gw:control` 唤醒任务持有副本的本地审批等待。 并发重复提交同一 `approvalId` 只生效一次，其余返回 `replayed: true`；与取消竞争时先到者决定终态，后到者返回 409 或当前状态。",
         "parameters": [
           {
             "$ref": "#/components/parameters/TaskId"
@@ -979,7 +1020,7 @@
         }
       },
       "Conflict": {
-        "description": "状态冲突（STATE_ILLEGAL / GW_TASK_TERMINAL）",
+        "description": "状态冲突（GW_STATE_CONFLICT / GW_TASK_TERMINAL）。并发审批、审批与取消竞争时先到者生效，后到者返回 409 或当前状态，不覆盖已落库终态。",
         "content": {
           "application/json": {
             "schema": {
@@ -987,8 +1028,8 @@
             },
             "example": {
               "error": {
-                "code": "STATE_ILLEGAL",
-                "message": "非法状态迁移 TIMEOUT -> WAITING_APPROVAL"
+                "code": "GW_STATE_CONFLICT",
+                "message": "状态冲突：非法迁移 TIMEOUT -> WAITING_APPROVAL"
               }
             }
           }
@@ -1135,12 +1176,20 @@
         "type": "object",
         "required": [
           "ok",
-          "runtime",
-          "tasks"
+          "runtime"
         ],
         "properties": {
           "ok": {
             "type": "boolean"
+          },
+          "instanceId": {
+            "type": "string",
+            "description": "副本实例标识；多副本时用于定位任务归属"
+          },
+          "replica": {
+            "type": "string",
+            "nullable": true,
+            "description": "Pod/主机名"
           },
           "runtime": {
             "type": "string",
@@ -1149,10 +1198,120 @@
               "dsh"
             ]
           },
+          "stateStore": {
+            "type": "string",
+            "enum": [
+              "memory",
+              "mysql"
+            ]
+          },
+          "draining": {
+            "type": "boolean",
+            "description": "收到 SIGTERM 后为 true"
+          },
           "tasks": {
             "type": "integer",
             "minimum": 0,
-            "description": "网关内存中的任务总数"
+            "nullable": true,
+            "description": "任务总数；数据库不可用时为 null（存活探针不因 DB 故障重启）"
+          },
+          "processes": {
+            "type": "object",
+            "nullable": true,
+            "description": "当前运行时进程池统计；mock 运行时为 null",
+            "properties": {
+              "active": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "queued": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "max": {
+                "type": "integer",
+                "minimum": 0,
+                "nullable": true
+              },
+              "byTenant": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "dbError": {
+            "type": "string",
+            "nullable": true,
+            "description": "healthz 读取任务数失败时的错误码"
+          }
+        }
+      },
+      "ReadyResponse": {
+        "type": "object",
+        "required": [
+          "ok",
+          "checks"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "instanceId": {
+            "type": "string"
+          },
+          "replica": {
+            "type": "string",
+            "nullable": true
+          },
+          "draining": {
+            "type": "boolean"
+          },
+          "checks": {
+            "type": "object",
+            "required": [
+              "draining",
+              "recovered",
+              "db",
+              "redis",
+              "pool"
+            ],
+            "properties": {
+              "draining": {
+                "type": "boolean",
+                "description": "未排空时为 true"
+              },
+              "recovered": {
+                "type": "boolean",
+                "description": "启动恢复已完成"
+              },
+              "db": {
+                "type": "boolean"
+              },
+              "redis": {
+                "oneOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "string",
+                    "enum": [
+                      "disabled"
+                    ]
+                  }
+                ]
+              },
+              "pool": {
+                "type": "boolean"
+              },
+              "dbError": {
+                "type": "string"
+              },
+              "redisError": {
+                "type": "string"
+              }
+            }
           }
         }
       },
@@ -1624,7 +1783,7 @@
           "errorCode": {
             "type": "string",
             "nullable": true,
-            "description": "终态失败/超时错误码，如 GW_TASK_TIMEOUT；网关重启导致 RUNNING/待审批任务无法恢复时为 GW_RECOVERED_ORPHAN"
+            "description": "终态失败/超时错误码，如 GW_TASK_TIMEOUT；进程池排队超时为 GW_QUEUE_TIMEOUT；网关重启导致 RUNNING/待审批任务无法恢复时为 GW_RECOVERED_ORPHAN"
           },
           "result": {
             "nullable": true,

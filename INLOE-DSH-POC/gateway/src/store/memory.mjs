@@ -117,6 +117,9 @@ export class MemoryTaskRepository {
     const approval = task.approvals.find((a) => a.approvalId === approvalId);
     if (!approval) throw new GatewayError('GW_APPROVAL_NOT_FOUND', 404, `审批不存在：${approvalId}`);
     if (approval.resolved) return { approval: clone(approval), replayed: true, events: [] };
+    if (isTerminal(task.state)) {
+      throw new GatewayError('GW_TASK_TERMINAL', 409, `任务已进入终态 ${task.state}，拒绝迟到的审批`);
+    }
     approval.resolved = true;
     approval.decision = decision;
     approval.reviewerId = reviewerId ?? 'unknown';
@@ -163,6 +166,40 @@ export class MemoryTaskRepository {
     return [...this.tasks.values()].filter((t) => ACTIVE.includes(t.state)).map(clone);
   }
 
+  async countActive(tenantId) {
+    let count = 0;
+    for (const t of this.tasks.values()) {
+      if (t.tenantId === tenantId && !isTerminal(t.state)) count += 1;
+    }
+    return count;
+  }
+
+  async claimTask(taskId, instanceId, { at = this.now().toISOString(), staleBefore = null } = {}) {
+    const task = this.#raw(taskId);
+    if (isTerminal(task.state)) return false;
+    const owned = task.ownerInstanceId;
+    const heartbeat = task.ownerHeartbeatAt ? Date.parse(task.ownerHeartbeatAt) : NaN;
+    const stale = !owned || !Number.isFinite(heartbeat) || (staleBefore != null && heartbeat < Date.parse(staleBefore));
+    if (!stale && owned !== instanceId) return false;
+    task.ownerInstanceId = instanceId;
+    task.ownerHeartbeatAt = at;
+    return true;
+  }
+
+  async touchTaskOwners(instanceId, at = this.now().toISOString()) {
+    let touched = 0;
+    for (const task of this.tasks.values()) {
+      if (task.ownerInstanceId !== instanceId || isTerminal(task.state)) continue;
+      task.ownerHeartbeatAt = at;
+      touched += 1;
+    }
+    return touched;
+  }
+
+  async ping() {
+    return true;
+  }
+
   async startExecution(execution) {
     this.executions.set(execution.executionId, clone(execution));
     return clone(execution);
@@ -195,10 +232,12 @@ export class MemoryTaskRepository {
     return execution ? clone(execution) : null;
   }
 
-  async closeOpenExecutions(at = this.now().toISOString()) {
+  async closeOpenExecutions(at = this.now().toISOString(), { taskIds = null } = {}) {
     let closed = 0;
+    const filter = taskIds ? new Set(taskIds) : null;
     for (const execution of this.executions.values()) {
       if (execution.endedAt) continue;
+      if (filter && !filter.has(execution.taskId)) continue;
       Object.assign(execution, { endedAt: at, exitCode: -1, processExitedAt: at });
       closed += 1;
     }

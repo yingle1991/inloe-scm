@@ -51,7 +51,7 @@ export function request({ socketPath, host, port, method = 'GET', path: p = '/',
 }
 
 /** 打开 SSE 流；返回 { req, close } */
-export function openSse({ socketPath, host, port, path: p, headers = {}, onEvent }) {
+export function openSse({ socketPath, host, port, path: p, headers = {}, onEvent, onClose }) {
   const req = http.request(
     { ...connOf({ socketPath, host, port }), method: 'GET', path: p, headers: { accept: 'text/event-stream', ...headers } },
     (res) => {
@@ -72,6 +72,7 @@ export function openSse({ socketPath, host, port, path: p, headers = {}, onEvent
           }
         }
       });
+      res.on('close', () => onClose?.());
     },
   );
   req.on('error', () => {});

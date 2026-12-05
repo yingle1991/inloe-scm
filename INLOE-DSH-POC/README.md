@@ -19,14 +19,15 @@ INLOE-DSH-POC/
 │   ├── src/runtime/dshProcess.mjs 单任务 DSH 子进程（stdio JSON-RPC、审批/事件单路由）
 │   ├── src/runtime/dshPool.mjs 有界进程池（全局/租户上限、排队、超时、取消）
 │   ├── src/scope.mjs         任务文件作用域（scope 文件 + 入队前文件校验）
-│   ├── test/                 契约 + 沙箱 + 超时/配额 + 取消链路 + 上传归属 + 补偿 + 事件回放/跨实例 + OpenAPI 漂移测试（UDS 真实 HTTP 层）
+│   ├── test/                 契约 + 沙箱 + 超时/配额 + 取消链路 + 多副本归属/控制面 + 事件回放 + OpenAPI 漂移测试（UDS 真实 HTTP 层）
 │   └── scripts/e2e.mjs       端到端链路脚本（probe-tool.mjs 验证插件树工具）
 ├── plugins/inloe-demo-plugin/ 演示插件（T1/T1/T3 三个工具 + src/sandbox.mjs 路径围栏）
 ├── plugins/inloe-dsh-plugin/  DSH 插件树挂载版（cordis 插件，真实轮次调用）
 ├── api/                      Spring Boot 业务主系统（JDK 17，Tika 抽取 PDF/Word）
 ├── dsh-runtime/              官方 @deepseek-ai/dsh 安装目录（已安装 0.2.2-rc.5）
 ├── db/schema.sql             POC 表集（MySQL 8.0）
-├── deploy/                   Docker Compose 与 Dockerfile
+├── db/migrations/            增量迁移（运行态表、任务归属）
+├── deploy/                   Docker Compose、Dockerfile 与 k8s/ 双副本骨架
 ├── docs/openapi.json         OpenAPI 3.0.3 契约（网关内部 API + Java 对外 API）
 └── docs/POC-验证报告.md       实测记录与验收对照
 ```
@@ -47,7 +48,7 @@ INLOE-DSH-POC/
 ```bash
 cd gateway
 npm install       # mysql2（默认内存模式不加载）
-npm test          # 67 项通过；MySQL/Redis 集成用例默认跳过（总计 74）
+npm test          # 83 项通过；MySQL/Redis 集成用例默认跳过（总计 95）
 # MySQL/事件用例（可选）：INLOE_TEST_MYSQL=1 INLOE_DB_PASSWORD=... node --test test/persistence.test.mjs test/event-replay.test.mjs
 # 再加 Redis 跨副本：INLOE_TEST_REDIS_URL=redis://127.0.0.1:6379 ...
 npm run e2e       # 端到端链路（UDS）：上传 → 建任务 → SSE → 审批 → 结果
@@ -126,7 +127,57 @@ Redis 只广播 `{eventId, origin}`，订阅方按 `seq` 从 MySQL 补拉后推�
 - `WAITING_APPROVAL`：未决审批由 `system` 自动拒绝，任务转 `FAILED`（`GW_RECOVERED_ORPHAN`）；需要时由用户新建任务。
 - 遗留 `gw_task_execution` 未关闭记录按异常退出关闭（`exit_code=-1`）；`INLOE_RESULT_ROOT` 下原子写残留的 `.<name>.<pid>.<hex>.tmp` 会被清理。
 
-恢复动作写 `TASK_STATE_CHANGED`（重新入队，`reason=GATEWAY_RESTART_REQUEUED`）或 `ERROR_RAISED`，可经 SSE/`format=json` 回放。多副本滚动发布时只能由一个副本开启恢复扫描；跨实例任务归属由后续 C1/C3 的租约机制处理。
+恢复动作写 `TASK_STATE_CHANGED`（重新入队，`reason=GATEWAY_RESTART_REQUEUED`）或 `ERROR_RAISED`，可经 SSE/`format=json` 回放。
+
+### 4.3 多副本（W2-C1）
+
+`gw_task` 记录 `owner_instance_id` / `owner_heartbeat_at`。副本创建或接管任务时原子认领，运行期间按 `INLOE_OWNER_LEASE_MS`（默认 30s）心跳续约；启动恢复与周期扫描只接管无主或心跳过期的任务，心跳新鲜的远端任务直接跳过，因此两个副本可以同时开启恢复而不会互抢。
+
+审批/取消可落在任意副本：状态、审批与事件先写 MySQL，再由 `gw:control` 控制频道通知任务持有副本，唤醒其本地审批等待或终止其 DSH 子进程。SSE 仍由 Redis 任务频道触发、按 `seq` 从 MySQL 回放，断线重连无空洞。
+
+- `/readyz`：检查恢复完成、MySQL、Redis 与进程池；`SIGTERM` 先置 draining，就绪立即失败，再关闭监听与运行进程。
+- `/healthz`：返回 `instanceId`、Pod 名、运行时进程数（active/queued/max）与存储模式。
+- `deploy/k8s/gateway.yaml`：2 副本 Deployment、Service、ConfigMap、Secret 引用、PDB、readiness/liveness 与滚动更新策略；`data` 卷需 ReadWriteMany。
+
+```bash
+export INLOE_INSTANCE_ID=gateway-a       # 每副本唯一；K8s 用 Pod 名注入
+export INLOE_OWNER_LEASE_MS=30000        # 归属租约
+export INLOE_RECOVER_ON_START=1          # 启动接管 + 周期孤儿扫描
+export INLOE_DRAIN_TIMEOUT_MS=30000      # SIGTERM 后等待在途任务的上限
+```
+
+注意：内存仓储只适合单副本；多副本必须 `INLOE_STATE_STORE=mysql` 并配置 `INLOE_REDIS_URL`。
+
+### 4.4 幂等与并发控制（W2-C2）
+
+- 状态迁移统一走行锁（`SELECT ... FOR UPDATE`）+ `version` 条件更新；冲突返回 409 `GW_STATE_CONFLICT` 或当前状态，不覆盖已落库终态。
+- 同一 `approvalId` 并发提交只生效一次：审批行锁保证只有首个请求写入决策与事件，其余返回 `replayed: true`；任务已终态时未决审批返回 409 `GW_TASK_TERMINAL`，已决审批仍按幂等回放。
+- 审批与取消/完成竞争：先到者决定终态；后到的取消返回当前状态（`conflict: true`），后到的审批返回 409 或当前状态，不会出现 `COMPLETED → CANCELLED`。
+- 并发建任务由 `uk_gw_task_request (tenant_id, client_request_id)` 兜底：只有一个请求真正入队，其余读取已有任务返回 `replayed: true`，且不在非持有副本重复挂超时。
+- 测试：`test/concurrency.test.mjs` 覆盖双副本 100 并发重复审批、审批/取消竞争、同幂等键并发建任务；真实 MySQL 用例验证 50 并发审批与双仓储建任务只生效一次。
+
+### 4.5 滚动发布与摘流（W2-C3）
+
+- `SIGTERM`/`SIGINT` 后先置 draining：`/readyz` 立即失败，新建任务返回 503 `GW_DRAINING`；`/healthz` 仍 200 并标记 `draining`。
+- 排空不取消任务：`waitForIdle` 等待本副本持有的未终结任务，超时（`INLOE_DRAIN_TIMEOUT_MS`，默认 20000ms）后终止本地运行进程；排队任务留在 MySQL 由其他副本按租约接管。
+- 随后关闭 SSE 长连接并 `server.close()`，有强制退出兜底；持有副本失联超过 `INLOE_OWNER_LEASE_MS` 的任务由恢复扫描收敛为 `FAILED`/`GW_RECOVERED_ORPHAN`。
+- K8s：`deploy/k8s/gateway.yaml` 配 `maxUnavailable: 0`/`maxSurge: 1`、`terminationGracePeriodSeconds: 60`、`preStop`、`/readyz` 探针、PDB `minAvailable: 1` 与 `INLOE_DRAIN_TIMEOUT_MS=30000`。
+- 演练：`npm run drill:c3` 起双副本跑 8 并发任务，期间 SIGTERM 滚动重启、SSE 断线重连、`kill -9` 持有副本；实测丢任务 0、重复审批 0、SSE 缺口 0、接管 4.8s。报告见 [docs/W2-C3-演练报告.md](docs/W2-C3-演练报告.md)。
+
+### 4.6 超时、排队与共享配额（W2-B3）
+
+- 租户活跃数改为 `gw_task` 非终态计数（`countActive`），不再依赖实例内存；双副本看到同一口径，不出现双倍配额。
+- 单租户并发默认 4（M0 推荐值）：建任务时活跃数达上限返回 429 `GW_QUOTA_EXCEEDED`；全局与单租户进程并发仍由进程池控制，超出 FIFO 排队。
+- 进程池排队超时（`INLOE_DSH_QUEUE_TIMEOUT_MS`，默认 30s）对外统一为 `GW_QUEUE_TIMEOUT`：任务 `FAILED`，`ERROR_RAISED` 携带该码，不泄漏内部 `GW_DSH_QUEUE_TIMEOUT`。
+- 任务级 `deadlineAt` 与默认超时随 `timeoutAt` 落库，重启恢复时按原截止时间重建，超时走 B2 的取消链路。
+- 测试：`test/quota-shared.test.mjs` 覆盖双副本共享计数、默认上限、排队超时映射与真实 MySQL 双仓储用例。
+
+### 4.7 崩溃隔离与并发压测（W2-B4）
+
+- 子进程 `SIGKILL` 只把所属任务置 `FAILED GW_DSH_PROCESS_EXITED`，进程池补位，其他任务继续；测试见 `test/crash-isolation.test.mjs`。
+- 压测脚本：`npm run load-test -- --concurrency=16 --duration=30m --cancel-ratio=0.1 --tenants=2 --per-tenant=4`，拉起真实网关 + fake DSH，输出成功率、P50/P95、取消时延、网关/子进程 RSS、僵尸进程与冷启动。
+- 本地 45s 冒烟：8 并发 0 失败、P95 368ms、取消 P95 52ms；16 并发双租户 0 失败、P95 1035ms、取消 P95 52ms、僵尸 0；单子进程约 46MB，网关 105–120MB。
+- 报告（含 30min 命令、池与内存建议、成本测算模板）见 [docs/W2-压测报告.md](docs/W2-压测报告.md)。真实 DSH 冒烟需运行环境注入 `DEEPSEEK_API_KEY`，不落盘。
 
 ## 5. 内部 API
 
@@ -138,6 +189,8 @@ Redis 只广播 `{eventId, origin}`，订阅方按 `seq` 从 MySQL 补拉后推�
 | /internal/agent/tasks/{id}/cancel | POST | 取消 |
 | /internal/agent/tasks/{id}/approve | POST | 提交审批，`approvalId` 幂等 |
 | /internal/agent/sessions/{id} | GET | 会话元信息 |
+| /healthz | GET | 存活检查：实例 ID、Pod 名、进程数 |
+| /readyz | GET | 就绪检查：恢复完成、MySQL、Redis、进程池、draining |
 | /internal/agent/tasks/{id}/events | GET | SSE 事件流，支持 `Last-Event-ID`/`afterSeq`；`format=json&afterSeq=N` 返回补拉快照 |
 
 调用方身份通过 `x-inloe-tenant` 头传递，与请求体 `tenantId` 不一致直接 403。
@@ -152,7 +205,7 @@ Redis 只广播 `{eventId, origin}`，订阅方按 `seq` 从 MySQL 补拉后推�
 
 任务级超时：建任务可传 `context.deadlineAt`（必须是未来时间、距当前不超过 `INLOE_MAX_DEADLINE_MS`，默认 24h），未传则按 `INLOE_TASK_TIMEOUT_MS`（默认 300s）计时。到期后 `QUEUED/RUNNING/WAITING_APPROVAL` 均可转 `TIMEOUT`，在途审批自动拒绝；W2-B1 起每任务独立进程，超时只终止该任务的子进程（排队中的任务直接出队），迟到结果与迟到审批帧被丢弃。
 
-配额：租户未终结任务数超过 `INLOE_MAX_ACTIVE_TASKS_PER_TENANT`（默认 8）时建任务返回 429 `GW_QUOTA_EXCEEDED`；单任务工具调用超过 `INLOE_MAX_TOOL_CALLS_PER_TASK`（默认 16）时报 `GW_TOOL_QUOTA_EXCEEDED`（网关 ctx 与 DSH 插件树双处计数）。
+配额：租户未终结任务数超过 `INLOE_MAX_ACTIVE_TASKS_PER_TENANT`（默认 4，M0 推荐值）时建任务返回 429 `GW_QUOTA_EXCEEDED`；活跃数按 `gw_task` 非终态计数，多副本口径一致、不翻倍。单任务工具调用超过 `INLOE_MAX_TOOL_CALLS_PER_TASK`（默认 16）时报 `GW_TOOL_QUOTA_EXCEEDED`（网关 ctx 与 DSH 插件树双处计数）。进程池排队超过 `INLOE_DSH_QUEUE_TIMEOUT_MS` 的任务失败并标记 `GW_QUEUE_TIMEOUT`。
 
 ## 7. 业务侧与数据库
 

@@ -1,0 +1,171 @@
+# W2-C1 网关双副本部署骨架
+# 前置：
+#   1) 已执行 db/schema.sql 与 db/migrations/20261205_cluster_owner.sql；
+#   2) 创建 Secret（示例，勿把口令写入仓库）：
+#      kubectl -n inloe create secret generic inloe-gateway-secrets \
+#        --from-literal=mysql-root-password='***' \
+#        --from-literal=deepseek-api-key='***'
+#   3) data 卷需 ReadWriteMany（NFS/CephFS 等），否则两副本看不到彼此的输入文件和结果文件。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: inloe-gateway-config
+  namespace: inloe
+  labels:
+    app.kubernetes.io/name: inloe-gateway
+data:
+  PORT: "8090"
+  NODE_ENV: production
+  INLOE_RUNTIME: dsh
+  INLOE_STATE_STORE: mysql
+  INLOE_DB_HOST: mysql.inloe.svc.cluster.local
+  INLOE_DB_PORT: "3306"
+  INLOE_DB_NAME: inloe
+  INLOE_DB_USER: root
+  INLOE_REDIS_URL: redis://redis.inloe.svc.cluster.local:6379
+  INLOE_RECOVER_ON_START: "1"
+  INLOE_OWNER_LEASE_MS: "30000"
+  INLOE_DRAIN_TIMEOUT_MS: "30000"
+  INLOE_DSH_MAX_PROCESSES: "8"
+  INLOE_DSH_MAX_PROCESSES_PER_TENANT: "4"
+  INLOE_STORAGE_ROOT: /data/files
+  INLOE_RESULT_ROOT: /data/results
+  DSH_PROVIDER: deepseek-official
+  DSH_MODEL: deepseek-flash
+  DSH_BIN: /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js
+  DSH_HOME: /opt/dsh/.dsh-home
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: inloe-gateway-data
+  namespace: inloe
+spec:
+  accessModes: ["ReadWriteMany"]
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inloe-gateway
+  namespace: inloe
+  labels:
+    app.kubernetes.io/name: inloe-gateway
+spec:
+  replicas: 2
+  minReadySeconds: 5
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: inloe-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: inloe-gateway
+    spec:
+      terminationGracePeriodSeconds: 60
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: inloe-gateway
+      containers:
+        - name: gateway
+          image: inloe-gateway:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8090
+          envFrom:
+            - configMapRef:
+                name: inloe-gateway-config
+          env:
+            - name: INLOE_INSTANCE_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: HOSTNAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: INLOE_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: inloe-gateway-secrets
+                  key: mysql-root-password
+            - name: DEEPSEEK_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: inloe-gateway-secrets
+                  key: deepseek-api-key
+                  optional: true
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 5"]
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: inloe-gateway-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: inloe-gateway
+  namespace: inloe
+  labels:
+    app.kubernetes.io/name: inloe-gateway
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: inloe-gateway
+  ports:
+    - name: http
+      port: 8090
+      targetPort: http
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: inloe-gateway
+  namespace: inloe
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: inloe-gateway

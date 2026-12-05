@@ -65,7 +65,10 @@ test('状态机：合法迁移通过，非法迁移被拒', () => {
   assert.equal(canTransition(S.CREATED, S.AUTHORIZED), true);
   assert.equal(canTransition(S.CREATED, S.RUNNING), false);
   assert.equal(canTransition(S.COMPLETED, S.RUNNING), false);
-  assert.throws(() => assertTransition(S.COMPLETED, S.RUNNING), /非法状态迁移/);
+  assert.throws(
+    () => assertTransition(S.COMPLETED, S.RUNNING),
+    (err) => err.code === 'GW_STATE_CONFLICT' && /非法迁移/.test(err.message),
+  );
 });
 
 test('边界：租户不一致返回 403 GW_TENANT_MISMATCH', async (t) => {

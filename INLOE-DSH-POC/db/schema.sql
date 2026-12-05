@@ -227,12 +227,15 @@ CREATE TABLE IF NOT EXISTS gw_task (
   result            JSON         NULL COMMENT '结构化结果',
   error_code        VARCHAR(48)  NULL,
   session_ref       VARCHAR(64)  NULL COMMENT 'DSH 会话引用',
+  owner_instance_id VARCHAR(64)  NULL COMMENT '当前持有副本；多副本恢复按租约判断',
+  owner_heartbeat_at DATETIME(3) NULL COMMENT '持有副本最近心跳；过期视为孤儿',
   version           BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '乐观锁版本',
   created_at        DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at        DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   PRIMARY KEY (task_id),
   UNIQUE KEY uk_gw_task_request (tenant_id, client_request_id),
   KEY idx_gw_task_state (state, updated_at),
+  KEY idx_gw_task_owner (owner_instance_id, owner_heartbeat_at),
   KEY idx_gw_task_board (tenant_id, project_id, state, state_changed_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
   COMMENT='网关运行态任务';

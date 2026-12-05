@@ -13,6 +13,7 @@ const SPEC_URL = new URL('../../docs/openapi.json', import.meta.url);
 // 与 server.mjs / TaskController 的路由表一一对应；新增路由时同步维护
 const EXPECTED_OPERATIONS = [
   'get /healthz',
+  'get /readyz',
   'post /internal/files',
   'post /internal/agent/tasks',
   'get /internal/agent/tasks/{taskId}',

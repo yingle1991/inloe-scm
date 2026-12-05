@@ -135,6 +135,49 @@ test('MySQL 仓储：幂等建任务、原子迁移、审批/结果落库并可�
   assert.equal(latest.state, 'AUTHORIZED');
 });
 
+test('MySQL 仓储：任务归属原子认领、心跳续约与按任务关闭执行记录', { skip: !ENABLED }, async (t) => {
+  const repository = new MySqlTaskRepository({ env });
+  const ids = [task().taskId, task().taskId];
+  t.after(async () => {
+    await cleanup(ids);
+    await repository.close();
+  });
+
+  const created = await repository.createTask(task({ taskId: ids[0] }));
+  assert.equal(created.task.ownerInstanceId, null);
+  await repository.transition(ids[0], 'AUTHORIZED');
+  await repository.transition(ids[0], 'QUEUED');
+  const now = new Date().toISOString();
+  assert.equal(await repository.claimTask(ids[0], 'inst-a', { at: now }), true);
+  let stored = await repository.getTask(ids[0]);
+  assert.equal(stored.ownerInstanceId, 'inst-a');
+  assert.ok(stored.ownerHeartbeatAt);
+
+  // 心跳新鲜时其他副本不能抢
+  assert.equal(
+    await repository.claimTask(ids[0], 'inst-b', { at: now, staleBefore: new Date(Date.now() - 60000).toISOString() }),
+    false,
+  );
+  // 心跳过期后允许接管
+  const staleBefore = new Date(Date.parse(now) + 1000).toISOString();
+  assert.equal(await repository.claimTask(ids[0], 'inst-b', { at: now, staleBefore }), true);
+  stored = await repository.getTask(ids[0]);
+  assert.equal(stored.ownerInstanceId, 'inst-b');
+
+  await repository.touchTaskOwners('inst-b', new Date(Date.parse(now) + 2000).toISOString());
+  stored = await repository.getTask(ids[0]);
+  assert.equal(Date.parse(stored.ownerHeartbeatAt), Date.parse(now) + 2000);
+
+  // 执行记录关闭必须限定任务，避免多副本误伤
+  await repository.createTask(task({ taskId: ids[1] }));
+  await repository.startExecution({ executionId: `exec_c1_${randomUUID().slice(0, 8)}`, taskId: ids[0], runtime: 'mock', startedAt: now });
+  await repository.startExecution({ executionId: `exec_c1_${randomUUID().slice(0, 8)}`, taskId: ids[1], runtime: 'mock', startedAt: now });
+  assert.equal(await repository.closeOpenExecutions(now, { taskIds: [ids[0]] }), 1);
+  assert.equal(await repository.closeOpenExecutions(now, { taskIds: [ids[0]] }), 0);
+  assert.equal(await repository.closeOpenExecutions(now, { taskIds: [ids[1]] }), 1);
+  assert.equal(await repository.ping(), true);
+});
+
 test('MySQL 仓储：未终结任务扫描与遗留执行记录关闭', { skip: !ENABLED }, async (t) => {
   const repository = new MySqlTaskRepository({ env });
   const createdIds = [];

@@ -48,6 +48,8 @@ function mapTask(row) {
     result: parseJson(row.result),
     errorCode: row.error_code,
     sessionRef: row.session_ref,
+    ownerInstanceId: row.owner_instance_id ?? null,
+    ownerHeartbeatAt: toIso(row.owner_heartbeat_at),
     approvals: [],
     createdAt: toIso(row.created_at),
   };
@@ -144,17 +146,32 @@ export class MySqlTaskRepository {
     return event;
   }
 
+  // 连接/池通用读取：事务内复用当前连接，避免持锁事务再向连接池借连接导致自锁
+  async #loadTask(executor, taskId) {
+    const [rows] = await executor.execute('SELECT * FROM gw_task WHERE task_id = ?', [taskId]);
+    if (rows.length === 0) throw new GatewayError('GW_TASK_NOT_FOUND', 404, `任务不存在：${taskId}`);
+    const task = mapTask(rows[0]);
+    const [approvals] = await executor.execute(
+      'SELECT * FROM gw_task_approval WHERE task_id = ? ORDER BY requested_at ASC, approval_id ASC',
+      [taskId],
+    );
+    task.approvals = approvals.map(mapApproval);
+    return task;
+  }
+
   async createTask(task) {
     const pool = await this.#pool();
     const conn = await pool.getConnection();
+    let duplicate = null;
     try {
       await conn.beginTransaction();
       await conn.execute(
         `INSERT INTO gw_task
           (task_id, tenant_id, project_id, task_type, agent_profile, client_request_id, state,
            state_changed_at, approval_required, tool_allowlist, knowledge_scope, deadline_at,
-           timeout_at, tool_call_count, input, result, error_code, session_ref, version)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+           timeout_at, tool_call_count, input, result, error_code, session_ref,
+           owner_instance_id, owner_heartbeat_at, version)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
         [
           task.taskId,
           task.tenantId,
@@ -174,6 +191,8 @@ export class MySqlTaskRepository {
           task.result == null ? null : JSON.stringify(task.result),
           task.errorCode ?? null,
           task.sessionRef ?? null,
+          task.ownerInstanceId ?? null,
+          toSqlDate(task.ownerHeartbeatAt),
         ],
       );
       const event = await this.#appendEventTx(
@@ -184,30 +203,26 @@ export class MySqlTaskRepository {
         task.stateChangedAt,
       );
       await conn.commit();
-      return { task: await this.getTask(task.taskId), replayed: false, events: [event] };
+      return { task: await this.#loadTask(conn, task.taskId), replayed: false, events: [event] };
     } catch (err) {
       await conn.rollback().catch(() => {});
-      if (err.code === 'ER_DUP_ENTRY' && task.clientRequestId) {
-        const existing = await this.findByRequestId(task.tenantId, task.clientRequestId);
-        if (existing) return { task: existing, replayed: true, events: [] };
-      }
-      throw err;
+      if (err.code === 'ER_DUP_ENTRY' && task.clientRequestId) duplicate = err;
+      else throw err;
     } finally {
       conn.release();
     }
+    // 并发同幂等键：胜者提交前可能短暂不可见，释放连接后重试读取已有任务
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const existing = await this.findByRequestId(task.tenantId, task.clientRequestId);
+      if (existing) return { task: existing, replayed: true, events: [] };
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    throw duplicate;
   }
 
   async getTask(taskId) {
     const pool = await this.#pool();
-    const [rows] = await pool.execute('SELECT * FROM gw_task WHERE task_id = ?', [taskId]);
-    if (rows.length === 0) throw new GatewayError('GW_TASK_NOT_FOUND', 404, `任务不存在：${taskId}`);
-    const task = mapTask(rows[0]);
-    const [approvals] = await pool.execute(
-      'SELECT * FROM gw_task_approval WHERE task_id = ? ORDER BY requested_at ASC, approval_id ASC',
-      [taskId],
-    );
-    task.approvals = approvals.map(mapApproval);
-    return task;
+    return this.#loadTask(pool, taskId);
   }
 
   async findByRequestId(tenantId, clientRequestId) {
@@ -230,7 +245,7 @@ export class MySqlTaskRepository {
       const current = mapTask(rows[0]);
       if (isTerminal(current.state) && current.state === to) {
         await conn.commit();
-        return { task: await this.getTask(taskId), from: current.state, skipped: true, events: [] };
+        return { task: await this.#loadTask(conn, taskId), from: current.state, skipped: true, events: [] };
       }
       assertTransition(current.state, to);
 
@@ -258,7 +273,7 @@ export class MySqlTaskRepository {
       }
       const event = await this.#appendEventTx(conn, taskId, 'TASK_STATE_CHANGED', { from: current.state, to }, next.stateChangedAt);
       await conn.commit();
-      return { task: await this.getTask(taskId), from: current.state, skipped: false, events: [event] };
+      return { task: await this.#loadTask(conn, taskId), from: current.state, skipped: false, events: [event] };
     } catch (err) {
       await conn.rollback().catch(() => {});
       throw err;
@@ -277,7 +292,7 @@ export class MySqlTaskRepository {
       const current = mapTask(rows[0]);
       if (isTerminal(current.state)) {
         await conn.commit();
-        return { task: await this.getTask(taskId), from: current.state, skipped: true, events: [] };
+        return { task: await this.#loadTask(conn, taskId), from: current.state, skipped: true, events: [] };
       }
       const failed = result?.status === 'failed';
       const to = failed ? 'FAILED' : 'COMPLETED';
@@ -298,7 +313,7 @@ export class MySqlTaskRepository {
         await this.#appendEventTx(conn, taskId, 'RESULT_READY', result, at),
       ];
       await conn.commit();
-      return { task: await this.getTask(taskId), from: current.state, skipped: false, events };
+      return { task: await this.#loadTask(conn, taskId), from: current.state, skipped: false, events };
     } catch (err) {
       await conn.rollback().catch(() => {});
       throw err;
@@ -376,6 +391,9 @@ export class MySqlTaskRepository {
     const conn = await pool.getConnection();
     try {
       await conn.beginTransaction();
+      // 先锁任务行再锁审批行，与 addApproval/transition 的加锁顺序一致，避免并发死锁
+      const [tasks] = await conn.execute('SELECT state FROM gw_task WHERE task_id = ? FOR UPDATE', [taskId]);
+      if (tasks.length === 0) throw new GatewayError('GW_TASK_NOT_FOUND', 404, `任务不存在：${taskId}`);
       const [rows] = await conn.execute(
         'SELECT * FROM gw_task_approval WHERE approval_id = ? AND task_id = ? FOR UPDATE',
         [approvalId, taskId],
@@ -385,6 +403,9 @@ export class MySqlTaskRepository {
       if (current.status !== 'PENDING') {
         await conn.commit();
         return { approval: mapApproval(current), replayed: true, events: [] };
+      }
+      if (isTerminal(tasks[0].state)) {
+        throw new GatewayError('GW_TASK_TERMINAL', 409, `任务已进入终态 ${tasks[0].state}，拒绝迟到的审批`);
       }
       const status = decision === 'approve' ? 'APPROVED' : 'REJECTED';
       const reviewer = reviewerId ?? 'unknown';
@@ -493,6 +514,16 @@ export class MySqlTaskRepository {
     return rows.map(mapTask);
   }
 
+  async countActive(tenantId) {
+    const pool = await this.#pool();
+    const states = ['AUTHORIZED', 'QUEUED', 'RUNNING', 'WAITING_APPROVAL'];
+    const [rows] = await pool.execute(
+      `SELECT COUNT(*) AS count FROM gw_task WHERE tenant_id = ? AND state IN (${states.map(() => '?').join(',')})`,
+      [tenantId, ...states],
+    );
+    return Number(rows[0].count);
+  }
+
   async listUnfinished() {
     const pool = await this.#pool();
     const states = ['AUTHORIZED', 'QUEUED', 'RUNNING', 'WAITING_APPROVAL'];
@@ -510,6 +541,39 @@ export class MySqlTaskRepository {
     const byTask = new Map(tasks.map((t) => [t.taskId, t]));
     for (const row of approvals) byTask.get(row.task_id)?.approvals.push(mapApproval(row));
     return tasks;
+  }
+
+  // 原子认领：无主、自持或心跳过期的任务才可认领，避免滚动发布时副本互抢
+  async claimTask(taskId, instanceId, { at = this.now().toISOString(), staleBefore = null } = {}) {
+    const pool = await this.#pool();
+    const stale = staleBefore ?? new Date(Date.parse(at) - 30000).toISOString();
+    const [result] = await pool.execute(
+      `UPDATE gw_task
+          SET owner_instance_id = ?, owner_heartbeat_at = ?
+        WHERE task_id = ?
+          AND state IN ('AUTHORIZED', 'QUEUED', 'RUNNING', 'WAITING_APPROVAL')
+          AND (owner_instance_id IS NULL OR owner_instance_id = ? OR owner_heartbeat_at IS NULL OR owner_heartbeat_at < ?)`,
+      [instanceId, toSqlDate(at), taskId, instanceId, toSqlDate(stale)],
+    );
+    return result.affectedRows === 1;
+  }
+
+  async touchTaskOwners(instanceId, at = this.now().toISOString()) {
+    const pool = await this.#pool();
+    const [result] = await pool.execute(
+      `UPDATE gw_task
+          SET owner_heartbeat_at = ?
+        WHERE owner_instance_id = ?
+          AND state IN ('AUTHORIZED', 'QUEUED', 'RUNNING', 'WAITING_APPROVAL')`,
+      [toSqlDate(at), instanceId],
+    );
+    return result.affectedRows;
+  }
+
+  async ping() {
+    const pool = await this.#pool();
+    const [rows] = await pool.query('SELECT 1 AS ok');
+    return rows[0]?.ok === 1;
   }
 
   async startExecution({ executionId, taskId, sessionRef = null, runtime, pid = null, startedAt }) {
@@ -536,13 +600,17 @@ export class MySqlTaskRepository {
     return executionId;
   }
 
-  // 重启后无法确认原进程仍在执行：统一按异常退出关闭，避免留下“运行中”假象
-  async closeOpenExecutions(at = this.now().toISOString()) {
+  // 重启后无法确认原进程仍在执行：统一按异常退出关闭，避免留下“运行中”假象。
+  // 多副本恢复只关闭本副本接管任务对应的执行记录，不能碰其他副本仍在运行的任务。
+  async closeOpenExecutions(at = this.now().toISOString(), { taskIds = null } = {}) {
     const pool = await this.#pool();
+    if (taskIds && taskIds.length === 0) return 0;
+    const where = taskIds ? ` AND task_id IN (${taskIds.map(() => '?').join(',')})` : '';
+    const params = [toSqlDate(at), toSqlDate(at), ...(taskIds ?? [])];
     const [result] = await pool.execute(
       `UPDATE gw_task_execution SET ended_at = ?, exit_code = -1, process_exited_at = ?
-        WHERE ended_at IS NULL`,
-      [toSqlDate(at), toSqlDate(at)],
+        WHERE ended_at IS NULL${where}`,
+      params,
     );
     return result.affectedRows;
   }

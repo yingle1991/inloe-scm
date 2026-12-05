@@ -93,9 +93,10 @@ export function createGateway({
   ownersRoot = process.env.INLOE_FILE_OWNER_ROOT ?? path.resolve(process.cwd(), 'data/file-owners'),
   scopeRoot = process.env.INLOE_SCOPE_ROOT ?? path.resolve(process.cwd(), 'data/scopes'),
   taskTimeoutMs = positiveInt(process.env.INLOE_TASK_TIMEOUT_MS, 300000),
-  maxActiveTasksPerTenant = positiveInt(process.env.INLOE_MAX_ACTIVE_TASKS_PER_TENANT, 8),
+  maxActiveTasksPerTenant = positiveInt(process.env.INLOE_MAX_ACTIVE_TASKS_PER_TENANT, 4),
   maxToolCallsPerTask = positiveInt(process.env.INLOE_MAX_TOOL_CALLS_PER_TASK, 16),
   maxDeadlineMs = positiveInt(process.env.INLOE_MAX_DEADLINE_MS, DAY_MS),
+  ownerLeaseMs = positiveInt(process.env.INLOE_OWNER_LEASE_MS, 30000),
   stateStore = process.env.INLOE_STATE_STORE ?? 'memory',
   repository = null,
   dbEnv = process.env,
@@ -159,6 +160,79 @@ export function createGateway({
   const pendingApprovals = new Map();
   const executions = new Map();
   const taskScopes = new Map();
+  const sseClients = new Set();
+  let draining = false;
+  let ready = false;
+
+  const staleBefore = (now = Date.now()) => new Date(now - ownerLeaseMs).toISOString();
+  const ownershipOf = (task) => task?.ownerInstanceId ?? null;
+  const ownedBySelf = (task) => ownershipOf(task) === busInstanceId;
+  const ownedElsewhere = (task) => Boolean(ownershipOf(task)) && !ownedBySelf(task);
+  const isOwnershipFresh = (task, now = Date.now()) => {
+    if (!task.ownerHeartbeatAt) return false;
+    const at = Date.parse(task.ownerHeartbeatAt);
+    return Number.isFinite(at) && at >= now - ownerLeaseMs;
+  };
+
+  // 任务归属必须原子认领：空主、自持或心跳过期才成功，避免滚动发布时副本互抢
+  async function claimOwnership(taskId, at = new Date().toISOString()) {
+    return store.claimOwner(taskId, busInstanceId, { at, staleBefore: staleBefore(Date.parse(at)) });
+  }
+
+  async function wakeApproval(approvalId, decision, reviewerId, reason) {
+    const resolver = pendingApprovals.get(approvalId);
+    if (!resolver) return false;
+    pendingApprovals.delete(approvalId);
+    resolver({ decision, reviewerId, reason });
+    return true;
+  }
+
+  async function onControlMessage(message) {
+    try {
+      if (!message?.taskId) return;
+      if (message.type !== 'approval_resolved' && message.type !== 'cancel') return;
+      const task = await store.get(message.taskId);
+      if (!task || ownedElsewhere(task)) return;
+
+      if (message.type === 'approval_resolved') {
+        if (isTerminal(task.state)) return;
+        await wakeApproval(message.approvalId, message.decision, message.reviewerId, message.reason);
+        return;
+      }
+
+      for (const approval of task.approvals) {
+        if (!approval.resolved) {
+          await wakeApproval(approval.approvalId, 'reject', 'system', message.reason ?? '任务取消，自动拒绝');
+        }
+      }
+      // 审批可能已在发起取消的副本落库为拒绝，本地等待仍需唤醒，避免运行时悬挂
+      const known = new Set(task.approvals.map((a) => a.approvalId));
+      for (const approvalId of [...pendingApprovals.keys()]) {
+        if (known.has(approvalId)) {
+          await wakeApproval(approvalId, 'reject', 'system', message.reason ?? '任务取消，自动拒绝');
+        }
+      }
+      if (runtime.cancelTask) runtime.cancelTask(task.taskId, 'cancelled');
+      else if (task.sessionRef) runtime.cancel?.(task.sessionRef, 'cancelled');
+    } catch (err) {
+      console.error('[gateway] control message', err.code ?? err.message);
+    }
+  }
+
+  async function publishControlSafe(payload) {
+    if (!eventBroadcaster?.publishControl) return;
+    try {
+      await eventBroadcaster.publishControl(payload);
+    } catch (err) {
+      console.error('[gateway] publishControl', err.code ?? err.message);
+    }
+  }
+
+  try {
+    eventBroadcaster?.subscribeControl?.(onControlMessage);
+  } catch (err) {
+    console.error('[gateway] subscribeControl', err.code ?? err.message);
+  }
 
   // 超时/取消时统一处理未决审批：先落库为拒绝，返回唤醒函数。
   // 唤醒必须等终态落库后再执行，否则运行时可能抢先写入失败结果，导致终态迁移非法。
@@ -343,6 +417,12 @@ export function createGateway({
     try {
       let task = await store.get(taskId);
       if (isTerminal(task.state)) return;
+      // 只运行本副本持有的任务；无主则先认领，认领失败说明已被其他副本接管
+      if (!ownedBySelf(task)) {
+        if (!(await claimOwnership(taskId))) return;
+        task = await store.get(taskId);
+        if (isTerminal(task.state)) return;
+      }
       task = await store.transition(taskId, S.RUNNING);
       const startedAt = new Date().toISOString();
       const exec = await runtime.start(ctxFor(task));
@@ -359,7 +439,8 @@ export function createGateway({
         await onTaskTimeout(taskId);
         return;
       }
-      const code = err.code ?? 'GW_UPSTREAM_ERROR';
+      // 进程池排队超时是内部码，对外统一为 GW_QUEUE_TIMEOUT
+      const code = err.code === 'GW_DSH_QUEUE_TIMEOUT' ? 'GW_QUEUE_TIMEOUT' : (err.code ?? 'GW_UPSTREAM_ERROR');
       await store.emit(taskId, 'ERROR_RAISED', { code, message: err.message });
       const latest = await store.get(taskId);
       if (!isTerminal(latest.state)) await store.transition(taskId, S.FAILED, { errorCode: code });
@@ -416,71 +497,187 @@ export function createGateway({
 
   if (runtime && 'onProcessExit' in runtime) runtime.onProcessExit = onRuntimeProcessExit;
 
-  // 重启恢复：只处理未终结任务；RUNNING/待审批不自动重跑，避免重复调用模型与重复计费
-  async function recoverTasks() {
-    const summary = { scanned: 0, requeued: [], timedOut: [], failed: [], executionsClosed: 0, tempFilesRemoved: 0 };
-    const unfinished = await taskRepository.listUnfinished();
-    summary.scanned = unfinished.length;
+  // 接管单个任务：只关闭它的遗留执行记录，避免多副本启动时误伤其他副本的运行中任务
+  async function recoverOwnedTask(task, summary) {
+    if (!task || isTerminal(task.state)) return;
+    const at = new Date().toISOString();
     try {
-      summary.executionsClosed = await taskRepository.closeOpenExecutions(new Date().toISOString());
+      summary.executionsClosed += await taskRepository.closeOpenExecutions(at, { taskIds: [task.taskId] });
     } catch (err) {
       console.error('[gateway] closeOpenExecutions', err.code ?? err.message);
     }
 
-    for (const task of unfinished) {
+    try {
+      if (task.state === S.AUTHORIZED || task.state === S.QUEUED) {
+        let current = task;
+        if (current.state === S.AUTHORIZED) current = await store.transition(current.taskId, S.QUEUED);
+        if (resolveTimeoutAt(current) <= Date.now()) {
+          await onTaskTimeout(current.taskId);
+          summary.timedOut.push(current.taskId);
+          return;
+        }
+        // 新进程没有建任务时的内存 scope，重新入队前从磁盘加载，避免工具侧误判越界
+        if (!taskScopes.has(current.taskId)) {
+          const scope = await loadScopeForTask(current.taskId, scopeRoot);
+          if (scope) taskScopes.set(current.taskId, scope);
+        }
+        await armTaskTimeout(current);
+        await store.emit(current.taskId, 'TASK_STATE_CHANGED', {
+          from: current.state,
+          to: current.state,
+          recovered: true,
+          reason: 'GATEWAY_RESTART_REQUEUED',
+        });
+        setImmediate(() => {
+          runTask(current.taskId).catch((err) => console.error('[gateway] recovered runTask', err.code ?? err.message));
+        });
+        summary.requeued.push(current.taskId);
+        return;
+      }
+
+      if (task.state === S.WAITING_APPROVAL) {
+        for (const approval of task.approvals) {
+          if (approval.resolved) continue;
+          await store.resolveApproval(task.taskId, {
+            approvalId: approval.approvalId,
+            decision: 'reject',
+            reviewerId: 'system',
+            reason: '网关重启，未决审批自动失效',
+          });
+        }
+      }
+      await store.transition(task.taskId, S.FAILED, { errorCode: 'GW_RECOVERED_ORPHAN' });
+      await store.emit(task.taskId, 'ERROR_RAISED', {
+        code: 'GW_RECOVERED_ORPHAN',
+        message: `网关重启，${task.state} 任务的原运行进程已丢失，无法自动恢复；如需重跑请新建任务`,
+        previousState: task.state,
+      });
+      summary.failed.push(task.taskId);
+    } catch (err) {
+      console.error('[gateway] recover task', task.taskId, err.code ?? err.message);
+    }
+  }
+
+  // 重启恢复：只接管无主或心跳过期的任务；其他副本持有且心跳新鲜的任务必须跳过。
+  async function recoverTasks() {
+    const summary = {
+      scanned: 0,
+      skipped: 0,
+      requeued: [],
+      timedOut: [],
+      failed: [],
+      executionsClosed: 0,
+      tempFilesRemoved: 0,
+    };
+    const unfinished = await taskRepository.listUnfinished();
+    summary.scanned = unfinished.length;
+
+    for (const listed of unfinished) {
       try {
-        if (task.state === S.AUTHORIZED || task.state === S.QUEUED) {
-          let current = task;
-          if (current.state === S.AUTHORIZED) current = await store.transition(current.taskId, S.QUEUED);
-          if (resolveTimeoutAt(current) <= Date.now()) {
-            await onTaskTimeout(current.taskId);
-            summary.timedOut.push(current.taskId);
-            continue;
-          }
-          // 新进程没有建任务时的内存 scope，重新入队前从磁盘加载，避免工具侧误判越界
-          if (!taskScopes.has(current.taskId)) {
-            const scope = await loadScopeForTask(current.taskId, scopeRoot);
-            if (scope) taskScopes.set(current.taskId, scope);
-          }
-          await armTaskTimeout(current);
-          await store.emit(current.taskId, 'TASK_STATE_CHANGED', {
-            from: current.state,
-            to: current.state,
-            recovered: true,
-            reason: 'GATEWAY_RESTART_REQUEUED',
-          });
-          setImmediate(() => {
-            runTask(current.taskId).catch((err) => console.error('[gateway] recovered runTask', err.code ?? err.message));
-          });
-          summary.requeued.push(current.taskId);
+        const task = await store.get(listed.taskId);
+        if (!task || isTerminal(task.state)) continue;
+        if (!ownedBySelf(task) && !(await claimOwnership(task.taskId))) {
+          summary.skipped += 1;
           continue;
         }
-
-        if (task.state === S.WAITING_APPROVAL) {
-          for (const approval of task.approvals) {
-            if (approval.resolved) continue;
-            await store.resolveApproval(task.taskId, {
-              approvalId: approval.approvalId,
-              decision: 'reject',
-              reviewerId: 'system',
-              reason: '网关重启，未决审批自动失效',
-            });
-          }
-        }
-        await store.transition(task.taskId, S.FAILED, { errorCode: 'GW_RECOVERED_ORPHAN' });
-        await store.emit(task.taskId, 'ERROR_RAISED', {
-          code: 'GW_RECOVERED_ORPHAN',
-          message: `网关重启，${task.state} 任务的原运行进程已丢失，无法自动恢复；如需重跑请新建任务`,
-          previousState: task.state,
-        });
-        summary.failed.push(task.taskId);
+        await recoverOwnedTask(await store.get(task.taskId), summary);
       } catch (err) {
-        console.error('[gateway] recover task', task.taskId, err.code ?? err.message);
+        console.error('[gateway] recover task', listed.taskId, err.code ?? err.message);
       }
     }
 
     summary.tempFilesRemoved = await cleanupResultTempFiles();
     return summary;
+  }
+
+  // 周期扫描：只接管心跳超过租约的任务，用于副本崩溃后无人恢复的场景
+  async function sweepOrphanedTasks() {
+    if (draining) return { scanned: 0, claimed: [], summary: null };
+    const unfinished = await taskRepository.listUnfinished();
+    const summary = {
+      scanned: unfinished.length,
+      skipped: 0,
+      requeued: [],
+      timedOut: [],
+      failed: [],
+      executionsClosed: 0,
+      tempFilesRemoved: 0,
+    };
+    const claimed = [];
+    for (const task of unfinished) {
+      if (ownedBySelf(task)) continue;
+      if (isOwnershipFresh(task)) {
+        summary.skipped += 1;
+        continue;
+      }
+      if (!(await claimOwnership(task.taskId))) {
+        summary.skipped += 1;
+        continue;
+      }
+      claimed.push(task.taskId);
+      await recoverOwnedTask(await store.get(task.taskId), summary);
+    }
+    summary.tempFilesRemoved = await cleanupResultTempFiles();
+    return { scanned: summary.scanned, claimed, summary };
+  }
+
+  // 排空等待：本副本名下未终结任务清零或超时；排队/运行任务不被主动取消，留给另一副本接管
+  async function waitForIdle({ timeoutMs = 20000, pollMs = 200 } = {}) {
+    const deadline = Date.now() + Math.max(0, Number(timeoutMs) || 0);
+    for (;;) {
+      let remaining = 0;
+      try {
+        const unfinished = await taskRepository.listUnfinished();
+        remaining = unfinished.filter((task) => task.ownerInstanceId === busInstanceId).length;
+      } catch (err) {
+        return { idle: false, remaining: null, active: null, reason: err.code ?? err.message };
+      }
+      const stats = runtime.stats ?? null;
+      const active = stats ? (stats.active ?? 0) + (stats.queued ?? 0) : null;
+      if (remaining === 0 && (active == null || active === 0)) return { idle: true, remaining: 0, active };
+      if (Date.now() >= deadline) return { idle: false, remaining, active };
+      await new Promise((resolve) => setTimeout(resolve, pollMs));
+    }
+  }
+
+  function closeSse() {
+    for (const res of [...sseClients]) {
+      try {
+        res.end();
+      } catch {
+        /* 连接已断开 */
+      }
+    }
+    sseClients.clear();
+  }
+
+  const replicaName = process.env.HOSTNAME ?? null;
+  const stateStoreName = taskRepository.constructor?.name === 'MySqlTaskRepository' ? 'mysql' : 'memory';
+
+  function runtimeProcesses() {
+    const stats = runtime.stats ?? null;
+    if (!stats) return null;
+    return {
+      active: stats.active ?? 0,
+      queued: stats.queued ?? 0,
+      max: runtime.pool?.maxProcesses ?? null,
+      byTenant: stats.byTenant ?? {},
+    };
+  }
+
+  async function withTimeout(promise, ms, code = 'GW_PROBE_TIMEOUT') {
+    let timer;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Object.assign(new Error(`${code} after ${ms}ms`), { code })), ms);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   const server = http.createServer(async (req, res) => {
@@ -489,8 +686,51 @@ export function createGateway({
 
     try {
       if (req.method === 'GET' && p === '/healthz') {
-        const tasks = await store.list();
-        return send(res, 200, { ok: true, runtime: runtime.name, tasks: tasks.length });
+        // 存活探针不依赖 MySQL：数据库故障时由 /readyz 摘流，避免重启所有 Pod
+        let tasks = null;
+        let dbError = null;
+        try {
+          tasks = (await store.list()).length;
+        } catch (err) {
+          dbError = err.code ?? err.message;
+        }
+        return send(res, 200, {
+          ok: true,
+          instanceId: busInstanceId,
+          replica: replicaName,
+          runtime: runtime.name,
+          stateStore: stateStoreName,
+          draining,
+          tasks,
+          dbError,
+          processes: runtimeProcesses(),
+        });
+      }
+
+      if (req.method === 'GET' && p === '/readyz') {
+        const checks = { draining: !draining, recovered: ready, db: false, redis: 'disabled', pool: true };
+        try {
+          checks.db = Boolean(await withTimeout(taskRepository.ping(), 2000));
+        } catch (err) {
+          checks.dbError = err.code ?? err.message;
+        }
+        if (eventBroadcaster?.ping) {
+          try {
+            checks.redis = Boolean(await withTimeout(eventBroadcaster.ping(), 2000));
+          } catch (err) {
+            checks.redis = false;
+            checks.redisError = err.code ?? err.message;
+          }
+        }
+        if (runtime.pool?.closed) checks.pool = false;
+        const ok = checks.draining && checks.recovered && checks.db && checks.redis !== false && checks.pool;
+        return send(res, ok ? 200 : 503, {
+          ok,
+          instanceId: busInstanceId,
+          replica: replicaName,
+          draining,
+          checks,
+        });
       }
 
       // 文件接入（POC 用 JSON 承载内容，生产改为对象存储直传）
@@ -523,6 +763,8 @@ export function createGateway({
       }
 
       if (req.method === 'POST' && p === '/internal/agent/tasks') {
+        // 排空中不再接新单：K8s 已摘流，兜底拒绝 keep-alive/直连请求
+        if (draining) throw new GatewayError('GW_DRAINING', 503, '网关正在排空，请转发至其他副本或稍后重试');
         const body = await readBody(req);
         const callerTenant = req.headers['x-inloe-tenant'];
         assertTenant(callerTenant, body.tenantId);
@@ -546,9 +788,9 @@ export function createGateway({
               tenantId: body.tenantId,
             });
 
-        // 租户并发配额：只统计未进入终态的任务
+        // 租户并发配额：按 gw_task 非终态计数，多副本看到同一口径，不依赖实例内存
         if (!willReplay) {
-          const active = (await store.list({ tenantId: body.tenantId })).filter((t) => !isTerminal(t.state)).length;
+          const active = await store.countActive(body.tenantId);
           if (active >= maxActiveTasksPerTenant) {
             throw new GatewayError(
               'GW_QUOTA_EXCEEDED',
@@ -567,6 +809,9 @@ export function createGateway({
           taskScopes.set(task.taskId, await writeScopeForTask({ task, fileIds, scopeRoot }));
           task = await store.transition(task.taskId, S.AUTHORIZED);
           task = await store.transition(task.taskId, S.QUEUED);
+          if (!(await claimOwnership(task.taskId))) {
+            console.error('[gateway] claim ownership failed for new task', task.taskId);
+          }
           await armTaskTimeout(task);
           setImmediate(() => {
             runTask(task.taskId).catch((err) => console.error('[gateway] runTask', err.code ?? err.message));
@@ -576,7 +821,8 @@ export function createGateway({
             const scope = await loadScopeForTask(task.taskId, scopeRoot);
             if (scope) taskScopes.set(task.taskId, scope);
           }
-          if (!isTerminal(task.state)) await armTaskTimeout(task);
+          // 幂等重放不接管任务：只有持有副本维护超时，避免非持有副本重复计时/误判超时
+          if (!isTerminal(task.state) && ownedBySelf(task)) await armTaskTimeout(task);
         }
         return send(res, replayed ? 200 : 202, {
           taskId: task.taskId,
@@ -633,6 +879,7 @@ export function createGateway({
 
         let closed = false;
         let unsubscribe = () => {};
+        sseClients.add(res);
         const hb = setInterval(() => {
           if (!closed) res.write(': hb\n\n');
         }, 15000);
@@ -640,6 +887,7 @@ export function createGateway({
           closed = true;
           clearInterval(hb);
           unsubscribe();
+          sseClients.delete(res);
         });
 
         unsubscribe = await bus.subscribe(
@@ -659,12 +907,28 @@ export function createGateway({
       m = p.match(/^\/internal\/agent\/tasks\/([^/]+)\/cancel$/);
       if (req.method === 'POST' && m) {
         let task = await store.get(m[1]);
+        const remoteOwner = !isTerminal(task.state) && ownedElsewhere(task);
         if (!isTerminal(task.state)) {
           // 先自动拒绝未决审批，终态落库后再唤醒运行时侧等待，避免被失败结果抢先
           const notify = await rejectPendingApprovals(task, '任务取消，自动拒绝');
-          task = await store.transition(task.taskId, S.CANCELLED);
+          try {
+            task = await store.transition(task.taskId, S.CANCELLED);
+          } catch (err) {
+            if (err.code !== 'GW_STATE_CONFLICT') throw err;
+            // 取消与完成/超时竞争：先到的终态生效，不覆盖
+            task = await store.get(task.taskId);
+            for (const fn of notify) fn();
+            return send(res, 200, { taskId: task.taskId, state: task.state, conflict: true });
+          }
           for (const fn of notify) fn();
-          if (runtime.cancelTask) runtime.cancelTask(task.taskId, 'cancelled');
+          // 运行进程在其他副本：通过控制面让持有副本唤醒等待并终止进程
+          if (remoteOwner) {
+            await publishControlSafe({
+              type: 'cancel',
+              taskId: task.taskId,
+              reason: '任务取消，自动拒绝',
+            });
+          } else if (runtime.cancelTask) runtime.cancelTask(task.taskId, 'cancelled');
           else if (task.sessionRef) runtime.cancel?.(task.sessionRef, 'cancelled');
         }
         return send(res, 200, { taskId: task.taskId, state: task.state });
@@ -689,16 +953,38 @@ export function createGateway({
         if (isTerminal(task.state)) {
           throw new GatewayError('GW_TASK_TERMINAL', 409, `任务已进入终态 ${task.state}，拒绝审批`);
         }
+        const remoteOwner = ownedElsewhere(task);
         const resolved = await store.resolveApproval(task.taskId, body);
         if (resolved.replayed) {
           return send(res, 200, { taskId: task.taskId, state: task.state, replayed: true });
         }
         const resolver = pendingApprovals.get(body.approvalId);
         pendingApprovals.delete(body.approvalId);
-        // 审批处理期间任务可能已被取消：以最新状态为准，不再迁出终态
+        // 审批处理期间任务可能已进入终态：以最新状态为准，不覆盖终态也不报错
         const latest = await store.get(task.taskId);
-        task = latest.state === S.WAITING_APPROVAL ? await store.transition(task.taskId, S.RUNNING) : latest;
-        resolver?.({ decision: body.decision, reviewerId: body.reviewerId, reason: body.reason });
+        if (latest.state === S.WAITING_APPROVAL) {
+          try {
+            task = await store.transition(task.taskId, S.RUNNING);
+          } catch (err) {
+            if (err.code !== 'GW_STATE_CONFLICT') throw err;
+            task = await store.get(task.taskId);
+          }
+        } else {
+          task = latest;
+        }
+        if (remoteOwner) {
+          // 运行进程在其他副本：唤醒其本地审批等待；状态已在本副本落库
+          await publishControlSafe({
+            type: 'approval_resolved',
+            taskId: task.taskId,
+            approvalId: body.approvalId,
+            decision: body.decision,
+            reviewerId: body.reviewerId,
+            reason: body.reason,
+          });
+        } else {
+          resolver?.({ decision: body.decision, reviewerId: body.reviewerId, reason: body.reason });
+        }
         return send(res, 200, { taskId: task.taskId, state: task.state });
       }
 
@@ -730,8 +1016,38 @@ export function createGateway({
   });
 
   // 启动恢复异步执行；监听前由入口 await ready，避免恢复扫描与新请求并发
+  let heartbeatTimer = null;
+  let sweepTimer = null;
+  function startOwnershipLoops() {
+    if (heartbeatTimer) return;
+    heartbeatTimer = setInterval(() => {
+      store
+        .touchOwners(busInstanceId, new Date().toISOString())
+        .catch((err) => console.error('[gateway] heartbeat', err.code ?? err.message));
+    }, Math.max(1000, Math.floor(ownerLeaseMs / 3)));
+    heartbeatTimer.unref?.();
+    if (recoverOnStart) {
+      sweepTimer = setInterval(() => {
+        sweepOrphanedTasks().catch((err) => console.error('[gateway] sweep', err.code ?? err.message));
+      }, Math.max(1000, Math.floor(ownerLeaseMs / 2)));
+      sweepTimer.unref?.();
+    }
+  }
+
   const recovery = recoverOnStart ? recoverTasks() : Promise.resolve(null);
   recovery.catch(() => {}); // 由调用方 await ready 获取真实错误，避免出现未消费 rejection
+  const readyPromise = recovery
+    .then((summary) => {
+      ready = true;
+      startOwnershipLoops();
+      return summary;
+    })
+    .catch((err) => {
+      ready = false;
+      throw err;
+    });
+  readyPromise.catch(() => {});
+
   server.gateway = {
     bus,
     store,
@@ -739,10 +1055,22 @@ export function createGateway({
     broadcaster: eventBroadcaster,
     instanceId: busInstanceId,
     executions,
-    ready: recovery,
+    ready: readyPromise,
     recover: recoverTasks,
+    sweep: sweepOrphanedTasks,
+    waitForIdle,
+    closeSse,
+    isDraining: () => draining,
+    setDraining: (value = true) => {
+      draining = Boolean(value);
+    },
   };
   server.on('close', () => {
+    draining = true;
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    if (sweepTimer) clearInterval(sweepTimer);
+    heartbeatTimer = null;
+    sweepTimer = null;
     eventBroadcaster?.close?.();
     taskRepository.close?.().catch((err) => console.error('[gateway] repository close', err.message));
   });

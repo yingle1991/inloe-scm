@@ -27,6 +27,9 @@ const EXPECTED_OPERATIONS = [
   'get /api/tasks/{taskId}',
   'post /api/tasks/{taskId}/approve',
   'post /api/tasks/{taskId}/cancel',
+  'post /api/files/presign',
+  'post /api/files/{fileId}/complete',
+  'get /api/files/{fileId}',
 ];
 
 const EVENT_TYPES = [

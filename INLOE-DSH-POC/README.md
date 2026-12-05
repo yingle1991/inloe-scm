@@ -15,7 +15,7 @@ INLOE-DSH-POC/
 │   ├── src/runtime/mock.mjs  确定性模拟运行时（无凭据也能跑通）
 │   ├── src/runtime/dsh.mjs   真实 DSH stdio JSON-RPC 适配
 │   ├── src/scope.mjs         任务文件作用域（scope 文件 + 入队前文件校验）
-│   ├── test/                 契约 + 沙箱 + 超时/配额 + OpenAPI 漂移测试（UDS 真实 HTTP 层）
+│   ├── test/                 契约 + 沙箱 + 超时/配额 + 上传归属 + OpenAPI 漂移测试（UDS 真实 HTTP 层）
 │   └── scripts/e2e.mjs       端到端链路脚本（probe-tool.mjs 验证插件树工具）
 ├── plugins/inloe-demo-plugin/ 演示插件（T1/T1/T3 三个工具 + src/sandbox.mjs 路径围栏）
 ├── plugins/inloe-dsh-plugin/  DSH 插件树挂载版（cordis 插件，真实轮次调用）
@@ -41,7 +41,7 @@ INLOE-DSH-POC/
 
 ```bash
 cd gateway
-npm test          # 契约 + 沙箱 + 超时/配额 + OpenAPI：35 项，全绿预期
+npm test          # 契约 + 沙箱 + 超时/配额 + 上传归属 + OpenAPI：39 项，全绿预期
 npm run e2e       # 端到端链路（UDS）：上传 → 建任务 → SSE → 审批 → 结果
 npm run e2e:tcp   # 同上，走 TCP 回环（本机/生产形态）
 npm start         # 启动网关，默认 8090
@@ -76,7 +76,7 @@ INLOE_RUNTIME=dsh npm start
 
 | 接口 | 方法 | 说明 |
 | --- | --- | --- |
-| /internal/files | POST | 文件接入（POC 用 JSON 承载内容，生产改对象存储直传） |
+| /internal/files | POST | 文件接入（须带 `x-inloe-tenant`，归属元数据落盘；POC 用 JSON 承载，生产改对象存储直传） |
 | /internal/agent/tasks | POST | 创建任务，`clientRequestId` 幂等 |
 | /internal/agent/tasks/{id} | GET | 查询状态、审批、结果 |
 | /internal/agent/tasks/{id}/cancel | POST | 取消 |
@@ -128,7 +128,7 @@ Java 侧只做业务：权限、任务落库、审批流、审计。不持有提
 - **agent profile**：已用 profile patch 关闭 bash/pwsh/fs/web 等通用工具（`deploy/cordis.patch.sdk.yml`），仅保留业务白名单与只读 `working_directory`；提示词已版本化（`gateway/src/prompts/bid-review.mjs`，`bid-review/v1`，结果携带 `promptVersion`）。
 - **文件沙箱**：DSH 自身 `sandbox-policy` 默认 `read-only`（纵深防御）；INLOE 工具走独立围栏——建任务时校验并落 `INLOE_SCOPE_ROOT/<taskId>.json` 白名单，工具按 `sess_<taskId>` 读取 scope，只允许存储根下的直接子文件，拒绝绝对路径/`..`/子目录/符号链接，读限 2MB、写限 1MB，结果原子写。相关环境变量：`INLOE_SCOPE_ROOT`、`INLOE_MAX_DOCUMENT_BYTES`、`INLOE_MAX_RESULT_BYTES`。
 - **超时后轮次终止**：DSH 0.2.2-rc.5 没有 `session/cancel`，超时只能中止本地等待、拒绝后续审批并丢弃结果，模型轮次可能继续跑到自然结束（继续计费）；同进程其他任务不受影响。超时/取消后的迟到审批帧在网关侧统一应答 `cancelled`，不会击穿进程。
-- **上传归属**：上传文件未绑定租户/项目元数据（POC 仅靠随机 fileId 不可猜）；生产应改为对象存储直传并在元数据/ACL 中绑定归属，建任务时校验。
+- **上传归属**：上传必须携带 `x-inloe-tenant`，归属元数据落 `INLOE_FILE_OWNER_ROOT`（默认 `data/file-owners`）；建任务时校验 fileId 归属租户与任务租户一致，跨租户引用或缺失归属元数据一律 403 `GW_FILE_FORBIDDEN`。文件尚未绑定项目，生产建议改对象存储直传并在 ACL 中绑定租户+项目。
 - **Java 侧**：已验证 `mvn package`、启动、`/actuator/health` 与经 Java 的完整审批链路；MySQL 落库已启用（任务/事件/审批/审计，终态后补拉 `RESULT_READY`）。
 - **容器编排**：已用 docker compose 起 MySQL/Redis/网关/Java 四容器，建表、健康检查、跨容器 SSE 与审批链路均实测通过（验证时 api 镜像用本机 JDK17 基座装载已构建 jar，仓库 Dockerfile 未改）。
 - **Session 恢复**：同一 sessionId 跨进程复用已实测；新进程 `session/resume` 后可复述前序对话（`gateway/scripts/probe-resume.mjs`）。

@@ -6,13 +6,13 @@
 import http from 'node:http';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { TaskStore, GatewayError } from './tasks.mjs';
 import { TaskEventBus } from './events.mjs';
 import { S, isTerminal } from './stateMachine.mjs';
 import { assertTenant, assertProject, resolveToolAllowlist, assertAgentProfile } from './auth.mjs';
 import { LIMITS } from '../../plugins/inloe-demo-plugin/src/sandbox.mjs';
-import { loadScopeForTask, validateTaskFiles, writeScopeForTask } from './scope.mjs';
+import { loadScopeForTask, validateTaskFiles, writeFileOwner, writeScopeForTask } from './scope.mjs';
 
 const JSON_LIMIT = 4 * 1024 * 1024;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -56,6 +56,7 @@ function send(res, status, body) {
 export function createGateway({
   runtime,
   storageRoot = path.resolve(process.cwd(), 'data/files'),
+  ownersRoot = process.env.INLOE_FILE_OWNER_ROOT ?? path.resolve(process.cwd(), 'data/file-owners'),
   scopeRoot = process.env.INLOE_SCOPE_ROOT ?? path.resolve(process.cwd(), 'data/scopes'),
   taskTimeoutMs = positiveInt(process.env.INLOE_TASK_TIMEOUT_MS, 300000),
   maxActiveTasksPerTenant = positiveInt(process.env.INLOE_MAX_ACTIVE_TASKS_PER_TENANT, 8),
@@ -231,6 +232,8 @@ export function createGateway({
       // 文件接入（POC 用 JSON 承载内容，生产改为对象存储直传）
       if (req.method === 'POST' && p === '/internal/files') {
         const body = await readBody(req);
+        const callerTenant = req.headers['x-inloe-tenant'];
+        assertTenant(callerTenant, body.tenantId ?? callerTenant);
         if (!body.filename || typeof body.content !== 'string') {
           throw new GatewayError('GW_BAD_REQUEST', 400, 'filename 与 content 必填');
         }
@@ -246,6 +249,12 @@ export function createGateway({
         const fileId = `file_${randomUUID().replace(/-/g, '').slice(0, 12)}${path.extname(filename)}`;
         await writeFile(path.join(storageRoot, path.basename(fileId)), body.content, { encoding: 'utf8', mode: 0o600 });
         const hash = createHash('sha256').update(body.content).digest('hex').slice(0, 16);
+        try {
+          await writeFileOwner({ ownersRoot, fileId, tenantId: callerTenant, filename, size, hash });
+        } catch (err) {
+          await rm(path.join(storageRoot, path.basename(fileId)), { force: true }).catch(() => {});
+          throw err;
+        }
         return send(res, 201, { fileId, filename, size, hash });
       }
 
@@ -263,7 +272,12 @@ export function createGateway({
         const deadlineAt = willReplay ? null : resolveDeadlineAt(body.context?.deadlineAt);
         const fileIds = willReplay
           ? (input.fileIds ?? [])
-          : await validateTaskFiles({ storageRoot, fileIds: input.fileIds });
+          : await validateTaskFiles({
+              storageRoot,
+              ownersRoot,
+              fileIds: input.fileIds,
+              tenantId: body.tenantId,
+            });
 
         // 租户并发配额：只统计未进入终态的任务
         if (!willReplay) {

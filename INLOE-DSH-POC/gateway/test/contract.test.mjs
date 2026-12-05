@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
-import { rm } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import createGateway from '../src/server.mjs';
 import MockRuntime from '../src/runtime/mock.mjs';
 import { S, canTransition, assertTransition } from '../src/stateMachine.mjs';
@@ -201,6 +201,66 @@ test('文件沙箱：上传文件名含路径被拒', async (t) => {
   });
   assert.equal(up.status, 400);
   assert.equal(up.json.error.code, 'GW_INVALID_FILENAME');
+});
+
+test('上传归属：缺少调用方租户身份被拒', async (t) => {
+  const { sock } = await boot(t, 'noowner');
+  const up = await request({
+    socketPath: sock,
+    method: 'POST',
+    path: '/internal/files',
+    headers: { 'content-type': 'application/json' },
+    body: { filename: 'fixture.txt', content: FIXTURE },
+  });
+  assert.equal(up.status, 403);
+  assert.equal(up.json.error.code, 'GW_TENANT_MISMATCH');
+});
+
+test('上传归属：请求体租户与调用方不一致被拒', async (t) => {
+  const { sock } = await boot(t, 'upmis');
+  const up = await request({
+    socketPath: sock,
+    method: 'POST',
+    path: '/internal/files',
+    headers: jsonHeaders(TENANT),
+    body: { filename: 'fixture.txt', content: FIXTURE, tenantId: 'tenant_002' },
+  });
+  assert.equal(up.status, 403);
+  assert.equal(up.json.error.code, 'GW_TENANT_MISMATCH');
+});
+
+test('上传归属：跨租户引用文件被拒', async (t) => {
+  const { sock, headers } = await boot(t, 'cross');
+  const fileId = await uploadFixture(sock, headers);
+  const created = await request({
+    socketPath: sock,
+    method: 'POST',
+    path: '/internal/agent/tasks',
+    headers: jsonHeaders('tenant_002'),
+    body: taskBody({ tenantId: 'tenant_002', projectId: 'project_101', input: { fileIds: [fileId] } }),
+  });
+  assert.equal(created.status, 403);
+  assert.equal(created.json.error.code, 'GW_FILE_FORBIDDEN');
+});
+
+test('上传归属：无归属元数据的存量文件被拒', async (t) => {
+  const { sock, headers } = await boot(t, 'orphan');
+  const storageRoot = path.resolve(process.cwd(), 'data/files');
+  await mkdir(storageRoot, { recursive: true });
+  const fileId = `file_orphan${process.pid}.txt`;
+  const filePath = path.join(storageRoot, fileId);
+  await writeFile(filePath, 'orphan', 'utf8');
+  t.after(() => rm(filePath, { force: true }));
+
+  const created = await request({
+    socketPath: sock,
+    method: 'POST',
+    path: '/internal/agent/tasks',
+    headers,
+    body: taskBody({ input: { fileIds: [fileId] } }),
+  });
+  assert.equal(created.status, 403);
+  assert.equal(created.json.error.code, 'GW_FILE_FORBIDDEN');
 });
 
 test('取消：运行中任务可转 CANCELLED 并进入终态', async (t) => {

@@ -1,0 +1,179 @@
+# INLOE × DSH 本地 Docker 测试环境（隔离网络与端口，不影响本机 dev 实例）
+# 启动：
+#   cd INLOE-DSH-POC/deploy
+#   docker compose -f docker-compose.test.yml up -d --build
+# 访问：
+#   Web 管理端     http://127.0.0.1:8082
+#   Java API       http://127.0.0.1:8081
+#   Gateway(mock)  http://127.0.0.1:8092
+#   Gateway(DSH)   http://127.0.0.1:8093（--profile dsh）
+#   MySQL          127.0.0.1:3307（root / 见环境变量 MYSQL_ROOT_PASSWORD，默认 inloe_poc）
+# 说明：
+#   - API 使用 api/target 下已构建的 jar（需先 mvn package 或使用仓库外的现有 jar）
+#   - Web 直接挂载 ../../inloe-web/dist（需先在 inloe-web 执行 npm run build）
+#   - 真实模型模式需同时注入 INLOE_SECRET_KEY 与（可选）DEEPSEEK_API_KEY
+
+name: inloe-test
+
+services:
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-inloe_poc}
+      MYSQL_DATABASE: inloe
+      TZ: Asia/Shanghai
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_0900_ai_ci
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ../db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ../db/migrations/20261205_cluster_owner.sql:/docker-entrypoint-initdb.d/02-cluster-owner.sql:ro
+      - ../db/migrations/20261205_object_storage.sql:/docker-entrypoint-initdb.d/03-object-storage.sql:ro
+      - ../db/migrations/20261205_runtime_state.sql:/docker-entrypoint-initdb.d/04-runtime-state.sql:ro
+      - ../db/migrations/20261206_model_settings.sql:/docker-entrypoint-initdb.d/05-model-settings.sql:ro
+      - ../db/migrations/20261206_w3_query_indexes.sql:/docker-entrypoint-initdb.d/06-query-indexes.sql:ro
+      - ../db/migrations/20261207_w3_approvals.sql:/docker-entrypoint-initdb.d/07-approvals.sql:ro
+      - ../db/migrations/20261208_w3_approval_timeout.sql:/docker-entrypoint-initdb.d/08-approval-timeout.sql:ro
+      - ../db/migrations/20261209_w3_result_export.sql:/docker-entrypoint-initdb.d/09-result-export.sql:ro
+      - ../db/migrations/20261210_w4_annotation.sql:/docker-entrypoint-initdb.d/10-annotation.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-p${MYSQL_ROOT_PASSWORD:-inloe_poc}"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    ports:
+      - "${INLOE_TEST_MYSQL_PORT:-3307}:3306"
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    ports:
+      - "${INLOE_TEST_REDIS_PORT:-6380}:6379"
+    restart: unless-stopped
+
+  gateway:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.gateway
+    environment:
+      PORT: "8090"
+      INLOE_RUNTIME: mock
+      INLOE_STATE_STORE: mysql
+      INLOE_DB_HOST: mysql
+      INLOE_DB_PORT: "3306"
+      INLOE_DB_NAME: inloe
+      INLOE_DB_USER: root
+      INLOE_DB_PASSWORD: ${MYSQL_ROOT_PASSWORD:-inloe_poc}
+      INLOE_REDIS_URL: redis://redis:6379
+      INLOE_INSTANCE_ID: gateway-mock
+      INLOE_APPROVAL_TIMEOUT_MINUTES: ${INLOE_APPROVAL_TIMEOUT_MINUTES:-0}
+      MOCK_STEP_DELAY_MS: "60"
+      INLOE_STORAGE_ROOT: /app/gateway/data/files
+      INLOE_RESULT_ROOT: /app/gateway/data/results
+    volumes:
+      - gateway-files:/app/gateway/data/files
+      - gateway-results:/app/gateway/data/results
+    ports:
+      - "${INLOE_TEST_GATEWAY_PORT:-8092}:8090"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8090/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # 真实 DSH 运行时：docker compose -f docker-compose.test.yml --profile dsh up -d gateway-dsh
+  gateway-dsh:
+    profiles: ["dsh"]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.gateway-dsh
+    environment:
+      PORT: "8090"
+      INLOE_RUNTIME: dsh
+      INLOE_STATE_STORE: mysql
+      INLOE_DB_HOST: mysql
+      INLOE_DB_PORT: "3306"
+      INLOE_DB_NAME: inloe
+      INLOE_DB_USER: root
+      INLOE_DB_PASSWORD: ${MYSQL_ROOT_PASSWORD:-inloe_poc}
+      INLOE_REDIS_URL: redis://redis:6379
+      INLOE_INSTANCE_ID: gateway-dsh
+      INLOE_APPROVAL_TIMEOUT_MINUTES: ${INLOE_APPROVAL_TIMEOUT_MINUTES:-0}
+      INLOE_STORAGE_ROOT: /app/gateway/data/files
+      INLOE_RESULT_ROOT: /app/gateway/data/results
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      INLOE_SECRET_KEY: ${INLOE_SECRET_KEY:-}
+    volumes:
+      - gateway-files:/app/gateway/data/files
+      - gateway-results:/app/gateway/data/results
+      - dsh-home:/opt/dsh/.dsh-home
+    ports:
+      - "${INLOE_TEST_GATEWAY_DSH_PORT:-8093}:8090"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api.prebuilt
+    environment:
+      INLOE_GATEWAY_URL: ${INLOE_GATEWAY_URL:-http://gateway:8090}
+      INLOE_TENANT: ${INLOE_TENANT:-tenant_001}
+      INLOE_PROJECT_ID: ${INLOE_PROJECT_ID:-project_001}
+      INLOE_SESSION_COOKIE_SECURE: "false"
+      INLOE_ADMIN_USERNAME: ${INLOE_ADMIN_USERNAME:-admin}
+      INLOE_ADMIN_PASSWORD: ${INLOE_ADMIN_PASSWORD:-}
+      INLOE_ADMIN_DISPLAY_NAME: ${INLOE_ADMIN_DISPLAY_NAME:-试点管理员}
+      INLOE_SUBMITTER_USERNAME: ${INLOE_SUBMITTER_USERNAME:-submitter1}
+      INLOE_SUBMITTER_PASSWORD: ${INLOE_SUBMITTER_PASSWORD:-}
+      INLOE_SUBMITTER_DISPLAY_NAME: ${INLOE_SUBMITTER_DISPLAY_NAME:-试点提交人}
+      INLOE_APPROVER_USERNAME: ${INLOE_APPROVER_USERNAME:-approver1}
+      INLOE_APPROVER_PASSWORD: ${INLOE_APPROVER_PASSWORD:-}
+      INLOE_APPROVER_DISPLAY_NAME: ${INLOE_APPROVER_DISPLAY_NAME:-试点审批人}
+      INLOE_DB_URL: jdbc:mysql://mysql:3306/inloe?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+      INLOE_DB_USER: root
+      INLOE_DB_PASSWORD: ${MYSQL_ROOT_PASSWORD:-inloe_poc}
+      INLOE_SECRET_KEY: ${INLOE_SECRET_KEY:-}
+    ports:
+      - "${INLOE_TEST_API_PORT:-8081}:8080"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      gateway:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    image: nginx:1.27-alpine
+    volumes:
+      - ../../../inloe-web/dist:/usr/share/nginx/html:ro
+      - ./nginx.inloe-web.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "${INLOE_TEST_WEB_PORT:-8082}:80"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  mysql-data:
+  redis-data:
+  gateway-files:
+  gateway-results:
+  dsh-home:

@@ -178,7 +178,9 @@ export class MockRuntime {
 
       if (state.cancelled) return;
 
-      if (task.approvalRequired) {
+      // T3 写入统一走审批入口：approvalRequired=false 时由网关自动放行并留痕，
+      // true 时等待人工审批；不可绕过审批直接调用工具
+      {
         const { approvalId, promise } = await ctx.awaitApproval({
           tool: 'inloe_result_submit',
           level: 'T3',

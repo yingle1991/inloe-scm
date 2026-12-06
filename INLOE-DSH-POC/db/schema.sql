@@ -252,7 +252,8 @@ PREPARE stmt FROM @ddl;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
--- 兼容已存在的库：补创建人字段，用于审批职责分离（提交人 ≠ 审批人）SET @has_created_by := (
+-- 兼容已存在的库：补创建人字段，用于审批职责分离（提交人 ≠ 审批人）
+SET @has_created_by := (
   SELECT COUNT(*) FROM information_schema.COLUMNS
   WHERE TABLE_SCHEMA = 'inloe' AND TABLE_NAME = 'bid_task' AND COLUMN_NAME = 'created_by'
 );

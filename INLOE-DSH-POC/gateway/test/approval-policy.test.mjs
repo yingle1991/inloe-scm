@@ -9,6 +9,7 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { rm } from 'node:fs/promises';
 import createGateway from '../src/server.mjs';
+import MockRuntime from '../src/runtime/mock.mjs';
 import { request, socketPathFor, cleanupSocket, jsonHeaders } from './uds-client.mjs';
 
 const TENANT = 'tenant_001';
@@ -40,14 +41,14 @@ class ApprovalProbeRuntime {
   cancel() {}
 }
 
-async function boot(t, tag) {
+async function boot(t, tag, runtime = new ApprovalProbeRuntime()) {
   const sock = socketPathFor(tag);
   const scopeRoot = path.join(
     tmpdir(),
     `inloe-approval-policy-${tag}-${process.pid}-${Math.random().toString(36).slice(2, 6)}`,
   );
   const server = createGateway({
-    runtime: new ApprovalProbeRuntime(),
+    runtime,
     scopeRoot,
     taskTimeoutMs: 60_000,
   });
@@ -144,4 +145,39 @@ test('approvalRequired=true：仍进入 WAITING_APPROVAL，人工批准后完成
   });
   const done = await waitState(sock, headers, taskId, ['COMPLETED', 'FAILED']);
   assert.equal(done.state, 'COMPLETED');
+});
+
+test('mock 运行时：approvalRequired=false 任务自动放行 T3 并完成', async (t) => {
+  const { sock, headers } = await boot(t, 'mock-approval', new MockRuntime({ stepDelayMs: 1 }));
+  const uploaded = await request({
+    socketPath: sock,
+    method: 'POST',
+    path: '/internal/files',
+    headers,
+    body: {
+      tenantId: TENANT,
+      filename: 'mock-bid.txt',
+      content: '招标人：示例单位\n项目预算：100万元\n投标保证金：5万元\n要求：具备相应资质。',
+    },
+  });
+  assert.equal(uploaded.status, 201);
+
+  const created = await request({
+    socketPath: sock,
+    method: 'POST',
+    path: '/internal/agent/tasks',
+    headers,
+    body: { ...taskBody(false), input: { fileIds: [uploaded.json.fileId] } },
+  });
+  assert.equal(created.status, 202);
+
+  const done = await waitState(
+    sock,
+    headers,
+    created.json.taskId,
+    ['COMPLETED', 'FAILED', 'TIMEOUT'],
+    20_000,
+  );
+  assert.equal(done.state, 'COMPLETED');
+  assert.equal(done.errorCode ?? null, null);
 });

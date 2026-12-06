@@ -1,8 +1,9 @@
-# 构建上下文裁剪：镜像只需要 gateway / plugins / deploy 源文件
+# 构建上下文裁剪：镜像只需要 gateway / plugins / deploy 源文件与已构建的 api jar
 dsh-runtime
 gateway/data
 gateway/node_modules
-api/target
+api/target/*
+!api/target/inloe-api-0.1.0-SNAPSHOT.jar
 docs
 .DS_Store
 **/.DS_Store

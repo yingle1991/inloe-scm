@@ -1,0 +1,33 @@
+# Ingress（nginx ingress controller）
+# 域名与 TLS 为占位：应用前替换 host，并按集群规范补充 TLS Secret。
+# SSE（/workbench/tasks/{id}/stream）依赖关闭缓冲与长读超时，已在注解中设置。
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: inloe
+  namespace: inloe
+  labels:
+    app.kubernetes.io/part-of: inloe
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: 16m
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  # 启用 HTTPS 时取消注释，并先创建证书 Secret：
+  #   kubectl -n inloe create secret tls inloe-tls --cert=... --key=...
+  # tls:
+  #   - hosts: [inloe.example.com]
+  #     secretName: inloe-tls
+  rules:
+    - host: inloe.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: web
+                port:
+                  name: http

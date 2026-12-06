@@ -141,6 +141,7 @@ Redis 只广播 `{eventId, origin}`，订阅方按 `seq` 从 MySQL 补拉后推�
 - `/readyz`：检查恢复完成、MySQL、Redis 与进程池；`SIGTERM` 先置 draining，就绪立即失败，再关闭监听与运行进程。
 - `/healthz`：返回 `instanceId`、Pod 名、运行时进程数（active/queued/max）与存储模式。
 - `deploy/k8s/gateway.yaml`：2 副本 Deployment、Service、ConfigMap、Secret 引用、PDB、readiness/liveness 与滚动更新策略；`data` 卷需 ReadWriteMany。
+- 完整部署清单与顺序：`deploy/k8s/README.md`（`kubectl apply -k deploy/k8s`；POC 独立边界用 `deploy/poc` 叠加层切到 `inloe-poc`）。
 
 ```bash
 export INLOE_INSTANCE_ID=gateway-a       # 每副本唯一；K8s 用 Pod 名注入

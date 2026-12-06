@@ -1,0 +1,184 @@
+# Java API（Spring Boot）
+# 镜像二选一：
+#   docker build -f deploy/Dockerfile.api -t inloe-api:latest ..          # 容器内 Maven 构建
+#   docker build -f deploy/Dockerfile.api.prebuilt -t inloe-api:latest ..  # 复用本地已构建 jar
+# 前置 Secret：inloe-gateway-secrets（mysql-root-password / inloe-secret-key）、
+#             inloe-minio-secrets（root-user / root-password）、
+#             inloe-api-secrets（admin/submitter/approver-password，可选：仅首次建号用）
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: inloe-api-config
+  namespace: inloe
+  labels:
+    app.kubernetes.io/name: inloe-api
+    app.kubernetes.io/part-of: inloe
+data:
+  INLOE_GATEWAY_URL: http://inloe-gateway:8090
+  INLOE_TENANT: tenant_001
+  INLOE_PROJECT_ID: project_001
+  # 启用 HTTPS 后改为 "true"，否则浏览器不会回传会话 Cookie
+  INLOE_SESSION_COOKIE_SECURE: "false"
+  INLOE_ADMIN_USERNAME: admin
+  INLOE_ADMIN_DISPLAY_NAME: 试点管理员
+  INLOE_SUBMITTER_USERNAME: submitter1
+  INLOE_SUBMITTER_DISPLAY_NAME: 试点提交人
+  INLOE_APPROVER_USERNAME: approver1
+  INLOE_APPROVER_DISPLAY_NAME: 试点审批人
+  INLOE_DB_URL: jdbc:mysql://mysql:3306/inloe?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+  INLOE_DB_USER: root
+  INLOE_OBJECT_STORAGE_ENABLED: "true"
+  INLOE_OBJECT_STORAGE_ENDPOINT: http://minio:9000
+  # 必须改成浏览器可达地址（Ingress/NodePort），否则预签名 URL 打不开
+  INLOE_OBJECT_STORAGE_PUBLIC_ENDPOINT: https://files.example.com
+  INLOE_OBJECT_STORAGE_REGION: us-east-1
+  INLOE_OBJECT_STORAGE_BUCKET: inloe-staging
+  INLOE_OBJECT_STORAGE_PATH_STYLE: "true"
+  JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inloe-api
+  namespace: inloe
+  labels:
+    app.kubernetes.io/name: inloe-api
+    app.kubernetes.io/part-of: inloe
+spec:
+  replicas: 2
+  minReadySeconds: 5
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: inloe-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: inloe-api
+        app.kubernetes.io/part-of: inloe
+    spec:
+      terminationGracePeriodSeconds: 30
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: inloe-api
+      containers:
+        - name: api
+          image: inloe-api:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: inloe-api-config
+          env:
+            - name: INLOE_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: inloe-gateway-secrets
+                  key: mysql-root-password
+            # 与网关必须为同一值，否则已保存的模型服务商 Key 无法解密
+            - name: INLOE_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: inloe-gateway-secrets
+                  key: inloe-secret-key
+                  optional: true
+            - name: INLOE_OBJECT_STORAGE_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: inloe-minio-secrets
+                  key: root-user
+            - name: INLOE_OBJECT_STORAGE_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: inloe-minio-secrets
+                  key: root-password
+            - name: INLOE_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: inloe-api-secrets
+                  key: admin-password
+                  optional: true
+            - name: INLOE_SUBMITTER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: inloe-api-secrets
+                  key: submitter-password
+                  optional: true
+            - name: INLOE_APPROVER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: inloe-api-secrets
+                  key: approver-password
+                  optional: true
+          startupProbe:
+            httpGet:
+              path: /actuator/health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /actuator/health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 2
+          livenessProbe:
+            httpGet:
+              path: /actuator/health
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 5"]
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: inloe
+  labels:
+    app.kubernetes.io/name: inloe-api
+    app.kubernetes.io/part-of: inloe
+spec:
+  selector:
+    app.kubernetes.io/name: inloe-api
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: inloe-api
+  namespace: inloe
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: inloe-api

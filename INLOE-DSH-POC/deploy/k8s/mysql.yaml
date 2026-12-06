@@ -1,0 +1,119 @@
+# MySQL 8.0（单实例，仅供 POC/staging）
+# 前置：
+#   1) 已创建 Secret inloe-gateway-secrets（key: mysql-root-password）；
+#   2) 首次启动前创建初始化脚本 ConfigMap（空库才会执行）：
+#      kubectl -n inloe create configmap inloe-db-init \
+#        --from-file=01-schema.sql=../db/schema.sql \
+#        --from-file=02-runtime_state.sql=../db/migrations/20261205_runtime_state.sql \
+#        --from-file=03-cluster_owner.sql=../db/migrations/20261205_cluster_owner.sql \
+#        --from-file=04-object_storage.sql=../db/migrations/20261205_object_storage.sql \
+#        --from-file=05-model_settings.sql=../db/migrations/20261206_model_settings.sql \
+#        --from-file=06-w3_query_indexes.sql=../db/migrations/20261206_w3_query_indexes.sql \
+#        --from-file=07-w3_approvals.sql=../db/migrations/20261207_w3_approvals.sql \
+#        --from-file=08-w3_approval_timeout.sql=../db/migrations/20261208_w3_approval_timeout.sql \
+#        --from-file=09-w3_result_export.sql=../db/migrations/20261209_w3_result_export.sql \
+#        --from-file=10-w4_annotation.sql=../db/migrations/20261210_w4_annotation.sql
+#   缺 ConfigMap 时 Pod 仍可启动，但不会自动建表；已有数据卷不会重复执行。
+apiVersion: v1
+kind: Service
+metadata:
+  name: mysql
+  namespace: inloe
+  labels:
+    app.kubernetes.io/name: mysql
+    app.kubernetes.io/part-of: inloe
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: mysql
+  ports:
+    - name: mysql
+      port: 3306
+      targetPort: mysql
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mysql
+  namespace: inloe
+  labels:
+    app.kubernetes.io/name: mysql
+    app.kubernetes.io/part-of: inloe
+spec:
+  serviceName: mysql
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mysql
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mysql
+        app.kubernetes.io/part-of: inloe
+    spec:
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: mysql
+          image: mysql:8.0
+          args:
+            - --character-set-server=utf8mb4
+            - --collation-server=utf8mb4_0900_ai_ci
+          ports:
+            - name: mysql
+              containerPort: 3306
+          env:
+            - name: MYSQL_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: inloe-gateway-secrets
+                  key: mysql-root-password
+            - name: MYSQL_DATABASE
+              value: inloe
+            - name: TZ
+              value: Asia/Shanghai
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - 'mysqladmin ping -h 127.0.0.1 -uroot -p"$MYSQL_ROOT_PASSWORD" --silent'
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          livenessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - 'mysqladmin ping -h 127.0.0.1 -uroot -p"$MYSQL_ROOT_PASSWORD" --silent'
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 5
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/mysql
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+      volumes:
+        - name: init
+          configMap:
+            name: inloe-db-init
+            optional: true
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 20Gi

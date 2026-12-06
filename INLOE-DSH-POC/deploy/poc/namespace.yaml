@@ -1,6 +1,6 @@
 # POC 独立资源边界（不影响既有集群内共享资源）
 # 应用前确认目标集群 context：kubectl config use-context <poc-context>
-# 生效：kubectl apply -f deploy/k8s/poc/namespace.yaml
+# 生效：kubectl apply -f deploy/poc/namespace.yaml（或 kubectl apply -k deploy/poc）
 #
 # 部署网关时复用 deploy/k8s/gateway.yaml，但把其中 namespace: inloe 替换为 inloe-poc，
 # 并把网关依赖的 mysql/redis 服务地址指向 POC 实例（或在 inloe-poc 内单独部署）。

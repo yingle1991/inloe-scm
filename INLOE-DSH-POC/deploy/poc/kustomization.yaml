@@ -1,0 +1,15 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# POC 独立资源边界：复用 deploy/k8s 主清单，整体切换到 inloe-poc，
+# 并改写网关 DB/Redis 地址与对象存储桶名。
+# 注意：叠加层不能放在 deploy/k8s 内部（kustomize 会判定为循环），故位于同级 deploy/poc。
+#   1) kubectl -n inloe-poc 先创建同组 Secret（见 ../k8s/secrets.example.yaml 顶部命令）
+#   2) 创建 inloe-db-init ConfigMap（见 ../k8s/mysql.yaml 顶部注释）
+#   3) kubectl apply -k deploy/poc
+namespace: inloe-poc
+resources:
+  - namespace.yaml
+  - ../k8s
+patches:
+  - path: gateway-env-patch.yaml
+  - path: api-env-patch.yaml

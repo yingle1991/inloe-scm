@@ -1,0 +1,151 @@
+# K8s 部署清单（POC / staging 单机集群）
+
+面向 2 副本网关 + 2 副本 API/Web 的单集群部署。数据库、Redis、MinIO 为单实例，仅用于 POC/staging；
+生产化需替换为托管中间件并补齐备份、监控与网络策略。
+
+## 清单总览
+
+| 文件 | 内容 | 备注 |
+| --- | --- | --- |
+| `gateway.yaml` | 网关 ConfigMap/PVC/Deployment（2 副本）/Service/PDB | 镜像必须用 `Dockerfile.gateway-dsh` 构建（`INLOE_RUNTIME=dsh`）；`data` PVC 需 ReadWriteMany |
+| `api.yaml` | API ConfigMap/Deployment（2 副本）/Service/PDB | Spring `/actuator/health` 探针 |
+| `web.yaml` | Web ConfigMap（nginx）/Deployment（2 副本）/Service | 静态资源在镜像内；SSE 路径已关缓冲 |
+| `mysql.yaml` | MySQL 8.0 StatefulSet/Service | 空库时执行 `inloe-db-init` ConfigMap |
+| `redis.yaml` | Redis 7 StatefulSet/Service | 仅集群内访问 |
+| `minio.yaml` | MinIO Deployment/PVC/Service | 桶策略需在启动后单独创建（见下） |
+| `ingress.yaml` | Ingress → `web:80` | 域名/TLS 为占位 |
+| `hpa.yaml` | API HPA（2–4 副本） | 网关不纳入 HPA，见文件头注释 |
+| `secrets.example.yaml` | 三组 Secret 结构示意 | 仅占位值，**不要 apply**，按下面命令就地创建 |
+| `kustomization.yaml` | 主清单入口 | `kubectl apply -k deploy/k8s` |
+| `poc/` 位于 `deploy/poc/` | POC 独立命名空间叠加层 | 切到 `inloe-poc`，改写 DB/Redis 地址与桶名；叠加层不能放在 `deploy/k8s` 内部（kustomize 循环限制） |
+
+## 一、前置
+
+1. 目标集群存在命名空间 `inloe`（或改用 `poc/` 叠加层自动创建 `inloe-poc`）。
+2. 集群有默认 StorageClass；网关的 `inloe-gateway-data` 必须支持 `ReadWriteMany`（NFS/CephFS 等），否则双副本看不到彼此的输入/结果文件。
+3. 已按集群规范准备好 nginx ingress controller（`ingressClassName: nginx`）。
+
+## 二、构建镜像
+
+```bash
+cd INLOE-DSH-POC
+
+# 网关（真实 DSH；DSH 必须以子进程方式与网关同容器）
+docker build -f deploy/Dockerfile.gateway-dsh -t inloe-gateway:latest .
+
+# Java API（二选一）
+docker build -f deploy/Dockerfile.api -t inloe-api:latest .            # 容器内 Maven 构建
+docker build -f deploy/Dockerfile.api.prebuilt -t inloe-api:latest .   # 复用 api/target 下已构建 jar
+
+# Web（静态产物来自另一个仓库）
+cd ../inloe-web && npm ci && npm run build
+cd ../inloe_scm/INLOE-DSH-POC
+docker build -t inloe-web:latest -f - ../../inloe-web <<'DOCKERFILE'
+FROM nginx:1.27-alpine
+COPY dist/ /usr/share/nginx/html
+DOCKERFILE
+```
+
+镜像推送到集群可拉取的仓库后，把三个 `image:` 字段替换为实际地址并重新打标签。
+
+## 三、创建 Secret（口令不进仓库）
+
+```bash
+kubectl -n inloe create secret generic inloe-gateway-secrets \
+  --from-literal=mysql-root-password='***' \
+  --from-literal=deepseek-api-key='***' \
+  --from-literal=inloe-secret-key='***'
+
+kubectl -n inloe create secret generic inloe-minio-secrets \
+  --from-literal=root-user='inloe_minio' \
+  --from-literal=root-password='***'
+
+# 试点账号只在首次启动建号时使用
+kubectl -n inloe create secret generic inloe-api-secrets \
+  --from-literal=admin-password='***' \
+  --from-literal=submitter-password='***' \
+  --from-literal=approver-password='***'
+```
+
+- `inloe-secret-key` 是模型服务商 API Key 的加密密钥，API 与网关必须一致；首次设置后不可更换。
+- 模型 Key 也可以在前端「模型服务商」页面录入（加密存库），此时 `deepseek-api-key` 可不配。
+- POC 命名空间需用 `-n inloe-poc` 重复创建同一组 Secret。
+
+## 四、数据库初始化
+
+MySQL 只在**空数据目录**首次启动时执行 `/docker-entrypoint-initdb.d`，因此 ConfigMap 必须在首次启动前创建：
+
+```bash
+kubectl -n inloe create configmap inloe-db-init \
+  --from-file=01-schema.sql=db/schema.sql \
+  --from-file=02-runtime_state.sql=db/migrations/20261205_runtime_state.sql \
+  --from-file=03-cluster_owner.sql=db/migrations/20261205_cluster_owner.sql \
+  --from-file=04-object_storage.sql=db/migrations/20261205_object_storage.sql \
+  --from-file=05-model_settings.sql=db/migrations/20261206_model_settings.sql \
+  --from-file=06-w3_query_indexes.sql=db/migrations/20261206_w3_query_indexes.sql \
+  --from-file=07-w3_approvals.sql=db/migrations/20261207_w3_approvals.sql \
+  --from-file=08-w3_approval_timeout.sql=db/migrations/20261208_w3_approval_timeout.sql \
+  --from-file=09-w3_result_export.sql=db/migrations/20261209_w3_result_export.sql \
+  --from-file=10-w4_annotation.sql=db/migrations/20261210_w4_annotation.sql
+```
+
+已有数据卷不会重复执行；后续迁移按顺序手工执行或另设迁移 Job。
+ConfigMap 缺失时 MySQL 仍能启动，但需要手工建库。
+
+## 五、应用与验证
+
+```bash
+# 离线渲染（不需要 kubeconfig）
+kubectl kustomize deploy/k8s >/tmp/inloe-main.yaml
+kubectl kustomize deploy/poc >/tmp/inloe-poc.yaml
+
+# 具备集群上下文后执行
+kubectl apply -k deploy/k8s
+kubectl -n inloe rollout status deploy/mysql
+kubectl -n inloe rollout status deploy/inloe-gateway
+kubectl -n inloe rollout status deploy/inloe-api
+kubectl -n inloe rollout status deploy/inloe-web
+```
+
+验证顺序：
+
+```bash
+kubectl -n inloe get pods,pvc,svc,pdb,hpa
+kubectl -n inloe port-forward svc/inloe-gateway 8090:8090 &
+curl -s localhost:8090/readyz
+curl -s localhost:8090/metrics | head
+kubectl -n inloe port-forward svc/api 8080:8080 &
+curl -s localhost:8080/actuator/health
+```
+
+- `/readyz` 检查恢复完成、MySQL、Redis 与进程池；网关启动会清扫遗留 DSH 子进程。
+- `/metrics` 为 Prometheus 文本，抓取与告警样例见 `deploy/observability/`。
+- Web 经 Ingress 访问后登录，提交一次任务确认端到端；SSE 详情页应实时刷新。
+
+## 六、MinIO 桶与策略
+
+MinIO 启动后需创建桶（默认 `inloe-staging`，POC 为 `inloe-poc-results`），保持私有并开启版本控制：
+
+```bash
+kubectl -n inloe exec deploy/minio -- sh -c '
+  mc alias set local http://127.0.0.1:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" &&
+  mc mb -p local/inloe-staging &&
+  mc version enable local/inloe-staging'
+```
+
+过期策略（当前版本 90 天、非当前版本 30 天）按 `docs/W2-D2-对象存储PoC.md` 执行。
+浏览器直传要求 `api` ConfigMap 的 `INLOE_OBJECT_STORAGE_PUBLIC_ENDPOINT` 指向外部可达地址，
+否则预签名 URL 在浏览器中打不开。
+
+## 七、扩缩容与回滚
+
+- 网关副本数人工调整：每副本 `INLOE_DSH_MAX_PROCESSES=8`，扩容会按副本线性放大模型并发与费用。
+- 发布：`maxUnavailable: 0` + PDB 保证滚动期间至少 1 个可用副本；网关 `SIGTERM` 先摘流再排空在途任务。
+- 回滚：`kubectl -n inloe rollout undo deploy/<name>`；数据库迁移不回滚，回滚前先备份。
+
+## 八、已知限制
+
+- MySQL/Redis/MinIO 为单实例，无高可用；POC 可接受，staging 以上需托管或主从。
+- Redis 未启用密码（仅集群内 ClusterIP/headless 访问）；跨命名空间访问前应加 `requirepass`。
+- Ingress 域名、TLS 与对象存储公网地址为占位，按环境替换后再上线。
+- 本地 `kubectl` 无集群上下文时只能做离线渲染；真实 apply 需运维在目标集群执行。

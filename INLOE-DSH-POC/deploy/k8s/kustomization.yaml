@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# 命名空间 inloe 视为既有资源，不在本目录创建；POC 独立边界见 poc/。
+# Secret 与数据库初始化 ConfigMap 需先按 README 就地创建，再 apply。
+resources:
+  - gateway.yaml
+  - mysql.yaml
+  - redis.yaml
+  - minio.yaml
+  - api.yaml
+  - web.yaml
+  - ingress.yaml
+  - hpa.yaml

@@ -1,0 +1,70 @@
+# 本地 Docker 测试环境 · 访问清单
+
+- 搭建日期：2026-12-06
+- Compose 项目：`inloe-test`
+- 文件：[deploy/docker-compose.test.yml](deploy/docker-compose.test.yml)
+- 与 dev 实例（18081/18091）完全隔离：独立端口、独立数据卷、独立 MySQL 库
+
+## 一、访问地址
+
+| 用途 | 地址 | 容器 | 备注 |
+| --- | --- | --- | --- |
+| Web 管理端 | http://127.0.0.1:8082 | inloe-test-web-1 | nginx，反代 /api、/logout、/workbench |
+| Java API | http://127.0.0.1:8081 | inloe-test-api-1 | 已构建 jar，经网关执行任务 |
+| Gateway（mock） | http://127.0.0.1:8092 | inloe-test-gateway-1 | 健康检查 `/healthz` |
+| Gateway（DSH） | http://127.0.0.1:8093 | inloe-test-gateway-dsh-1 | 仅 `--profile dsh` 时启动 |
+| MySQL | 127.0.0.1:3307 | inloe-test-mysql-1 | 库 `inloe`，root 口令默认 `inloe_poc` |
+| Redis | 127.0.0.1:6380 | inloe-test-redis-1 | 网关事件广播 |
+
+## 二、登录账号
+
+| 角色 | 账号 | 用途 |
+| --- | --- | --- |
+| 管理员（ADMIN） | `g4_admin` | 清单管理、发布/审核、覆盖率看板 |
+| 提交人（SUBMITTER） | `g4_sub` | 提交任务、查看结果 |
+| 审批人（APPROVER） | `g4_appr` | 审批 T3 结果入库 |
+
+- 口令与当前 dev 环境试点账号一致，不在仓库中记录。
+- 本机可通过运行中的 API 进程环境变量读取，例如 `INLOE_ADMIN_PASSWORD`、`INLOE_SUBMITTER_PASSWORD`、`INLOE_APPROVER_PASSWORD`。
+- 本次搭建已生成一份仅本机可读（600）的凭据副本：`/tmp/inloe-test-credentials.md`，用完请删除。
+
+## 三、常用命令
+
+```bash
+cd INLOE-DSH-POC/deploy
+
+# 启动（含构建；api 需先有 api/target/inloe-api-0.1.0-SNAPSHOT.jar）
+docker compose -f docker-compose.test.yml up -d --build
+
+# 启动真实模型网关（另起 8093；需 INLOE_SECRET_KEY，可选 DEEPSEEK_API_KEY）
+docker compose -f docker-compose.test.yml --profile dsh up -d gateway-dsh
+
+# 查看状态 / 日志
+docker compose -f docker-compose.test.yml ps
+docker compose -f docker-compose.test.yml logs -f gateway
+
+# 停止（保留数据）
+docker compose -f docker-compose.test.yml down
+
+# 停止并清空测试数据（会重建库并重新灌 schema + 迁移）
+docker compose -f docker-compose.test.yml down -v
+```
+
+- 前端改动后需在 `inloe-web` 执行 `npm run build`，Web 容器挂载的是 `dist/`，刷新即可生效。
+- API 默认连 mock 网关；要用真实模型，需把 API 的 `INLOE_GATEWAY_URL` 指到 `http://gateway-dsh:8090` 后重启 api 容器。
+
+## 四、数据与验证状态
+
+- 已导入：企业标注清单（2 个 profile / 2 个版本 / 116 条条目）、模型服务商配置（1 条）。
+- 未导入：任何任务记录、标书原文或分析结果。
+- 已验证：
+  - 5 个容器 healthy，`/healthz`、`/api/auth/csrf`、Web 首页均 200；
+  - 经 8082 登录成功，清单列表返回已导入清单；
+  - 容器内 mock 任务端到端 COMPLETED，T3 自动放行并留痕（APPROVAL_REQUIRED / APPROVAL_RESOLVED）。
+- 数据库初始化同时应用了 `db/schema.sql` 与 `db/migrations/` 下全部 9 个迁移（顺序 02–10）。
+
+## 五、已知注意
+
+- 全新库初始化依赖修复后的 `db/schema.sql`（此前注释吞语句会报 1064）。
+- mock 运行时在 `approvalRequired=false` 时同样会记录自动审批事件（与 DSH 行为一致）。
+- 测试库中的 smoke 任务仅用于验证，重置环境时随 `down -v` 清除。

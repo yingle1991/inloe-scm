@@ -47,6 +47,7 @@ spec:
       containers:
         - name: minio
           image: minio/minio:latest
+          imagePullPolicy: IfNotPresent
           args: ["server", "/data", "--address", ":9000", "--console-address", ":9001"]
           ports:
             - name: api

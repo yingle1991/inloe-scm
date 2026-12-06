@@ -149,3 +149,14 @@ kubectl -n inloe exec deploy/minio -- sh -c '
 - Redis 未启用密码（仅集群内 ClusterIP/headless 访问）；跨命名空间访问前应加 `requirepass`。
 - Ingress 域名、TLS 与对象存储公网地址为占位，按环境替换后再上线。
 - 本地 `kubectl` 无集群上下文时只能做离线渲染；真实 apply 需运维在目标集群执行。
+
+## 九、kind 本地演练（2026-12-06）
+
+用 kind v0.33 + `deploy/k8s` 主清单在本机演练了完整 apply 与单任务端到端（mock 运行时，不接真实模型）：
+
+1. 建集群并导入本机构建镜像（web/api/gateway/minio/mysql/redis）。多架构镜像直接 `kind load` 会报 content digest 缺失，改用 `docker save --platform linux/arm64` 后 `ctr -n k8s.io images import`。
+2. 演练用临时渲染把网关副本设为 1、存储卷改 `ReadWriteOnce`、`INLOE_RUNTIME=mock`、`INLOE_OBJECT_STORAGE_PUBLIC_ENDPOINT` 指向本机端口转发地址；Secret 由脚本随机生成，未落仓库。
+3. 结果：mysql/redis/minio/gateway/api/web 全部 Ready；`/readyz` 的 recovered/db/redis/pool 均为 true，`/metrics` 正常输出 `gw_tasks_total`；PDB 与 HPA 对象创建成功（HPA 指标依赖 metrics-server）；经端口转发完成一次任务：上传 201 → 建任务 202 → SSE 收到 `APPROVAL_REQUIRED` → 审批 → `COMPLETED`，25 个事件以 `RESULT_READY` 收尾；Web 登录页与经 nginx 代理的 `/api/auth/csrf`、`/api/auth/login` 均 200。
+4. 演练中修的两处问题：MinIO `latest` 标签默认 Always 拉取，离线集群会 ImagePullBackOff，已在清单加 `imagePullPolicy: IfNotPresent`；旧网关镜像缺少 `/readyz` 会让就绪探针 404，部署前确认镜像来自当前主干。
+5. `gateway/scripts/e2e-remote.mjs` 只按 DSH 结果断言 `clauses`，mock 结果为 v2 结构（risks/scoring/keyTerms），脚本结论显示 FAIL 但任务本身 COMPLETED 且结果非空；接真实 DSH 时以该脚本为准。
+6. kind 无 Ingress Controller，Ingress 未实测，页面访问走 `kubectl port-forward svc/web 18082:80`。演练数据与 kind 集群随后删除。

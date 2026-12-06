@@ -16,6 +16,8 @@ INLOE-DSH-POC/
 │   ├── src/broadcast/redis.mjs 零依赖 Redis Pub/Sub 广播（多副本）
 │   ├── src/runtime/mock.mjs  确定性模拟运行时（无凭据也能跑通）
 │   ├── src/runtime/dsh.mjs   真实 DSH 运行时编排（取槽位 → 握手 → 轮次 → 结果 → 退出）
+│   ├── src/results/tenderAnalysis.mjs 招标解析结果归一化（tender-analysis/v1）
+│   ├── src/prompts/bid-review.mjs     招标评审提示词（bid-review/v2）
 │   ├── src/runtime/dshProcess.mjs 单任务 DSH 子进程（stdio JSON-RPC、审批/事件单路由）
 │   ├── src/runtime/dshPool.mjs 有界进程池（全局/租户上限、排队、超时、取消）
 │   ├── src/scope.mjs         任务文件作用域（scope 文件 + 入队前文件校验）
@@ -48,7 +50,8 @@ INLOE-DSH-POC/
 ```bash
 cd gateway
 npm install       # mysql2（默认内存模式不加载）
-npm test          # 83 项通过；MySQL/Redis 集成用例默认跳过（总计 95）
+npm test          # 全量测试；MySQL/Redis 集成用例默认跳过
+npm run openapi:check  # 契约回归（v1 冻结检查），合并前必跑
 # MySQL/事件用例（可选）：INLOE_TEST_MYSQL=1 INLOE_DB_PASSWORD=... node --test test/persistence.test.mjs test/event-replay.test.mjs
 # 再加 Redis 跨副本：INLOE_TEST_REDIS_URL=redis://127.0.0.1:6379 ...
 npm run e2e       # 端到端链路（UDS）：上传 → 建任务 → SSE → 审批 → 结果
@@ -124,10 +127,10 @@ Redis 只广播 `{eventId, origin}`，订阅方按 `seq` 从 MySQL 补拉后推�
 
 - `AUTHORIZED/QUEUED`：未到 `timeout_at` 则重新入队并重建超时定时器（沿用落库截止时间，不重新计时）；已过期转 `TIMEOUT`。
 - `RUNNING`：原进程已随网关退出，明确转 `FAILED`，错误码 `GW_RECOVERED_ORPHAN`，不自动重跑，避免重复调用模型。
-- `WAITING_APPROVAL`：未决审批由 `system` 自动拒绝，任务转 `FAILED`（`GW_RECOVERED_ORPHAN`）；需要时由用户新建任务。
+- `WAITING_APPROVAL`：`INLOE_APPROVAL_TIMEOUT_MINUTES` 开启时沿用落库的 `approval_timeout_at` 继续等待（不按重启时刻重新计时），到期自动拒绝并转 `TIMEOUT/GW_APPROVAL_TIMEOUT`；关闭时保持原行为，由 `system` 自动拒绝未决审批并转 `FAILED`（`GW_RECOVERED_ORPHAN`）。
 - 遗留 `gw_task_execution` 未关闭记录按异常退出关闭（`exit_code=-1`）；`INLOE_RESULT_ROOT` 下原子写残留的 `.<name>.<pid>.<hex>.tmp` 会被清理。
 
-恢复动作写 `TASK_STATE_CHANGED`（重新入队，`reason=GATEWAY_RESTART_REQUEUED`）或 `ERROR_RAISED`，可经 SSE/`format=json` 回放。
+恢复动作写 `TASK_STATE_CHANGED`（重新入队 `reason=GATEWAY_RESTART_REQUEUED`，审批超时重建计时 `reason=APPROVAL_TIMEOUT_REARMED`）或 `ERROR_RAISED`，可经 SSE/`format=json` 回放。
 
 ### 4.3 多副本（W2-C1）
 
@@ -216,6 +219,40 @@ export INLOE_DRAIN_TIMEOUT_MS=30000      # SIGTERM 后等待在途任务的上�
 - 网关不可达时 HTTP 仍为 200，响应带 `degraded=true`、`degradedReason=GATEWAY_UNREACHABLE`、`approvalsAvailable=false`；待审批明细经内部审批接口按 `taskId` 获取，已决审批始终来自本地。
 - 工作台详情展示降级横幅、审批不可查提示与最近事件；“刷新状态/取消/审批”行为不变。
 
+### 4.13 结果导出（W3-F3）
+
+- `GET /api/tasks/{taskId}/result`：仅 `COMPLETED` 且 `result_json` 非空时返回 `application/json` 原文，附 `Content-Disposition: attachment; filename="task_{taskId}_result.json"` 与 `X-Result-Schema-Version`。
+- 未终态返回 409 `RESULT_NOT_READY`；失败/取消/超时或完成但无结果返回 404 `RESULT_NOT_FOUND`；未投影 404 `TASK_NOT_FOUND`；权限复用 `TaskAccessGuard.requireView`，跨租户/跨项目 403。
+- 每次成功导出写审计 `TASK_RESULT_EXPORTED`，detail 仅含 `state`、`schemaVersion` 与 `result=SUCCESS`，不写结果正文。
+- 存量库执行 `db/migrations/20261209_w3_result_export.sql`（可重复执行）补 `bid_task.result_schema_version INT NOT NULL DEFAULT 1`；新库由 `db/schema.sql` 直接创建。
+
+### 4.14 工作台视图（W3-H1）
+
+- 任务看板 `/` 复用 `GET /api/tasks` 查询链路，支持 `page`、`size`、`state`、`projectId`（仅管理员）筛选；空态、越权与分页参数在刷新后保持。
+- `/workbench/approvals`：审批人/管理员待办列表（直读网关，游标翻页），行内进入任务详情审批；提交人访问返回 403 页内提示；网关不可达显示降级提示。
+- `/workbench/audit`：仅管理员，按 `actor/action/from/to` 筛选并分页，只读；其他角色返回 403 页内提示。
+- 三个视图均为服务端渲染、无内联脚本；写操作仍为表单 + CSRF，无前端构建链。界面按 `INLOE_AI招投标数字员工平台_界面原型_V0.1.html` 的蓝色设计系统改造：238px 侧栏 + 52px 顶栏、卡片/标签/表格/KPI 组件与统一色板；登录页同一套视觉。验证截图见 [docs/screenshots/w3-h1](docs/screenshots/w3-h1)。
+
+### 4.15 监控指标（平台观测）
+
+- 网关 `GET /metrics`：Prometheus 文本（`version=0.0.4`），不鉴权；输出 `gw_up`、`gw_draining`、`gw_tasks_total{state}`、`gw_processes{kind}`、`gw_tool_calls_total`。状态存储异常时仍返回 200，以 `# store_error:` 注释暴露错误码。
+- `GET /healthz` 新增 `taskStates`（按状态计数）与 `queuedOldestAgeSeconds`（最老排队任务等待秒数），与原有 `tasks` 共用一次 `store.list()`。
+- Java 侧接入 Micrometer，`TaskMetrics` 埋点任务创建、结果导出与审批；指标经 actuator 暴露（不新增对外契约）。
+
+### 4.16 审计脱敏、留存与导出（W3-E3）
+
+- `recordAudit` 写入前统一脱敏：手机号/邮箱掩码、敏感键名（password/token/secret 等）值替换；单条 `detail` 上限 16KB，超限截断并标 `truncated=true`。
+- `GET /api/audit/export`：仅管理员，CSV 下载，单次固定上限 10000 行；UTF-8 BOM + 中文表头，字段按 RFC 4180 转义；`X-Audit-Export-Rows` 返回行数；成功写 `AUDIT_EXPORTED`（不含正文）。
+- 留存脚本 `api/scripts/audit-retention.sh`：默认 dry-run，仅打印 cutoff 与待删计数；`--apply` 必须同时 `--yes`，按 `--batch` 分批删除；密码只经 `MYSQL_PWD`，默认在 `deploy-mysql-1` 容器内执行。操作说明见 [docs/审计留存与导出.md](docs/审计留存与导出.md)。
+
+### 4.17 模型服务商配置（前端可配）
+
+- 管理员在 `/workbench/settings/models` 维护模型服务商：支持 OpenAI 兼容端点（硅基流动、火山方舟、公司网关、本地 vLLM 等）与 DeepSeek 官方直连；API Key 前端录入，经 `INLOE_SECRET_KEY` 派生的 AES-256-GCM 加密后写入 `inloe_model_provider`，页面与接口只返回是否已配置及尾号。
+- 生效规则：全局默认（`is_default`）对未指定模型的新任务生效；建任务时可传 `context.modelProviderId` 与 `context.model` 做任务级覆盖，工作台提交表单已提供下拉框与模型名输入。任务覆盖随 `gw_task.model_provider_id/model_name` 持久化，网关重启/多副本接管后仍按原选择执行。
+- 网关按租户读取配置（30s 缓存），把启用中的兼容端点合并写入 `$DSH_HOME/profiles/<profile>/cordis.patch.yml` 的 `llm-pi-ai` 生成区；Key 通过子进程环境变量 `INLOE_PROVIDER_KEY_<ID>`（官方为 `DEEPSEEK_API_KEY`）注入，不进入配置文件。数据库不可用时自动退回启动环境变量（`DSH_PROVIDER/DSH_MODEL`），不阻断任务。
+- 对外 API（仅 ADMIN）：`GET /api/model-providers`、`PUT /api/model-providers/{providerId}`、`DELETE /api/model-providers/{providerId}`、`POST /api/model-providers/{providerId}/default`、`POST /api/model-providers/test`（请求 `{baseUrl}/models` 验证连通性）。
+- 迁移：`db/migrations/20261206_model_settings.sql`（可重复执行，含 `gw_task.model_provider_id/model_name`）；新库由 `db/schema.sql` 直接创建。部署时 `api` 与 `gateway-dsh` 必须注入同一个 `INLOE_SECRET_KEY`（K8s 为 `inloe-gateway-secrets/inloe-secret-key`），未配置时页面会提示且拒绝保存 Key。
+
 ## 5. 内部 API
 
 | 接口 | 方法 | 说明 |
@@ -227,13 +264,37 @@ export INLOE_DRAIN_TIMEOUT_MS=30000      # SIGTERM 后等待在途任务的上�
 | /internal/agent/tasks/{id}/approve | POST | 提交审批，`approvalId` 幂等 |
 | /internal/agent/sessions/{id} | GET | 会话元信息 |
 | /internal/agent/approvals | GET | 审批待办查询（租户必填，可选项目/状态/创建人排除/时间/游标） |
-| /healthz | GET | 存活检查：实例 ID、Pod 名、进程数 |
+| /healthz | GET | 存活检查：实例 ID、Pod 名、进程数、按状态任务计数、最老排队时长 |
+| /metrics | GET | Prometheus 指标文本（不鉴权；存储异常仍 200，注释暴露错误码） |
 | /readyz | GET | 就绪检查：恢复完成、MySQL、Redis、进程池、draining |
 | /internal/agent/tasks/{id}/events | GET | SSE 事件流，支持 `Last-Event-ID`/`afterSeq`；`format=json&afterSeq=N` 返回补拉快照 |
 
 调用方身份通过 `x-inloe-tenant` 头传递，与请求体 `tenantId` 不一致直接 403。
 
-完整契约见 [docs/openapi.json](docs/openapi.json)：OpenAPI 3.0.3，覆盖上述网关内部 API 与 Java `/api/tasks` 对外 API（含错误码、九态枚举、九种事件、SSE 帧格式与请求/响应示例）。`npm test` 内含契约漂移检查：路由覆盖、状态/事件枚举、`$ref` 可解析、示例符合 schema。
+完整契约见 [docs/openapi.json](docs/openapi.json)，变更规则见 [docs/API-变更规则.md](docs/API-变更规则.md)：OpenAPI 3.0.3，覆盖上述网关内部 API 与 Java `/api/tasks`、`/api/annotations` 对外 API（含错误码、九态枚举、九种事件、SSE 帧格式与请求/响应示例）。契约当前为 v1.1.0（`tender-analysis/v1.1` 附加 checklist 块）：`npm run openapi:check` 是合并前必跑的契约回归，检查路由全覆盖、状态/事件枚举、错误响应统一为 `ErrorResponse`、`$ref` 可解析、示例符合 schema，并含反向用例（删除路由或枚举值必须失败）。
+
+### 5.1 招标解析结果契约（tender-analysis/v1.1）
+
+任务结果是业务结构而不是自由文本，网关在落库前统一归一化（`gateway/src/results/tenderAnalysis.mjs`），模型输出异常不会破坏结果读取：
+
+| 字段 | 说明 |
+| --- | --- |
+| `schemaVersion` | `tender-analysis/v1.1`（v1 结果仍可读，无 `checklist`） |
+| `status` / `summary` | `succeeded` / `failed`；失败时清空业务分区并保留 `errorCode` |
+| `overview` | 项目名称、招标人、项目背景、预算/控制价、服务周期、服务地点等 |
+| `qualifications[]` | 类别、资格条件、`mandatory`、`disqualifying`、`confidence`、`evidence` |
+| `scoring` | 评标办法、`totalScore`、`priceWeight`、`items[]`（分值、评分标准、证据） |
+| `keyTerms[]` | 关键商务条款（付款、计价、结算、保修等） |
+| `risks[]` | 废标与合规风险：类型、描述、后果；v1.1 可带 `checklistItemId` |
+| `clarifications[]` | 需澄清问题及原因 |
+| `checklist` | v1.1 可选：`total/covered/missed/notApplicable/unjudged/coverageRate/threshold/needsManualReview` + `findings[]`（逐条 verdict 与证据）；无清单时为 null |
+| `promptVersion` | 当前 `bid-review/v5`（有清单时注入条目，旧 v2/v4 结果仍兼容） |
+
+每条业务项都带 `evidence`（`section` 章节、`page` 页码、`quote` 原文摘录，提示词要求 ≤80 字、归一化上限 600 字，只允许来自上传文件原文）与 `confidence`（0–1）。归一化层会把旧版 `clauses` 映射为 `qualifications`、把中文置信度标签换算为数值、截断超长文本；模型漏调提交工具时，从最后一段助手消息解析 JSON 兜底。工作台详情页按分区渲染表格与原文定位，分值合计与声明总分不一致时给出明确提示；非结构化结果仍回退为 JSON 展示。样例截图见 [docs/screenshots/tender-analysis](docs/screenshots/tender-analysis)。
+
+该结构已收进 [docs/openapi.json](docs/openapi.json)：`TenderAnalysis` 及 `TenderOverview`/`TenderEvidence`/`TenderQualification`/`TenderScoring`/`TenderScoreItem`/`TenderKeyTerm`/`TenderRisk`/`TenderClarification`，`TaskDetail` 与 `BusinessTaskDetail` 的 `result` 以 `$ref` 引用；旧 `AgentResult` 标记 deprecated，仅兼容历史数据。`test/openapi.test.mjs` 增加归一化输出与 schema 的形状漂移用例。
+
+真实模型复验（2026-12-05）：Token 算力服务文件用 `deepseek-flash` 完成，输出 3 条资格、15 条关键条款、11 条风险、12 条澄清，并正确指出原文是需求草案、缺评标办法与分值；金隅全民营销文件用 `deepseek-v4-pro` 完成，输出 14 条资格、6 个评分项（技术标 70 + 商务标 30 = 100）、10 条关键条款、10 条风险。同一份金隅文件用 `deepseek-flash` 连续两次在提交结果时返回 `MALFORMED_RESPONSE: tool input is invalid JSON`，属长结构化输出的模型稳定性问题，长文档建议用 `deepseek-v4-pro`。截图：[金隅（v4-pro）](docs/screenshots/tender-analysis/03-jinyu-real-v4-pro.png)、[Token（flash）](docs/screenshots/tender-analysis/04-token-real-flash.png)。
 
 ## 6. 状态与事件
 
@@ -242,6 +303,8 @@ export INLOE_DRAIN_TIMEOUT_MS=30000      # SIGTERM 后等待在途任务的上�
 九种事件：`TASK_STATE_CHANGED`、`AGENT_STEP_STARTED/ENDED`、`TOOL_CALL_STARTED/ENDED`、`APPROVAL_REQUIRED/RESOLVED`、`RESULT_READY`、`ERROR_RAISED`。
 
 任务级超时：建任务可传 `context.deadlineAt`（必须是未来时间、距当前不超过 `INLOE_MAX_DEADLINE_MS`，默认 24h），未传则按 `INLOE_TASK_TIMEOUT_MS`（默认 300s）计时。到期后 `QUEUED/RUNNING/WAITING_APPROVAL` 均可转 `TIMEOUT`，在途审批自动拒绝；W2-B1 起每任务独立进程，超时只终止该任务的子进程（排队中的任务直接出队），迟到结果与迟到审批帧被丢弃。
+
+审批超时（W3-G2）：`INLOE_APPROVAL_TIMEOUT_MINUTES`（默认 0 关闭）开启后，进入 `WAITING_APPROVAL` 时记录 `approval_timeout_at = min(timeout_at, requested_at + N分钟)`。到期自动拒绝全部未决审批（`reviewer_id=SYSTEM`、`reason=APPROVAL_TIMEOUT`），任务转 `TIMEOUT`、`error_code=GW_APPROVAL_TIMEOUT`，写 `APPROVAL_RESOLVED` + `ERROR_RAISED` 事件及 `sys_audit_log`（`action=APPROVAL_TIMEOUT`、`actor_type=SYSTEM`）。人工审批与超时并发时首个写入者生效，后到者返回当前状态；重启沿用落库时间，已过期则立即收敛。
 
 配额：租户未终结任务数超过 `INLOE_MAX_ACTIVE_TASKS_PER_TENANT`（默认 4，M0 推荐值）时建任务返回 429 `GW_QUOTA_EXCEEDED`；活跃数按 `gw_task` 非终态计数，多副本口径一致、不翻倍。单任务工具调用超过 `INLOE_MAX_TOOL_CALLS_PER_TASK`（默认 16）时报 `GW_TOOL_QUOTA_EXCEEDED`（网关 ctx 与 DSH 插件树双处计数）。进程池排队超过 `INLOE_DSH_QUEUE_TIMEOUT_MS` 的任务失败并标记 `GW_QUEUE_TIMEOUT`。
 
@@ -260,7 +323,9 @@ cd deploy && docker compose up -d        # 容器编排；HTTPS 部署时设 INL
 
 浏览器访问 `http://127.0.0.1:8080/login` 使用试点账号登录；账号默认 `admin` / `submitter1` / `approver1`（可用 `INLOE_*_USERNAME` 覆盖）。未登录访问 `/api/**` 返回 401，页面请求跳登录页。角色为提交人、审批人、管理员；提交人只能操作本项目任务，审批人不能审批自己创建的任务，管理员可跨项目但不跨租户。登录失败 5 次锁定 15 分钟，闲置会话 30 分钟、绝对会话 8 小时。登录态用 `GET /api/auth/me` 查询；写操作需带 CSRF 令牌（`GET /api/auth/csrf`）。Java 侧只做业务：权限、任务落库、审批流、审计。不持有提示词、不直连 DSH。
 
-登录后 `/` 是服务端渲染的业务工作台：提交人上传 PDF / Word（.doc/.docx）/ 纯文本招标文件（≤10MB）并建任务，审批人在任务详情页通过/拒绝，创建人或管理员可取消；任务看板按角色收敛（提交人只看自己、审批人看本项目、管理员看本租户）。写操作全部走表单 + CSRF，结果以格式化 JSON 展示。工作台只是 JSON API 的另一种入口，未新增对外契约。
+登录后 `/` 是服务端渲染的业务工作台：提交人上传 PDF / Word（.doc/.docx）/ 纯文本招标文件（≤10MB）并建任务，审批人在任务详情页通过/拒绝，创建人或管理员可取消；任务看板按角色收敛（提交人只看自己、审批人看本项目、管理员看本租户），支持分页与状态/项目筛选；审批人/管理员还可用 `/workbench/approvals` 查看待办、管理员用 `/workbench/audit` 查审计。写操作全部走表单 + CSRF；详情页把 `tender-analysis/v1` 结果渲染为项目概况、资格条件、评分办法、关键条款、风险与澄清分区，每条附原文定位与置信度，非结构化结果回退为 JSON。工作台只是 JSON API 的另一种入口，未新增对外契约。
+
+企业标注清单（W4）：`/api/annotations` 支持清单 CRUD、草稿条目维护、Markdown/CSV 导入导出、版本发布与集团审核、历史版本恢复；ADMIN 可写、ADMIN/APPROVER 可读，动作写审计。建任务时 Java 按“显式 `checklistProfileId/version` > 租户默认清单”解析已发布快照写入 `context.checklist`，客户端传入的清单会被覆盖；`bid_task` 记录 `checklist_profile_id/checklist_version`，结果按快照计算覆盖率（阈值 0.9，未达标置 `needsManualReview`，不阻断）。设计与接口见 [docs/PRD-企业标注维护.md](docs/PRD-企业标注维护.md)。
 
 ## 8. 与设计文档的对应
 
@@ -278,11 +343,12 @@ cd deploy && docker compose up -d        # 容器编排；HTTPS 部署时设 INL
 ## 9. 已知限制
 
 - **状态与事件外置**：`INLOE_STATE_STORE=mysql` 已落任务、审批、结果和事件；SSE 断线重连按 `Last-Event-ID`/`afterSeq` 从 `gw_task_event` 补拉，终态后仍可回放。多副本需配 `INLOE_REDIS_URL`，Redis 只做实时通知、不存事实；未配 Redis 时单副本仍可正常回放，跨副本实时推送不可用。
-- **重启恢复**：默认在启动时收敛未终结任务（见 4.2）。`RUNNING`/待审批任务不会自动续跑，统一转 `FAILED`（`GW_RECOVERED_ORPHAN`），需要重跑时新建任务；`QUEUED` 会重新入队并沿用原截止时间。每任务独立 DSH 进程，正常结束/失败/取消都会退出；网关被强杀时子进程可能成为孤儿，需按执行记录中的 pid 人工清理（进程组级回收留待后续）；多副本滚动发布须只让一个副本开启恢复扫描（`INLOE_RECOVER_ON_START=0` 关闭其余副本）。
-- **模型凭据**：有效 `sk-` key 下真实轮次已端到端跑通（deepseek-flash，审批→COMPLETED 约 15~20s）；最新复验直接上传 PDF，经 Java/Tika 抽取后注入，模型仅依据注入的原文作答。无 key 时轮次以 `no API key` 失败、任务转 FAILED（不再悬挂）。
+- **重启恢复**：默认在启动时收敛未终结任务（见 4.2）。`RUNNING` 任务不自动续跑，转 `FAILED`（`GW_RECOVERED_ORPHAN`）；待审批任务在 `INLOE_APPROVAL_TIMEOUT_MINUTES` 关闭时同样转 `FAILED`，开启时沿用落库审批超时时间继续等待并在到期时转 `TIMEOUT/GW_APPROVAL_TIMEOUT`；`QUEUED` 会重新入队并沿用原截止时间。每任务独立 DSH 进程，正常结束/失败/取消都会退出；网关被强杀时子进程可能成为孤儿，需按执行记录中的 pid 人工清理（进程组级回收留待后续）；多副本滚动发布须只让一个副本开启恢复扫描（`INLOE_RECOVER_ON_START=0` 关闭其余副本）。
+- **模型凭据**：有效 `sk-` key 下真实轮次已端到端跑通（审批→COMPLETED 约 15~30s）；最新复验直接上传 PDF/Word，经 Java/Tika 抽取后注入，模型仅依据注入的原文作答。无 key 时轮次以 `no API key` 失败、任务转 FAILED（不再悬挂）。`DEEPSEEK_API_KEY` 只通过网关进程环境变量注入；本机 key 位于 DSH Desktop 的 `~/.dsh/.credentials.yaml`，POC 的 `DSH_HOME` 不复用该目录，启动网关时需从该文件取值导出（不复制文件、不写入仓库）。`tender-analysis/v1` + `bid-review/v2` 已完成真实模型复验，长文档建议 `deepseek-v4-pro`（`deepseek-flash` 在长结构化输出时可能返回畸形工具参数 JSON，见 5.1）。
+- **解析质量**：mock 运行时用启发式规则生成结构，只用于打通链路与校验渲染，条款/分值抽取精度不代表真实模型水平；真实模型已跑通两份真实文件，人工标注基线与召回率/准确率统计仍待补。
 - **插件树挂载**：已把 `plugins/inloe-dsh-plugin` 注册进 sdk profile（patch 层 insert 本地路径），真实轮次由模型直接调用 `inloe_project_query` / `inloe_result_submit`；T3 工具经 `approval/request` 回到客户端，`allowed-once` 后结果落盘 `INLOE_RESULT_ROOT/<taskId>.json`。
 - **真实工具事件**：DSH `tool/call`、`tool/result` 已映射为 `TOOL_CALL_STARTED/ENDED` 并累加任务 `toolCallCount`；配额仍由插件树按 `INLOE_MAX_TOOL_CALLS_PER_TASK` 拒绝超限调用。
-- **agent profile**：已用 profile patch 关闭 bash/pwsh/fs/web 等通用工具（`deploy/cordis.patch.sdk.yml`），仅保留业务白名单与只读 `working_directory`；提示词已版本化（`gateway/src/prompts/bid-review.mjs`，`bid-review/v1`，结果携带 `promptVersion`）。
+- **agent profile**：已用 profile patch 关闭 bash/pwsh/fs/web 等通用工具（`deploy/cordis.patch.sdk.yml`），仅保留业务白名单与只读 `working_directory`；提示词已版本化（`gateway/src/prompts/bid-review.mjs`，`bid-review/v2` 输出 `tender-analysis/v1`，结果携带 `promptVersion`）。
 - **文件沙箱**：DSH 自身 `sandbox-policy` 默认 `read-only`（纵深防御）；INLOE 工具走独立围栏——建任务时校验并落 `INLOE_SCOPE_ROOT/<taskId>.json` 白名单，工具按 `sess_<taskId>` 读取 scope，只允许存储根下的直接子文件，拒绝绝对路径/`..`/子目录/符号链接，读限 10MB、写限 1MB，结果原子写。相关环境变量：`INLOE_SCOPE_ROOT`、`INLOE_MAX_DOCUMENT_BYTES`、`INLOE_MAX_RESULT_BYTES`。
 - **超时后轮次终止**：DSH 0.2.2-rc.5 没有 `session/cancel`。W2-B1 起每任务独立进程，中止时直接关闭该任务的子进程（`SIGTERM`，3s 未退出 `SIGKILL`），真正停止模型轮次，不影响其他任务。
 - **上传归属**：上传必须携带 `x-inloe-tenant`，归属元数据落 `INLOE_FILE_OWNER_ROOT`（默认 `data/file-owners`）；建任务时校验 fileId 归属租户与任务租户一致，跨租户引用或缺失归属元数据一律 403 `GW_FILE_FORBIDDEN`。文件尚未绑定项目，生产建议改对象存储直传并在 ACL 中绑定租户+项目。

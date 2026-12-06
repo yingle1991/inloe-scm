@@ -91,6 +91,8 @@
 | AZ | 超时、排队与共享配额（W2-B3） | 租户活跃数改为仓储 `countActive`（`gw_task` 非终态计数），双副本同口径；单租户并发默认 4（M0 推荐值，超限 429 `GW_QUOTA_EXCEEDED`）；进程池排队超时对外统一为 `GW_QUEUE_TIMEOUT`，不泄漏内部 `GW_DSH_QUEUE_TIMEOUT`；任务级 `deadlineAt`/默认超时按已落库 `timeoutAt` 在恢复时重建，超时走取消链路 | 通过：`test/quota-shared.test.mjs` 4/4（双副本共享计数、默认上限 4、排队超时映射、真实 MySQL 双仓储配额不翻倍）；默认全量 93 项（81 通过 / 12 跳过 / 0 失败）；MySQL+Redis 93/93；mock E2E PASS；C3 演练复跑 pass=true；测试行计数 0，临时 Redis 已删除 |
 | BA | 进程崩溃隔离与并发压测（W2-B4） | 新增 `test/crash-isolation.test.mjs`：SIGKILL 单个 DSH 子进程只使所属任务 `FAILED GW_DSH_PROCESS_EXITED`，池补位、其他任务完成；新增 `scripts/load-test.mjs`（真实网关 + fake DSH，可调并发/时长/取消比例/池上限/租户数，支持真实 DSH 冒烟），采集成功率、P50/P95、取消时延、网关/子进程 RSS、僵尸与冷启动，输出 JSON；fake DSH 增加 `FAKE_DSH_DELAY_MS` 模拟工作时长 | 通过：崩溃隔离 2/2（3 任务杀 1 个，其余完成；16 并发 1033 任务结果归属校验无串扰、子进程 100% 退出无僵尸）；8 并发 45s：969 完成/137 取消/0 失败，P95 368ms，取消 P95 52ms，网关峰值 105MB、8 子进程合计 367MB；16 并发双租户（池 8/租户 4）：1030 完成/147 取消/0 失败，P95 1035ms，取消 P95 52ms，网关峰值 120MB，僵尸 0；全量 95/95（默认 83 通过 / 12 跳过）；真实 DSH 握手 `ok`，轮次因环境缺 `DEEPSEEK_API_KEY` 未完成；报告见 `docs/W2-压测报告.md`，测试数据与临时 Redis 已清理 |
 | BB | 对象存储预签名直传与元数据归集（W2-D2） | Java 新增 `ObjectStorageClient`/`S3ObjectStorageClient`（自研 SigV4，零新依赖）/`ObjectStorageService`（范围与大小、类型、SHA-256 校验，失败删除）/`ObjectKeys`；`FileController` 提供 `/api/files/presign`、`/{fileId}/complete`、`/{fileId}`；`DocumentStore` 将 `storage_key/size_bytes/content_type/etag/task_id/runtime_file_id` 落入 `bid_document`；`DocumentBridge` 建任务时下载对象、Tika 转文本交网关并回填关联；迁移 `db/migrations/20261205_object_storage.sql` 与 `db/schema.sql` 同步；凭据仅走环境变量 | 通过：本地 MinIO `inloe-staging-smoke` 实测 2MB、20MB 预签名 PUT/GET、HEAD、SHA-256 校验；hash/类型不符自动删除并置 FAILED，过期 URL 403，跨租户/穿越/他人文件拒绝；Java 全量 21 项（17 通过 / 4 项 MinIO 门控跳过），门控后 21/21；迁移与 schema 各连跑 2 次 0 错误；OpenAPI 契约 5/5 覆盖新接口。staging 桶加密/版本/生命周期仍待 D1 平台侧 |
+| BC | 招标文件智能解析（业务切片） | 结果契约 `tender-analysis/v1`（概况/资格/评分/关键条款/风险/澄清 + 原文证据 + 置信度），网关 `normalizeTenderAnalysis` 落库前归一化并兼容旧 `clauses`；提示词升级 `bid-review/v2`；DSH 兜底解析助手消息 JSON；工作台详情页分区渲染，分值合计不一致给出提示，非结构化结果回退 JSON；`docs/openapi.json` 新增 `TenderAnalysis` 等 schema，`TaskDetail`/`BusinessTaskDetail.result` 以 `$ref` 引用，旧 `AgentResult` 标记 deprecated | 通过（mock 全链路）：两份真实招标文件经 Java 工作台上传 → 审批 → COMPLETED，金隅文件资格 10 条/评分 1 项/风险 10 条，Token 文件资格 2 条/风险 3 条，均带章节定位与置信度，截图 `docs/screenshots/tender-analysis/`；`test/tender-analysis.test.mjs` 5/5；OpenAPI 9/9（含归一化输出、ErrorResponse 统一、源码路由扫描与反向用例）；网关 114 项（100 通过 / 14 跳过）、Java 79 项（75 通过 / 4 跳过） |
+| BD | 招标解析真实模型复验 | `INLOE_RUNTIME=dsh`，key 从 DSH Desktop 凭据文件注入网关进程环境；Java 工作台上传两份真实文件 → T3 审批 → `tender-analysis/v1` 读回；网关补齐工具提交结果缺失的 `generatedBy`/`elapsedMs` | 通过：Token 文件 `deepseek-flash` COMPLETED（3 资格/0 评分/15 条款/11 风险/12 澄清，正确识别为草案并指出缺评标办法）；金隅文件 `deepseek-v4-pro` COMPLETED（14 资格/6 评分项，技术标 70+商务标 30=100/10 条款/10 风险/5 澄清）。金隅文件用 `deepseek-flash` 两次在结果提交时返回 `MALFORMED_RESPONSE: tool input is invalid JSON`，判定为长结构化输出的模型稳定性问题。截图 `03-jinyu-real-v4-pro.png`、`04-token-real-flash.png` |
 
 说明：AA 项中 `api` 镜像因 Docker Hub 拉取 `maven` 基础镜像过慢，临时用本机已有的 JDK 17 镜像装载已构建 jar 完成验证；仓库内 `Dockerfile.api` 未改动，目标环境按原文件构建。
 
@@ -146,6 +148,7 @@ E2E 实测摘要：
 | 探针默认参数过期 | `probe-dsh.mjs` 默认 `deepseek` / `deepseek-chat`，必然 `no adapter registered` | 默认值改为 `deepseek-official` / `deepseek-flash` |
 | macOS 原生绑定缺失 | Linux 装出来的 node_modules 拷到 macOS 后启动即 `Cannot find module ...darwin-arm64` | 补装 `node-addon-require-builtin-darwin-arm64`、`@deepseek-ai/node-addon-system-darwin-arm64` |
 | DSH 轮次失败后任务悬挂 | 轮次错误只以会话事件透出，任务停在 RUNNING 直到超时 | 运行时记录 `turn/end` 错误并抛给网关，任务转 FAILED；成功后从结果文件读回并完成闭环 |
+| 未开启审批的任务挂起 T3 审批 | 真实模型 soak 中 4/8 任务在 `inloe_result_submit` 后进入 `WAITING_APPROVAL`，挂满审批窗口后 `GW_TASK_TIMEOUT`；mock 路径会自动放行，DSH 路径未判 `approvalRequired` | `ctxFor.awaitApproval` 在未开启审批时自动放行 T3，仍记录 `APPROVAL_REQUIRED/RESOLVED`（reviewerId=system）且不迁移状态；新增 `test/approval-policy.test.mjs`，修复后真实模型复跑 3/3 完成 |
 | 同一失败重复上报 | ERROR_RAISED 由运行时与网关各发一条 | 收敛到网关 `runTask` 统一上报 |
 | 容器内存储目录错位 | 上传写 `cwd/data/files`，插件读 `INLOE_STORAGE_ROOT`，compose 下两者不同 | 网关入口把 `INLOE_STORAGE_ROOT` 传给 `createGateway` |
 | Java 超时配置未生效 | `timeoutSeconds` 声明了但 RestClient 未使用 | 用 JDK HttpClient 设置连接/读取超时 |
@@ -153,12 +156,16 @@ E2E 实测摘要：
 | 多任务审批路由错乱 | 第二个任务调用 T3 工具时，审批通知被路由到已完成的任务 ctx，`COMPLETED -> WAITING_APPROVAL` 抛未处理异常，网关进程崩溃 | `DshRuntime.#dispatch` 按 `sessionId` 从 `sessions` 映射取目标 ctx，事件与审批均按会话路由 |
 | 超时后迟到审批击穿网关 | 超时中止会话后，DSH 轮次仍在跑并补发 `approval/request`，`TIMEOUT -> WAITING_APPROVAL` 非法迁移在 socket 回调内抛出，容器进程退出 1 | 终态任务 `awaitApproval` 直接抛 `GW_TASK_TERMINAL`；`#dispatch` 整体 try/catch；审批回写改 `#safeWrite`，单帧异常只丢弃不回灌 |
 | 审批决策值不一致 | 超时自动拒绝把决策存成 `rejected`，人工审批是 `reject`；Java 按非 `reject` 归一为 APPROVE，会把超时拒绝记成通过 | 统一为 `approve` / `reject`，测试与 OpenAPI 枚举同步约束 |
+| 长标书工具参数 JSON 缺闭合括号 | 3.4~4.6 万字符标书稳定在 keyTerms 第 2 条起漏写 `}`，报 `Expected double-quoted property name`；定向重试两次仍在同一位置失败 | 新增结果抢救：从错误消息 `Received arguments:` 提取完整参数，仅修复定界符并校验业务结构后采用（T3 审批任务不启用，保留重提重试）。真实 3 例分别修复 1/12/8 处；45K/34K 标书端到端抢救成功 |
+| 113 条清单被提示词预算截断 | 清单预算一度降到 8K，而 113 条约 15K 字符，后段条目模型看不到、无法逐条判定 | 预算恢复默认 24K（`INLOE_CHECKLIST_PROMPT_BUDGET` 可覆盖），并补 113 条完整注入回归测试 |
+| 抢救误采用残缺结果 | 113 条清单任务中模型漏写 scoring 容器 `}`，按报错位置补括号后 JSON 合法，但 keyTerms/risks/清单判定被吞进 scoring，任务被误判成功 | 抢救改为三级策略：语法状态重写 → 按一级字段切块修复（清单段再按条目修复、坏条目丢弃）→ 定位补括号；新增语义守卫（原文出现过的字段修复后必须存在、有 itemId 不得修成空判定）。5 例真实错误样本回归，112~113 条判定可恢复 |
 
 ## 5. 未验证项与原因
 
 | 项目 | 原因 | 补验方式 |
 | --- | --- | --- |
 | 网关强杀后的孤儿 DSH 子进程 | 每任务进程在正常结束/失败/取消时会退出，但网关被 `kill -9` 时子进程可能成为孤儿；当前不主动回收 | 记录 `gw_task_execution` 的 pid，启动恢复时按 pid/进程组清理；或引入 supervisor |
+| `tender-analysis/v1` 准确率基线 | 真实模型已跑通两份文件，但尚无人工标注基线，召回率/准确率未量化 | 以 10~20 份已标注招标文件为基线，统计资格条件、评分项、风险条款的召回率与准确率 |
 
 ## 6. 下一步（按优先级）
 
@@ -175,6 +182,8 @@ E2E 实测摘要：
 11. ~~向 DSH 反馈 `session/cancel` 需求~~：已完成，上游 Discussion #14936（Ideas）。并发取消仍待上游能力或进程隔离方案。
 12. 评审已通过（2026-12-05）；以 OpenAPI 契约为基线启动正式工程排期，排期建议见 `docs/工程化排期建议.md`。
 13. ~~登录后业务工作台闭环~~：已完成（2026-12-05）。服务端渲染工作台支持登录 → 上传 → 建任务 → 审批/取消 → 结果展示；mock 与真实 DSH 均实测。真实轮次使用 `deepseek-flash`，最新复验直接上传 PDF（Tika 抽取后注入），任务 `task_7a7432546be043b0b232` 审批后 `COMPLETED`：5 条资格条件、`toolCallCount=2`、`promptVersion=bid-review/v1` 并落盘；同时补齐真实运行时 `tool/call`、`tool/result` 事件映射，工具计数与 `TOOL_CALL_*` 事件不再是 0。上传侧已支持 PDF、Word（.doc/.docx）与纯文本（≤10MB），由 Java 用 Tika 抽取文本后按原契约转交网关；PDF/DOC/DOCX 实测均可完成审批闭环，扩展名与内容不符、无文本 PDF、超限文件均返回明确提示。扫描件 OCR 不在本期范围。
+14. ~~招标文件智能解析业务切片~~：已完成（2026-12-05，mock + 真实模型）。新结果契约 `tender-analysis/v1`（项目概况/资格条件/评分办法/关键条款/风险/澄清，逐项带原文证据与置信度），提示词升级 `bid-review/v2`；网关落库前统一归一化并兼容旧 `clauses`，模型漏调提交工具时从助手消息解析 JSON 兜底；工作台详情页分区渲染并提示分值合计不一致。用《金隅地产天津全民营销服务招标文件》《人工智能大模型 Token 算力服务采购项目》两份真实文件实测：mock 结果分别为资格 10/评分 1/风险 10 与资格 2/风险 3；真实模型下 Token 文件（deepseek-flash）资格 3/条款 15/风险 11/澄清 12，金隅文件（deepseek-v4-pro）资格 14/评分 6/条款 10/风险 10/澄清 5，截图见 `docs/screenshots/tender-analysis/`。金隅文件用 flash 连续两次因工具参数 JSON 畸形失败，长文档建议 v4-pro。网关 114 项测试（100 通过、14 跳过），Java 79 项测试（75 通过、4 跳过）。
+15. ~~大标书稳定性与清单覆盖率评测~~：已完成（2026-12-06）。定位长文档失败在模型输出侧（keyTerms 条目漏闭合 `}`，非上下文溢出），以结果抢救解决：45K 标书单轮 104~127s 完成，修复 2~6 处后结果结构完整（7 资格/9 评分/15 关键条款/49 风险/13 澄清）；T3 审批任务不启用抢救，仍走定向重提。清单覆盖率评测脚本 `gateway/scripts/coverage-report.mjs` 输出判定率/命中率，提示词预算确保 113 条完整注入；7 份真实结果抽样判定率 85.1%，4/7 无未判定项。阈值口径：合规型清单命中率天然偏低，验收以判定率 100% 为准。
 
 ## 7. 评审结论
 

@@ -1,0 +1,11 @@
+.DS_Store
+
+# 本地运行数据与凭据，禁止入库
+dsh-runtime/.dsh-home/
+.credentials.yaml
+gateway/data/
+api/data/
+*.log
+
+# 含真实标书正文的页面截图只留本地，不入库
+docs/screenshots/

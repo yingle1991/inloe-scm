@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "INLOE × DSH POC API",
-    "version": "1.0.0-poc",
-    "description": "INLOE 招采数字员工可行性 POC 的接口契约。\n\n包含两层：\n1. `/internal/**`：DSH 集成网关内部 API（Node，默认 8090），供 Java 业务侧调用。\n2. `/api/tasks/**`：Java 业务 API（默认 8080），供前端/业务系统调用，负责权限、落库、审批审计与事件投影。\n\n统一约定：\n- 任务状态为九态封闭状态机：CREATED → AUTHORIZED → QUEUED → RUNNING ⇄ WAITING_APPROVAL → COMPLETED，另有 FAILED / CANCELLED / TIMEOUT 终态；终态不可迁出，迟到结果被丢弃。\n- 建任务 `clientRequestId` 幂等；审批 `approvalId` 幂等；重复请求返回 `replayed: true`。\n- 错误统一为 `{\"error\":{\"code\",\"message\"}}`，HTTP 状态码随错误语义返回。\n- 事件流 `seq` 单调连续，支持 `Last-Event-ID` 续传；事件体不含模型思维链。\n- 任务超时：建任务可传 `context.deadlineAt`（ISO 8601，须晚于当前且不超过 24h），否则按 `INLOE_TASK_TIMEOUT_MS`（默认 300s）；到期转 `TIMEOUT` 并在途审批自动拒绝。每任务独立 DSH 子进程，超时/取消先拒绝未决审批并落终态，再 `SIGTERM` 终止所属进程，3s 未退出升级 `SIGKILL`；迟到事件、审批帧与结果文件全部丢弃，`gw_task_execution.cancel_requested_at/process_exited_at/exit_code` 记录真实取消时延。网关重启时扫描未终结任务：QUEUED 未过期则重新入队、过期转 TIMEOUT；RUNNING 与待审批任务转 FAILED（GW_RECOVERED_ORPHAN），不自动重跑。\n- 进程池：`INLOE_DSH_MAX_PROCESSES`（默认 8）、`INLOE_DSH_MAX_PROCESSES_PER_TENANT`（默认 4）限制并发，超出 FIFO 排队；`INLOE_DSH_QUEUE_TIMEOUT_MS`（默认 30s）排队超时任务失败并标记 `GW_QUEUE_TIMEOUT`（进程池内部 `GW_DSH_QUEUE_TIMEOUT` 统一映射）；启动失败/握手超时/异常退出映射 GW_DSH_SPAWN_FAILED / GW_DSH_STARTUP_TIMEOUT / GW_DSH_HANDSHAKE_FAILED / GW_DSH_PROCESS_EXITED。\n- 配额：租户活跃任务超限返回 429 `GW_QUOTA_EXCEEDED`（按 `gw_task` 非终态计数，多副本口径一致）；单任务工具调用超限报 `GW_TOOL_QUOTA_EXCEEDED`。\n- 状态外置故障：`INLOE_STATE_STORE=mysql` 时数据库不可用返回 503 `GW_DB_UNAVAILABLE`（不静默成功）；Redis 仅做实时通知，不可用时降级为按 `seq` 从 MySQL 回放，事件不丢。\n\nPOC 已知边界（生产需补）：文件归属仅绑定租户，尚未绑定项目；除建任务与审批待办外的内部读取接口依赖内网可信，未逐请求校验租户。\n\n主要错误码：GW_BAD_REQUEST / GW_BAD_JSON / GW_INVALID_FILENAME / GW_FILE_TOO_LARGE / GW_FILE_FORBIDDEN / GW_FILE_OWNER_WRITE_FAILED / GW_PAYLOAD_TOO_LARGE / GW_TENANT_MISMATCH / GW_PROJECT_FORBIDDEN / GW_TOOL_NOT_ALLOWED / GW_AGENT_PROFILE_UNKNOWN / GW_INVALID_DEADLINE / GW_QUOTA_EXCEEDED / GW_TOOL_QUOTA_EXCEEDED / GW_TASK_NOT_FOUND / GW_STATE_CONFLICT / GW_TASK_TERMINAL / GW_APPROVAL_NOT_FOUND / GW_SESSION_NOT_FOUND / GW_TASK_TIMEOUT / GW_QUEUE_TIMEOUT / GW_RECOVERED_ORPHAN / GW_DB_UNAVAILABLE / GW_DSH_QUEUE_TIMEOUT / GW_DSH_STARTUP_TIMEOUT / GW_DSH_SPAWN_FAILED / GW_DSH_HANDSHAKE_FAILED / GW_DSH_PROCESS_EXITED / GW_UPSTREAM_ERROR / GW_UNREACHABLE / SANDBOX_INVALID_FILE_ID / SANDBOX_FILE_NOT_FOUND。"
+    "version": "1.1.0",
+    "description": "INLOE 招采数字员工可行性 POC 的接口契约。\n\n包含两层：\n1. `/internal/**`：DSH 集成网关内部 API（Node，默认 8090），供 Java 业务侧调用。\n2. `/api/tasks/**`：Java 业务 API（默认 8080），供前端/业务系统调用，负责权限、落库、审批审计与事件投影。\n\n统一约定：\n- 任务状态为九态封闭状态机：CREATED → AUTHORIZED → QUEUED → RUNNING ⇄ WAITING_APPROVAL → COMPLETED，另有 FAILED / CANCELLED / TIMEOUT 终态；终态不可迁出，迟到结果被丢弃。\n- 建任务 `clientRequestId` 幂等；审批 `approvalId` 幂等；重复请求返回 `replayed: true`。\n- 错误统一为 `{\"error\":{\"code\",\"message\"}}`，HTTP 状态码随错误语义返回。\n- 事件流 `seq` 单调连续，支持 `Last-Event-ID` 续传；事件体不含模型思维链。\n- 任务超时：建任务可传 `context.deadlineAt`（ISO 8601，须晚于当前且不超过 24h），否则按 `INLOE_TASK_TIMEOUT_MS`（默认 300s）；到期转 `TIMEOUT` 并在途审批自动拒绝。每任务独立 DSH 子进程，超时/取消先拒绝未决审批并落终态，再 `SIGTERM` 终止所属进程，3s 未退出升级 `SIGKILL`；迟到事件、审批帧与结果文件全部丢弃，`gw_task_execution.cancel_requested_at/process_exited_at/exit_code` 记录真实取消时延。审批超时：`INLOE_APPROVAL_TIMEOUT_MINUTES`（默认 0 关闭）开启后，进入待审批按 min(timeoutAt, requestedAt+N) 计时；到期自动拒绝未决审批（reviewer=SYSTEM、reason=APPROVAL_TIMEOUT），任务转 TIMEOUT（GW_APPROVAL_TIMEOUT）并写 SYSTEM 审计。网关重启时扫描未终结任务：QUEUED 未过期则重新入队、过期转 TIMEOUT；RUNNING 转 FAILED（GW_RECOVERED_ORPHAN），不自动重跑；待审批任务在审批超时开启时沿用落库时间继续等待，否则按原行为转 FAILED。\n- 进程池：`INLOE_DSH_MAX_PROCESSES`（默认 8）、`INLOE_DSH_MAX_PROCESSES_PER_TENANT`（默认 4）限制并发，超出 FIFO 排队；`INLOE_DSH_QUEUE_TIMEOUT_MS`（默认 30s）排队超时任务失败并标记 `GW_QUEUE_TIMEOUT`（进程池内部 `GW_DSH_QUEUE_TIMEOUT` 统一映射）；启动失败/握手超时/异常退出映射 GW_DSH_SPAWN_FAILED / GW_DSH_STARTUP_TIMEOUT / GW_DSH_HANDSHAKE_FAILED / GW_DSH_PROCESS_EXITED。\n- 配额：租户活跃任务超限返回 429 `GW_QUOTA_EXCEEDED`（按 `gw_task` 非终态计数，多副本口径一致）；单任务工具调用超限报 `GW_TOOL_QUOTA_EXCEEDED`。\n- 状态外置故障：`INLOE_STATE_STORE=mysql` 时数据库不可用返回 503 `GW_DB_UNAVAILABLE`（不静默成功）；Redis 仅做实时通知，不可用时降级为按 `seq` 从 MySQL 回放，事件不丢。\n\nPOC 已知边界（生产需补）：文件归属仅绑定租户，尚未绑定项目；除建任务与审批待办外的内部读取接口依赖内网可信，未逐请求校验租户。\n\n主要错误码：GW_BAD_REQUEST / GW_BAD_JSON / GW_INVALID_FILENAME / GW_FILE_TOO_LARGE / GW_FILE_FORBIDDEN / GW_FILE_OWNER_WRITE_FAILED / GW_PAYLOAD_TOO_LARGE / GW_TENANT_MISMATCH / GW_PROJECT_FORBIDDEN / GW_TOOL_NOT_ALLOWED / GW_AGENT_PROFILE_UNKNOWN / GW_INVALID_DEADLINE / GW_QUOTA_EXCEEDED / GW_TOOL_QUOTA_EXCEEDED / GW_TASK_NOT_FOUND / GW_STATE_CONFLICT / GW_TASK_TERMINAL / GW_APPROVAL_NOT_FOUND / GW_SESSION_NOT_FOUND / GW_TASK_TIMEOUT / GW_APPROVAL_TIMEOUT / GW_QUEUE_TIMEOUT / GW_RECOVERED_ORPHAN / GW_DB_UNAVAILABLE / GW_DSH_QUEUE_TIMEOUT / GW_DSH_STARTUP_TIMEOUT / GW_DSH_SPAWN_FAILED / GW_DSH_HANDSHAKE_FAILED / GW_DSH_PROCESS_EXITED / GW_UPSTREAM_ERROR / GW_UNREACHABLE / SANDBOX_INVALID_FILE_ID / SANDBOX_FILE_NOT_FOUND。业务侧错误码：AUTH_REQUIRED / FORBIDDEN / BAD_REQUEST / TASK_NOT_FOUND / GW_UNREACHABLE / PROJECT_REQUIRED / FILE_NAME_INVALID / FILE_TOO_LARGE / FILE_TYPE_UNSUPPORTED / DOCUMENT_NOT_FOUND / DOCUMENT_STATE_CONFLICT / OBJECT_KEY_INVALID / OBJECT_NOT_FOUND / OBJECT_TOO_LARGE / OBJECT_SIZE_MISMATCH / OBJECT_CONTENT_TYPE_MISMATCH / OBJECT_HASH_MISMATCH / SCOPE_DENIED。契约冻结：v1.0.0（2026-12-05），此后接口、枚举与错误码变更须同步本文件并通过 npm run openapi:check。"
   },
   "servers": [
     {
@@ -55,6 +55,18 @@
     {
       "name": "business-files",
       "description": "Java 业务文件直传 API（对象存储预签名，需 INLOE_OBJECT_STORAGE_ENABLED=true）"
+    },
+    {
+      "name": "monitor",
+      "description": "监控与指标"
+    },
+    {
+      "name": "business-annotations",
+      "description": "企业标注清单维护：草稿编辑、版本发布、集团审核、快照导出；任务创建时按默认模板解析后随任务下发。"
+    },
+    {
+      "name": "model-settings",
+      "description": "模型服务商配置（ADMIN）"
     }
   ],
   "paths": {
@@ -85,7 +97,11 @@
                     "active": 1,
                     "queued": 0,
                     "max": 8
-                  }
+                  },
+                  "taskStates": {
+                    "COMPLETED": 1
+                  },
+                  "queuedOldestAgeSeconds": 12
                 }
               }
             }
@@ -119,6 +135,29 @@
                 "schema": {
                   "$ref": "#/components/schemas/ReadyResponse"
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "tags": [
+          "monitor"
+        ],
+        "operationId": "getMetrics",
+        "summary": "Prometheus 指标（文本格式）",
+        "description": "不鉴权，供监控采集。状态存储异常时仍返回 200，并以 `# store_error:` 注释暴露错误码，避免探针把网关误判为不可用。",
+        "responses": {
+          "200": {
+            "description": "Prometheus text exposition（version=0.0.4）",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "# HELP gw_up Gateway process liveness\n# TYPE gw_up gauge\ngw_up 1\n# HELP gw_tasks_total Tasks projected by state\n# TYPE gw_tasks_total gauge\ngw_tasks_total{state=\"COMPLETED\"} 1\n# HELP gw_processes Runtime process pool\n# TYPE gw_processes gauge\ngw_processes{kind=\"active\"} 0\ngw_processes{kind=\"queued\"} 0\n# HELP gw_tool_calls_total Sum of tool call counts\n# TYPE gw_tool_calls_total counter\ngw_tool_calls_total 3\n"
               }
             }
           }
@@ -340,10 +379,100 @@
                   "toolCallCount": 3,
                   "errorCode": null,
                   "result": {
+                    "schemaVersion": "tender-analysis/v1",
                     "status": "succeeded",
-                    "summary": "依据原文解析出资格条件 2 条",
-                    "clauses": [],
-                    "promptVersion": "bid-review/v1"
+                    "summary": "解析完成：资格条件 1 条，评分项 1 条，风险 1 条",
+                    "errorCode": "",
+                    "overview": {
+                      "projectName": "全民营销服务",
+                      "tenderer": "天津金隅津辰房地产开发有限公司",
+                      "budget": "",
+                      "controlPrice": "费率不超过 10.5%",
+                      "locations": "天津市",
+                      "scope": "为招标人提供全民营销推介及客户导入服务",
+                      "duration": "1 年",
+                      "bidDeadline": "2026-12-11T09:30:00+08:00",
+                      "bidBond": "5 万元",
+                      "paymentTerms": "按季度结算"
+                    },
+                    "qualifications": [
+                      {
+                        "id": "Q1",
+                        "category": "资质",
+                        "requirement": "具备独立法人资格，营业执照在有效期内",
+                        "mandatory": true,
+                        "disqualifying": true,
+                        "evidence": {
+                          "section": "2.5.3.1",
+                          "page": "1",
+                          "quote": "任意一项不合格的投标文件，为无效投标"
+                        },
+                        "confidence": 0.9
+                      }
+                    ],
+                    "scoring": {
+                      "method": "综合评分法",
+                      "totalScore": 100,
+                      "priceWeight": 30,
+                      "items": [
+                        {
+                          "category": "技术标",
+                          "item": "税源地",
+                          "maxScore": 10,
+                          "criteria": "能够为推介人在天津市当地缴纳个税",
+                          "evidence": {
+                            "section": "2.5.3.3",
+                            "page": "2",
+                            "quote": "能够为推介人在天津市当地缴纳个税"
+                          },
+                          "confidence": 0.8
+                        }
+                      ]
+                    },
+                    "keyTerms": [
+                      {
+                        "term": "付款方式",
+                        "value": "按季度结算",
+                        "evidence": {
+                          "section": "十、付款",
+                          "page": "5",
+                          "quote": "每季度按双方签字的工作量确认单结算"
+                        }
+                      }
+                    ],
+                    "risks": [
+                      {
+                        "type": "废标",
+                        "description": "资格审查任一项不合格",
+                        "consequence": "投标无效",
+                        "evidence": {
+                          "section": "2.5.3.1",
+                          "page": "1",
+                          "quote": "任意一项不合格的投标文件，为无效投标"
+                        },
+                        "confidence": 0.9
+                      }
+                    ],
+                    "clarifications": [
+                      {
+                        "question": "付款节点是否可按季度结算",
+                        "reason": "原文仅指向合同附件",
+                        "evidence": {
+                          "section": "十、付款",
+                          "page": "5",
+                          "quote": "详见合同附件"
+                        }
+                      }
+                    ],
+                    "promptVersion": "bid-review/v2",
+                    "generatedBy": {
+                      "runtime": "dsh",
+                      "model": "deepseek-flash",
+                      "template": "tender-analysis/v1"
+                    },
+                    "elapsedMs": 1520,
+                    "taskId": "task_4e2789807c0740cba1e0",
+                    "agentProfile": "bid-analysis"
                   },
                   "lastEventId": "evt_task_4e2789807c0740cba1e0_000016"
                 }
@@ -358,6 +487,56 @@
           },
           "503": {
             "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/internal/agent/tasks/{taskId}/thinking": {
+      "get": {
+        "tags": [
+          "internal-tasks"
+        ],
+        "operationId": "getTaskThinking",
+        "summary": "任务思考过程全文（按步落定）",
+        "description": "返回该任务每步/每次尝试的模型思考原文（`entries[].text`）。事件流中的 `AGENT_THINKING` 只带元信息（轮次、步号、字数、用时），全文由本接口按需读取；文件位于网关结果目录 `<resultRoot>/<taskId>.thinking.json`，仅保留最近 200 条。",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/TaskId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "思考记录；任务尚无思考时 entries 为空数组",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThinkingResponse"
+                },
+                "example": {
+                  "taskId": "task_4e2789807c0740cba1e0",
+                  "entries": [
+                    {
+                      "turn": 1,
+                      "step": 2,
+                      "source": "message",
+                      "chars": 9877,
+                      "durationMs": 96500,
+                      "at": "2026-12-05T01:20:10.000Z",
+                      "text": "先通读资格条件，再整理评分办法……"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           }
         }
       }
@@ -646,6 +825,54 @@
         }
       }
     },
+    "/api/auth/login": {
+      "servers": [
+        {
+          "url": "http://127.0.0.1:8080",
+          "description": "Java 业务 API"
+        }
+      ],
+      "post": {
+        "tags": [
+          "business-auth"
+        ],
+        "operationId": "loginBusinessUser",
+        "summary": "JSON 登录（管理端 SPA）",
+        "description": "账号密码登录，成功建立会话并返回当前用户；与表单登录共用锁定、失败计数与审计。需先获取 CSRF 令牌并在请求头回传。账号或密码错误返回 401 `BAD_CREDENTIALS`，锁定返回 `ACCOUNT_LOCKED`，停用返回 `ACCOUNT_DISABLED`。",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "登录成功，返回当前用户",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
     "/api/auth/csrf": {
       "servers": [
         {
@@ -659,12 +886,8 @@
         ],
         "operationId": "getCsrfToken",
         "summary": "获取 CSRF 令牌",
-        "description": "会话级 CSRF 令牌；写操作需通过请求头或表单参数回传。",
-        "security": [
-          {
-            "cookieAuth": []
-          }
-        ],
+        "description": "会话级 CSRF 令牌；写操作需通过请求头或表单参数回传。匿名可访问，用于 SPA 登录前获取令牌。",
+        "security": [],
         "responses": {
           "200": {
             "description": "CSRF 令牌",
@@ -936,6 +1159,196 @@
         }
       }
     },
+    "/api/tasks/{taskId}/result": {
+      "servers": [
+        {
+          "url": "http://127.0.0.1:8080",
+          "description": "Java 业务 API"
+        }
+      ],
+      "get": {
+        "tags": [
+          "business-tasks"
+        ],
+        "operationId": "exportTaskResult",
+        "summary": "导出任务结果 JSON",
+        "description": "仅 COMPLETED 且已投影结果时返回结果原文；未终态返回 409 RESULT_NOT_READY，终态但无结果（失败/取消/超时）返回 404 RESULT_NOT_FOUND。响应头带 X-Result-Schema-Version 与附件文件名；导出动作写 TASK_RESULT_EXPORTED 审计，审计明细不含结果正文。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/TaskId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "结果 JSON（附件下载）",
+            "headers": {
+              "Content-Disposition": {
+                "description": "attachment; filename=\"task_{taskId}_result.json\"",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Result-Schema-Version": {
+                "description": "结果 schema 主版本，当前为 1",
+                "schema": {
+                  "type": "integer",
+                  "example": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "description": "结果原文（tender-analysis/v1 或历史结构）"
+                },
+                "example": {
+                  "schemaVersion": "tender-analysis/v1",
+                  "status": "succeeded",
+                  "summary": "解析完成"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "description": "任务不存在（TASK_NOT_FOUND）或没有可导出结果（RESULT_NOT_FOUND）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "RESULT_NOT_FOUND",
+                    "message": "任务没有可导出的结果：task_x"
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "任务未结束（RESULT_NOT_READY），稍后重试",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "RESULT_NOT_READY",
+                    "message": "任务尚未结束，结果不可导出：task_x"
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/tasks/{taskId}/result/coverage.csv": {
+      "servers": [
+        {
+          "url": "http://127.0.0.1:8080",
+          "description": "Java 业务 API"
+        }
+      ],
+      "get": {
+        "tags": [
+          "business-tasks"
+        ],
+        "operationId": "exportTaskCoverage",
+        "summary": "导出任务清单覆盖率 CSV",
+        "description": "仅 COMPLETED 且结果含清单判定时返回 UTF-8 CSV（带 BOM），逐条输出命中/未命中/不适用/未判定与理由；未终态返回 409 RESULT_NOT_READY，无结果 404 RESULT_NOT_FOUND，任务未绑定清单 404 COVERAGE_NOT_FOUND。导出动作写 TASK_RESULT_EXPORTED 审计（format=COVERAGE_CSV），不含清单正文。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/TaskId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "覆盖率 CSV（附件下载）",
+            "headers": {
+              "Content-Disposition": {
+                "description": "attachment; filename=\"task_{taskId}_coverage.csv\"",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Coverage-Rows": {
+                "description": "导出的清单条目行数",
+                "schema": {
+                  "type": "integer",
+                  "example": 113
+                }
+              }
+            },
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string",
+                  "description": "UTF-8 CSV，表头：任务ID,清单标识,清单版本,条目ID,分组,条款号,条目内容,后果类型,判定,理由,原文定位"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "description": "任务不存在或没有覆盖率数据（TASK_NOT_FOUND / RESULT_NOT_FOUND / COVERAGE_NOT_FOUND）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "COVERAGE_NOT_FOUND",
+                    "message": "任务没有清单覆盖率数据：task_x"
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "任务未结束（RESULT_NOT_READY），稍后重试",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
     "/api/tasks/{taskId}/approve": {
       "servers": [
         {
@@ -1156,6 +1569,117 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AuditResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/audit/export": {
+      "servers": [
+        {
+          "url": "http://127.0.0.1:8080",
+          "description": "Java 业务 API"
+        }
+      ],
+      "get": {
+        "tags": [
+          "business-audit"
+        ],
+        "operationId": "exportAuditLogs",
+        "summary": "审计日志导出（仅管理员，CSV）",
+        "description": "管理员导出本租户审计记录，单次固定上限 10000 行；CSV 含 UTF-8 BOM，字段按 RFC 4180 转义。导出动作本身写 `AUDIT_EXPORTED` 审计（不含正文）。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "actor",
+            "in": "query",
+            "required": false,
+            "description": "操作人标识",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "action",
+            "in": "query",
+            "required": false,
+            "description": "审计动作，大小写不敏感",
+            "schema": {
+              "type": "string",
+              "maxLength": 48
+            }
+          },
+          {
+            "name": "object",
+            "in": "query",
+            "required": false,
+            "description": "审计对象精确匹配",
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "时间起（含），yyyy-MM-dd",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "description": "时间止（含），yyyy-MM-dd",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "CSV 附件",
+            "headers": {
+              "Content-Disposition": {
+                "description": "附件文件名 audit_export_yyyyMMddHHmmss.csv",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Audit-Export-Rows": {
+                "description": "本次导出行数（≤10000）",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -1565,6 +2089,1348 @@
           }
         }
       }
+    },
+    "/api/annotations": {
+      "get": {
+        "tags": [
+          "business-annotations"
+        ],
+        "operationId": "listAnnotations",
+        "summary": "标注清单列表（分页）",
+        "description": "ADMIN/APPROVER 可读；按租户隔离，支持 scopeLevel/status/关键词筛选。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "GROUP",
+                "ENTERPRISE"
+              ]
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "ACTIVE",
+                "INACTIVE"
+              ]
+            }
+          },
+          {
+            "name": "keyword",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "清单分页",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotationListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "business-annotations"
+        ],
+        "operationId": "createAnnotation",
+        "summary": "新建或复制标注清单",
+        "description": "仅 ADMIN；copyFromId 复制默认条目。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAnnotationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "已创建",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotationProfile"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/annotations/import": {
+      "post": {
+        "tags": [
+          "business-annotations"
+        ],
+        "operationId": "importAnnotation",
+        "summary": "从 Markdown/CSV 导入为草稿",
+        "description": "仅 ADMIN；解析失败不落库。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportAnnotationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "已导入",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotationDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/annotations/{profileId}": {
+      "get": {
+        "tags": [
+          "business-annotations"
+        ],
+        "operationId": "getAnnotation",
+        "summary": "标注清单详情（含草稿条目）",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "profileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 26
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "清单详情",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotationDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "business-annotations"
+        ],
+        "operationId": "updateAnnotation",
+        "summary": "更新元数据与草稿条目",
+        "description": "仅 ADMIN；items 为整体替换。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "profileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 26
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAnnotationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已更新",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotationDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/annotations/{profileId}/status": {
+      "patch": {
+        "tags": [
+          "business-annotations"
+        ],
+        "operationId": "changeAnnotationStatus",
+        "summary": "启用/停用清单",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "profileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 26
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnnotationStatusRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已更新",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotationProfile"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/annotations/{profileId}/default": {
+      "post": {
+        "tags": [
+          "business-annotations"
+        ],
+        "operationId": "setAnnotationDefault",
+        "summary": "设为租户默认清单",
+        "description": "同一租户只保留一个默认清单；需清单为 ACTIVE 且已发布过版本，否则 409。写 ANNOTATION_DEFAULT_CHANGED 审计。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "profileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 26
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已设为默认",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotationProfile"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "business-annotations"
+        ],
+        "operationId": "clearAnnotationDefault",
+        "summary": "取消租户默认清单",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "profileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 26
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已取消默认",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotationProfile"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/annotations/{profileId}/items": {
+      "get": {
+        "tags": [
+          "business-annotations"
+        ],
+        "operationId": "listAnnotationItems",
+        "summary": "草稿条目列表",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "profileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 26
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "条目列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AnnotationItem"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "business-annotations"
+        ],
+        "operationId": "replaceAnnotationItems",
+        "summary": "整体替换草稿条目",
+        "description": "仅 ADMIN；空数组或超过 300 条返回 400。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "profileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 26
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaceAnnotationItemsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "替换后的条目",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AnnotationItem"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/annotations/{profileId}/publish": {
+      "post": {
+        "tags": [
+          "business-annotations"
+        ],
+        "operationId": "publishAnnotation",
+        "summary": "提交/发布新版本",
+        "description": "仅 ADMIN。ENTERPRISE 提交即发布；GROUP 进入 REVIEWING，由集团负责人审核。发布时冻结条目快照。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "profileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 26
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishAnnotationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "版本状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotationPublishResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/annotations/{profileId}/versions": {
+      "get": {
+        "tags": [
+          "business-annotations"
+        ],
+        "operationId": "listAnnotationVersions",
+        "summary": "版本列表",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "profileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 26
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "版本列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AnnotationVersion"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/annotations/{profileId}/versions/{versionNo}": {
+      "get": {
+        "tags": [
+          "business-annotations"
+        ],
+        "operationId": "getAnnotationVersion",
+        "summary": "版本快照（含条目）",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "profileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 26
+            }
+          },
+          {
+            "name": "versionNo",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "版本快照",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotationVersionSnapshot"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/annotations/{profileId}/versions/{versionNo}/approve": {
+      "post": {
+        "tags": [
+          "business-annotations"
+        ],
+        "operationId": "approveAnnotationVersion",
+        "summary": "集团负责人审核通过并发布",
+        "description": "仅 ADMIN（POC 以管理员代表集团负责人）；版本须为 REVIEWING。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "profileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 26
+            }
+          },
+          {
+            "name": "versionNo",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewAnnotationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已发布",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotationVersion"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/annotations/{profileId}/versions/{versionNo}/reject": {
+      "post": {
+        "tags": [
+          "business-annotations"
+        ],
+        "operationId": "rejectAnnotationVersion",
+        "summary": "审核驳回",
+        "description": "仅 ADMIN；驳回后版本状态置为 DRAFT，可继续编辑后重新提交。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "profileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 26
+            }
+          },
+          {
+            "name": "versionNo",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewAnnotationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已驳回",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotationVersion"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/annotations/{profileId}/versions/{versionNo}/restore": {
+      "post": {
+        "tags": [
+          "business-annotations"
+        ],
+        "operationId": "restoreAnnotationVersion",
+        "summary": "以历史版本重建草稿",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "profileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 26
+            }
+          },
+          {
+            "name": "versionNo",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "重建后的草稿条目",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AnnotationItem"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/annotations/{profileId}/export": {
+      "get": {
+        "tags": [
+          "business-annotations"
+        ],
+        "operationId": "exportAnnotation",
+        "summary": "导出快照（CSV/Markdown）",
+        "description": "version 省略时导出当前草稿；指定时导出冻结快照。导出动作写审计。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "profileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 26
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "csv",
+                "md"
+              ],
+              "default": "csv"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "文件内容",
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/model-providers": {
+      "get": {
+        "tags": [
+          "model-settings"
+        ],
+        "operationId": "listModelProviders",
+        "summary": "模型服务商列表（ADMIN）",
+        "description": "按租户隔离；API Key 只返回是否已配置与尾号。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "服务商列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ModelProvider"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/model-providers/{providerId}": {
+      "put": {
+        "tags": [
+          "model-settings"
+        ],
+        "operationId": "saveModelProvider",
+        "summary": "新增或更新模型服务商（ADMIN）",
+        "description": "API Key 仅写入不回显；apiProtocol 支持 openai-completions 与 deepseek-official（后者标识固定为 deepseek-official）。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "providerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{1,31}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelProviderSaveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "保存后的服务商",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelProvider"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "model-settings"
+        ],
+        "operationId": "deleteModelProvider",
+        "summary": "删除模型服务商（ADMIN）",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "providerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{1,31}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "删除结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "deleted": {
+                      "type": "boolean"
+                    },
+                    "providerId": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/model-providers/{providerId}/default": {
+      "post": {
+        "tags": [
+          "model-settings"
+        ],
+        "operationId": "setDefaultModelProvider",
+        "summary": "设为默认模型服务商（ADMIN）",
+        "description": "默认服务商对未指定模型的新任务生效；停用的服务商不能设为默认。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "providerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{1,31}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "更新后的服务商",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelProvider"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/model-providers/test": {
+      "post": {
+        "tags": [
+          "model-settings"
+        ],
+        "operationId": "testModelProvider",
+        "summary": "测试模型服务商连通性（ADMIN）",
+        "description": "请求 {baseUrl}/models 验证端点与 Key；providerId 存在时复用已保存的 Key。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelProviderTestRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "连通结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "latencyMs": {
+                      "type": "integer"
+                    },
+                    "modelCount": {
+                      "type": "integer"
+                    },
+                    "models": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1627,7 +3493,7 @@
     },
     "responses": {
       "Unauthorized": {
-        "description": "未登录、会话过期或 CSRF 校验失败",
+        "description": "未登录或会话过期（AUTH_REQUIRED）",
         "content": {
           "application/json": {
             "schema": {
@@ -1659,7 +3525,7 @@
         }
       },
       "Forbidden": {
-        "description": "租户或项目越权（GW_TENANT_MISMATCH / GW_PROJECT_FORBIDDEN / GW_FILE_FORBIDDEN）",
+        "description": "租户/项目越权或权限不足（GW_TENANT_MISMATCH / GW_PROJECT_FORBIDDEN / GW_FILE_FORBIDDEN / FORBIDDEN）；Java `/api/**` 的 CSRF 令牌缺失或失效同样返回 403 FORBIDDEN",
         "content": {
           "application/json": {
             "schema": {
@@ -1675,7 +3541,7 @@
         }
       },
       "NotFound": {
-        "description": "资源不存在（GW_TASK_NOT_FOUND / GW_APPROVAL_NOT_FOUND / GW_SESSION_NOT_FOUND / SANDBOX_FILE_NOT_FOUND）",
+        "description": "资源不存在（GW_TASK_NOT_FOUND / GW_APPROVAL_NOT_FOUND / GW_SESSION_NOT_FOUND / SANDBOX_FILE_NOT_FOUND / TASK_NOT_FOUND / DOCUMENT_NOT_FOUND）",
         "content": {
           "application/json": {
             "schema": {
@@ -1853,11 +3719,12 @@
       },
       "EventType": {
         "type": "string",
-        "description": "九种任务事件",
+        "description": "任务事件类型；AGENT_THINKING 只带思考元信息，全文按需从任务目录读取",
         "enum": [
           "TASK_STATE_CHANGED",
           "AGENT_STEP_STARTED",
           "AGENT_STEP_ENDED",
+          "AGENT_THINKING",
           "TOOL_CALL_STARTED",
           "TOOL_CALL_ENDED",
           "APPROVAL_REQUIRED",
@@ -1865,6 +3732,58 @@
           "RESULT_READY",
           "ERROR_RAISED"
         ]
+      },
+      "ThinkingResponse": {
+        "type": "object",
+        "required": [
+          "taskId",
+          "entries"
+        ],
+        "properties": {
+          "taskId": {
+            "type": "string"
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "text"
+              ],
+              "properties": {
+                "turn": {
+                  "type": "integer",
+                  "nullable": true
+                },
+                "step": {
+                  "type": "integer",
+                  "nullable": true
+                },
+                "source": {
+                  "type": "string",
+                  "enum": [
+                    "message",
+                    "attempt"
+                  ]
+                },
+                "chars": {
+                  "type": "integer"
+                },
+                "durationMs": {
+                  "type": "integer",
+                  "nullable": true
+                },
+                "at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "text": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
       },
       "ErrorResponse": {
         "type": "object",
@@ -1964,6 +3883,20 @@
             "type": "string",
             "nullable": true,
             "description": "healthz 读取任务数失败时的错误码"
+          },
+          "taskStates": {
+            "type": "object",
+            "description": "按状态的任务计数；DB 不可用时为空对象",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "queuedOldestAgeSeconds": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true,
+            "description": "最老排队任务已等待秒数；无排队或 DB 不可用时为 null"
           }
         }
       },
@@ -2441,6 +4374,393 @@
             "additionalProperties": true,
             "description": "运行时/模型/模板等生成信息"
           }
+        },
+        "deprecated": true,
+        "description": "旧版结果（bid-review/v1 及更早，自由 clauses）。仅用于历史数据兼容；新结果统一为 TenderAnalysis。"
+      },
+      "TenderAnalysis": {
+        "type": "object",
+        "description": "招标文件解析结果（网关落库前归一化，字段恒在；status=failed 时业务分区为空）。标量上限：长文本 2000 字、短字段 300 字、单分区最多 120 条。",
+        "required": [
+          "schemaVersion",
+          "status",
+          "summary",
+          "errorCode",
+          "overview",
+          "qualifications",
+          "scoring",
+          "keyTerms",
+          "risks",
+          "clarifications",
+          "promptVersion",
+          "generatedBy",
+          "elapsedMs",
+          "taskId",
+          "agentProfile"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "type": "string",
+            "enum": [
+              "tender-analysis/v1",
+              "tender-analysis/v1.1"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "succeeded",
+              "failed"
+            ]
+          },
+          "summary": {
+            "type": "string"
+          },
+          "errorCode": {
+            "type": "string",
+            "description": "失败错误码，成功时为空串"
+          },
+          "overview": {
+            "$ref": "#/components/schemas/TenderOverview"
+          },
+          "qualifications": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TenderQualification"
+            }
+          },
+          "scoring": {
+            "$ref": "#/components/schemas/TenderScoring"
+          },
+          "keyTerms": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TenderKeyTerm"
+            }
+          },
+          "risks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TenderRisk"
+            }
+          },
+          "clarifications": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TenderClarification"
+            }
+          },
+          "promptVersion": {
+            "type": "string",
+            "example": "bid-review/v2"
+          },
+          "generatedBy": {
+            "type": "object",
+            "required": [
+              "runtime",
+              "model",
+              "template"
+            ],
+            "properties": {
+              "runtime": {
+                "type": "string",
+                "example": "dsh|mock"
+              },
+              "model": {
+                "type": "string",
+                "example": "deepseek-flash"
+              },
+              "provider": {
+                "type": "string",
+                "description": "实际使用的服务商标识（内置为 deepseek-official）",
+                "example": "88api"
+              },
+              "template": {
+                "type": "string",
+                "description": "提示词模板标识"
+              }
+            }
+          },
+          "elapsedMs": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 0
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "agentProfile": {
+            "type": "string"
+          },
+          "checklist": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TenderChecklist"
+              }
+            ],
+            "nullable": true
+          }
+        }
+      },
+      "TenderOverview": {
+        "type": "object",
+        "description": "项目概况，缺失字段为空串",
+        "required": [
+          "projectName",
+          "tenderer",
+          "budget",
+          "controlPrice",
+          "locations",
+          "scope",
+          "duration",
+          "bidDeadline",
+          "bidBond",
+          "paymentTerms"
+        ],
+        "properties": {
+          "projectName": {
+            "type": "string"
+          },
+          "tenderer": {
+            "type": "string"
+          },
+          "budget": {
+            "type": "string"
+          },
+          "controlPrice": {
+            "type": "string"
+          },
+          "locations": {
+            "type": "string",
+            "description": "服务地点，多个用中文分号连接"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "duration": {
+            "type": "string"
+          },
+          "bidDeadline": {
+            "type": "string"
+          },
+          "bidBond": {
+            "type": "string"
+          },
+          "paymentTerms": {
+            "type": "string"
+          }
+        }
+      },
+      "TenderEvidence": {
+        "type": "object",
+        "description": "原文定位：章节/页码/摘录，只允许来自上传文件原文",
+        "required": [
+          "section",
+          "page",
+          "quote"
+        ],
+        "properties": {
+          "section": {
+            "type": "string",
+            "description": "章节号，如 2.5.3.1；缺失为空串",
+            "example": "2.5.3.1"
+          },
+          "page": {
+            "type": "string",
+            "description": "页码（字符串，缺失为空串）",
+            "example": "1"
+          },
+          "quote": {
+            "type": "string",
+            "description": "原文摘录，最长 600 字",
+            "example": "任意一项不合格的投标文件，为无效投标"
+          }
+        }
+      },
+      "TenderQualification": {
+        "type": "object",
+        "required": [
+          "id",
+          "category",
+          "requirement",
+          "mandatory",
+          "disqualifying",
+          "evidence",
+          "confidence"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "example": "Q1"
+          },
+          "category": {
+            "type": "string",
+            "example": "资质"
+          },
+          "requirement": {
+            "type": "string"
+          },
+          "mandatory": {
+            "type": "boolean",
+            "nullable": true,
+            "description": "是否必须满足；无法判断时为 null"
+          },
+          "disqualifying": {
+            "type": "boolean",
+            "description": "不满足是否直接废标"
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/TenderEvidence"
+          },
+          "confidence": {
+            "type": "number",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 1
+          }
+        }
+      },
+      "TenderScoring": {
+        "type": "object",
+        "required": [
+          "method",
+          "totalScore",
+          "priceWeight",
+          "items"
+        ],
+        "properties": {
+          "method": {
+            "type": "string",
+            "example": "综合评分法"
+          },
+          "totalScore": {
+            "type": "number",
+            "nullable": true
+          },
+          "priceWeight": {
+            "type": "number",
+            "nullable": true,
+            "description": "价格分权重/分值"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TenderScoreItem"
+            }
+          }
+        }
+      },
+      "TenderScoreItem": {
+        "type": "object",
+        "required": [
+          "category",
+          "item",
+          "maxScore",
+          "criteria",
+          "evidence",
+          "confidence"
+        ],
+        "properties": {
+          "category": {
+            "type": "string",
+            "example": "技术标"
+          },
+          "item": {
+            "type": "string",
+            "example": "税源地"
+          },
+          "maxScore": {
+            "type": "number",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 1000
+          },
+          "criteria": {
+            "type": "string"
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/TenderEvidence"
+          },
+          "confidence": {
+            "type": "number",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 1
+          }
+        }
+      },
+      "TenderKeyTerm": {
+        "type": "object",
+        "required": [
+          "term",
+          "value",
+          "evidence"
+        ],
+        "properties": {
+          "term": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/TenderEvidence"
+          }
+        }
+      },
+      "TenderRisk": {
+        "type": "object",
+        "required": [
+          "type",
+          "description",
+          "consequence",
+          "evidence",
+          "confidence"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "example": "废标"
+          },
+          "description": {
+            "type": "string"
+          },
+          "consequence": {
+            "type": "string"
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/TenderEvidence"
+          },
+          "confidence": {
+            "type": "number",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 1
+          },
+          "checklistItemId": {
+            "type": "string",
+            "maxLength": 26,
+            "description": "命中的清单条目 ID；清单外风险为空串"
+          }
+        }
+      },
+      "TenderClarification": {
+        "type": "object",
+        "required": [
+          "question",
+          "reason",
+          "evidence"
+        ],
+        "properties": {
+          "question": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/TenderEvidence"
+          }
         }
       },
       "AuditEntry": {
@@ -2644,7 +4964,10 @@
           },
           "decision": {
             "type": "string",
-            "enum": ["approve", "reject"]
+            "enum": [
+              "approve",
+              "reject"
+            ]
           },
           "reviewerId": {
             "type": "string"
@@ -2744,9 +5067,10 @@
             "nullable": true,
             "allOf": [
               {
-                "$ref": "#/components/schemas/AgentResult"
+                "$ref": "#/components/schemas/TenderAnalysis"
               }
-            ]
+            ],
+            "description": "任务结果；网关落库前已归一化为 tender-analysis/v1"
           },
           "events": {
             "type": "array",
@@ -2828,6 +5152,12 @@
             "nullable": true,
             "description": "实际生效的超时时间"
           },
+          "approvalTimeoutAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "审批超时时间：min(timeoutAt, 审批请求时间 + INLOE_APPROVAL_TIMEOUT_MINUTES)；0 关闭时为空"
+          },
           "toolCallCount": {
             "type": "integer",
             "minimum": 0,
@@ -2836,15 +5166,16 @@
           "errorCode": {
             "type": "string",
             "nullable": true,
-            "description": "终态失败/超时错误码，如 GW_TASK_TIMEOUT；进程池排队超时为 GW_QUEUE_TIMEOUT；网关重启导致 RUNNING/待审批任务无法恢复时为 GW_RECOVERED_ORPHAN"
+            "description": "终态失败/超时错误码，如 GW_TASK_TIMEOUT；审批超时为 GW_APPROVAL_TIMEOUT；进程池排队超时为 GW_QUEUE_TIMEOUT；网关重启导致 RUNNING 任务无法恢复时为 GW_RECOVERED_ORPHAN"
           },
           "result": {
             "nullable": true,
             "allOf": [
               {
-                "$ref": "#/components/schemas/AgentResult"
+                "$ref": "#/components/schemas/TenderAnalysis"
               }
-            ]
+            ],
+            "description": "任务结果；网关落库前已归一化为 tender-analysis/v1"
           },
           "lastEventId": {
             "type": "string"
@@ -2945,7 +5276,7 @@
           "payload": {
             "type": "object",
             "additionalProperties": true,
-            "description": "事件载荷：TASK_STATE_CHANGED → {from,to}；AGENT_STEP_* → {step,dshType?,...}；TOOL_CALL_* → {toolName,toolLevel,ok,errorCode?,durationMs?}；APPROVAL_REQUIRED → Approval；APPROVAL_RESOLVED → {approvalId,decision,reviewerId,reason}；RESULT_READY → AgentResult；ERROR_RAISED → {code,message}"
+            "description": "事件载荷：TASK_STATE_CHANGED → {from,to}；AGENT_STEP_* → {step,dshType?,...}；TOOL_CALL_* → {toolName,toolLevel,ok,errorCode?,durationMs?}；APPROVAL_REQUIRED → Approval；APPROVAL_RESOLVED → {approvalId,decision,reviewerId,reason}；RESULT_READY → TenderAnalysis；ERROR_RAISED → {code,message}"
           }
         }
       },
@@ -3156,6 +5487,25 @@
           }
         }
       },
+      "LoginRequest": {
+        "type": "object",
+        "required": [
+          "username",
+          "password"
+        ],
+        "properties": {
+          "username": {
+            "type": "string",
+            "maxLength": 64,
+            "example": "submitter1"
+          },
+          "password": {
+            "type": "string",
+            "maxLength": 128,
+            "example": "********"
+          }
+        }
+      },
       "CsrfResponse": {
         "type": "object",
         "required": [
@@ -3330,6 +5680,686 @@
             }
           }
         ]
+      },
+      "AnnotationItem": {
+        "type": "object",
+        "required": [
+          "itemId",
+          "group",
+          "content",
+          "enabled",
+          "sortOrder"
+        ],
+        "properties": {
+          "itemId": {
+            "type": "string",
+            "maxLength": 26
+          },
+          "group": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "clause": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 64
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "consequence": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 128
+          },
+          "keywords": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 512
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "sortOrder": {
+            "type": "integer"
+          }
+        }
+      },
+      "AnnotationItemInput": {
+        "type": "object",
+        "required": [
+          "group",
+          "content"
+        ],
+        "properties": {
+          "itemId": {
+            "type": "string",
+            "maxLength": 26
+          },
+          "group": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "clause": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "consequence": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "keywords": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "sortOrder": {
+            "type": "integer"
+          }
+        }
+      },
+      "AnnotationProfile": {
+        "type": "object",
+        "required": [
+          "profileId",
+          "tenantId",
+          "name",
+          "scopeLevel",
+          "status",
+          "isDefault"
+        ],
+        "properties": {
+          "profileId": {
+            "type": "string",
+            "maxLength": 26
+          },
+          "tenantId": {
+            "type": "string",
+            "maxLength": 26
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "scopeLevel": {
+            "type": "string",
+            "enum": [
+              "GROUP",
+              "ENTERPRISE"
+            ]
+          },
+          "description": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 512
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ACTIVE",
+              "INACTIVE"
+            ]
+          },
+          "isDefault": {
+            "type": "boolean"
+          },
+          "currentVersionId": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 26
+          },
+          "createdBy": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "draftCount": {
+            "type": "integer",
+            "nullable": true
+          }
+        }
+      },
+      "AnnotationDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/AnnotationProfile"
+          },
+          {
+            "type": "object",
+            "required": [
+              "items"
+            ],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AnnotationItem"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "AnnotationVersion": {
+        "type": "object",
+        "required": [
+          "versionId",
+          "version",
+          "status",
+          "itemCount"
+        ],
+        "properties": {
+          "versionId": {
+            "type": "string",
+            "maxLength": 26
+          },
+          "version": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "DRAFT",
+              "REVIEWING",
+              "PUBLISHED",
+              "RETIRED"
+            ]
+          },
+          "itemCount": {
+            "type": "integer"
+          },
+          "changeNote": {
+            "type": "string",
+            "nullable": true
+          },
+          "submittedBy": {
+            "type": "string",
+            "nullable": true
+          },
+          "submittedAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "reviewedBy": {
+            "type": "string",
+            "nullable": true
+          },
+          "reviewedAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "publishedBy": {
+            "type": "string",
+            "nullable": true
+          },
+          "publishedAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "createdAt": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "AnnotationVersionSnapshot": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/AnnotationVersion"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AnnotationItem"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "AnnotationListResponse": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnnotationProfile"
+            }
+          },
+          "total": {
+            "type": "integer"
+          },
+          "page": {
+            "type": "integer"
+          },
+          "size": {
+            "type": "integer"
+          }
+        }
+      },
+      "CreateAnnotationRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "scopeLevel"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "scopeLevel": {
+            "type": "string",
+            "enum": [
+              "GROUP",
+              "ENTERPRISE"
+            ]
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "copyFromId": {
+            "type": "string",
+            "maxLength": 26
+          }
+        }
+      },
+      "UpdateAnnotationRequest": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ACTIVE",
+              "INACTIVE"
+            ]
+          },
+          "items": {
+            "type": "array",
+            "maxItems": 300,
+            "items": {
+              "$ref": "#/components/schemas/AnnotationItemInput"
+            }
+          }
+        }
+      },
+      "AnnotationStatusRequest": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ACTIVE",
+              "INACTIVE"
+            ]
+          }
+        }
+      },
+      "ReplaceAnnotationItemsRequest": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 300,
+            "items": {
+              "$ref": "#/components/schemas/AnnotationItemInput"
+            }
+          }
+        }
+      },
+      "PublishAnnotationRequest": {
+        "type": "object",
+        "properties": {
+          "changeNote": {
+            "type": "string",
+            "maxLength": 512
+          }
+        }
+      },
+      "ReviewAnnotationRequest": {
+        "type": "object",
+        "properties": {
+          "comment": {
+            "type": "string",
+            "maxLength": 512
+          }
+        }
+      },
+      "AnnotationPublishResult": {
+        "type": "object",
+        "required": [
+          "profileId",
+          "version",
+          "versionId",
+          "status",
+          "itemCount"
+        ],
+        "properties": {
+          "profileId": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "versionId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "REVIEWING",
+              "PUBLISHED"
+            ]
+          },
+          "itemCount": {
+            "type": "integer"
+          }
+        }
+      },
+      "ImportAnnotationRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "scopeLevel",
+          "format",
+          "content"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "scopeLevel": {
+            "type": "string",
+            "enum": [
+              "GROUP",
+              "ENTERPRISE"
+            ]
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "md",
+              "csv"
+            ]
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 2000000
+          }
+        }
+      },
+      "TenderChecklistFinding": {
+        "type": "object",
+        "required": [
+          "itemId",
+          "group",
+          "content",
+          "verdict"
+        ],
+        "properties": {
+          "itemId": {
+            "type": "string",
+            "maxLength": 26
+          },
+          "group": {
+            "type": "string"
+          },
+          "clause": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "consequence": {
+            "type": "string"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "hit",
+              "miss",
+              "na",
+              "unjudged"
+            ]
+          },
+          "note": {
+            "type": "string"
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/TenderEvidence"
+          }
+        }
+      },
+      "TenderChecklist": {
+        "type": "object",
+        "required": [
+          "total",
+          "covered",
+          "missed",
+          "notApplicable",
+          "unjudged",
+          "coverageRate",
+          "threshold",
+          "needsManualReview",
+          "findings"
+        ],
+        "properties": {
+          "profileId": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "nullable": true
+          },
+          "total": {
+            "type": "integer"
+          },
+          "covered": {
+            "type": "integer"
+          },
+          "missed": {
+            "type": "integer"
+          },
+          "notApplicable": {
+            "type": "integer"
+          },
+          "unjudged": {
+            "type": "integer"
+          },
+          "coverageRate": {
+            "type": "number"
+          },
+          "threshold": {
+            "type": "number"
+          },
+          "needsManualReview": {
+            "type": "boolean"
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TenderChecklistFinding"
+            }
+          }
+        }
+      },
+      "ModelProvider": {
+        "type": "object",
+        "required": [
+          "providerId",
+          "displayName",
+          "apiProtocol",
+          "defaultModel",
+          "enabled",
+          "isDefault",
+          "hasApiKey"
+        ],
+        "properties": {
+          "providerId": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{1,31}$"
+          },
+          "displayName": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "apiProtocol": {
+            "type": "string",
+            "enum": [
+              "openai-completions",
+              "deepseek-official"
+            ]
+          },
+          "baseUrl": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 255
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "defaultModel": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "isDefault": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "hasApiKey": {
+            "type": "boolean"
+          },
+          "keySuffix": {
+            "type": "string",
+            "nullable": true
+          },
+          "updatedBy": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ModelProviderSaveRequest": {
+        "type": "object",
+        "required": [
+          "providerId",
+          "displayName",
+          "apiProtocol",
+          "defaultModel"
+        ],
+        "properties": {
+          "providerId": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{1,31}$"
+          },
+          "displayName": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "apiProtocol": {
+            "type": "string",
+            "enum": [
+              "openai-completions",
+              "deepseek-official"
+            ]
+          },
+          "baseUrl": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "apiKey": {
+            "type": "string",
+            "maxLength": 512,
+            "description": "仅写入；留空表示保持原 Key"
+          },
+          "clearApiKey": {
+            "type": "boolean"
+          },
+          "models": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          "defaultModel": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ModelProviderTestRequest": {
+        "type": "object",
+        "properties": {
+          "providerId": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "baseUrl": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "apiKey": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "model": {
+            "type": "string",
+            "maxLength": 64
+          }
+        }
       }
     }
   }

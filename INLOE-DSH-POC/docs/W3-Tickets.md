@@ -31,7 +31,7 @@ W3 只做业务查询、权限与审计收口；M1 出口中的 staging 桶策�
 
 ## 通用 Definition of Done
 
-- 代码合并前通过既有回归：网关 `npm test`（当前 99 项：86 通过 + 13 项 MySQL/Redis 默认跳过；开启门控后 99/99）、Java `mvn test`（当前 70 项，其中 4 项 MinIO 冒烟默认跳过；门控后 70/70）、OpenAPI 漂移检查。
+- 代码合并前通过既有回归：网关 `npm test`（当前 118 项：104 通过 + 14 项 MySQL/Redis 默认跳过；开启门控后全量通过，Redis/MinIO 环境项跳过）、Java `mvn test`（当前 108 项：104 通过 + 4 项 MinIO 冒烟默认跳过）、OpenAPI 漂移检查（9/9）。
 - 新增或变更接口必须同步 `docs/openapi.json` 与 `gateway/test/openapi.test.mjs` 的 `EXPECTED_OPERATIONS`，不得只改代码。
 - 涉及 MySQL 的 ticket 同时覆盖全新库（`db/schema.sql`）和已有库迁移（`db/migrations/*.sql`），迁移必须可重复执行。
 - 查询类接口必须明确数据范围（租户/项目/角色/本人）、分页上限与排序，禁止拼接 SQL。
@@ -205,7 +205,7 @@ cd api && ~/tools/apache-maven-3.9.16/bin/mvn -o test   # 70 项：66 通过 + 4
 
 ### W3-F3 结果投影接口与导出
 
-**主责**：Java　**估算**：2pd　**优先级**：P1　**依赖**：F2　**状态**：未开始
+**主责**：Java　**估算**：2pd　**优先级**：P1　**依赖**：F2　**状态**：已完成
 
 **目标**：结果脱离网关可读、可下载，为业务系统对接提供稳定契约。
 
@@ -223,6 +223,22 @@ cd api && ~/tools/apache-maven-3.9.16/bin/mvn -o test   # 70 项：66 通过 + 4
 - 迁移可重复执行；Java 测试与契约测试通过。
 
 **不做**：不做 PDF/Word 报告渲染；不做对象存储结果外置（后续单独评估）。
+
+**验证记录（2026-12-05）**
+
+```bash
+cd api && ~/tools/apache-maven-3.9.16/bin/mvn -o test        # 85 项：81 通过 + 4 项 MinIO 跳过
+cd gateway && npm run openapi:check                         # 9/9
+cd gateway && npm test                                      # 114 项：100 通过 + 14 项门控跳过
+docker exec -i -e MYSQL_PWD=... deploy-mysql-1 mysql -uroot inloe < db/migrations/20261209_w3_result_export.sql   # 连跑两次均成功
+```
+
+- 完成态任务 `GET /api/tasks/{taskId}/result` 返回 200，头含 `Content-Disposition: attachment; filename="task_{taskId}_result.json"` 与 `X-Result-Schema-Version: 1`，正文为 `result_json` 原样（`schemaVersion=tender-analysis/v1`）。
+- 审批等待中（WAITING_APPROVAL）导出返回 409 `RESULT_NOT_READY`；FAILED 无结果返回 404 `RESULT_NOT_FOUND`；未投影任务 404 `TASK_NOT_FOUND`。
+- 审批通过转 COMPLETED 后再次导出成功；`sys_audit_log` 记录 `TASK_RESULT_EXPORTED`，detail 仅 `{state, schemaVersion, result=SUCCESS}`，不含结果正文。
+- 新增 `TaskServiceResultExportTest` 6 项：完成导出+审计、运行中 409、失败 404、完成无结果 404、未投影 404、无权限拒绝且不写审计。
+- 迁移幂等：`information_schema` 检测 + `PREPARE`，重复执行不报错；回滚方式 `ALTER TABLE bid_task DROP COLUMN result_schema_version`。
+- 实测（mock 网关 + 临时 18081 实例 + 临时账号）：测试任务、上传文件、结果文件与 `/tmp` 临时文件验后已全部清理。
 
 ---
 
@@ -266,7 +282,7 @@ cd api && ~/tools/apache-maven-3.9.16/bin/mvn -o test   # 64 项：60 通过 + 4
 
 ### W3-G2 审批超时策略与自动收敛
 
-**主责**：Gateway　**估算**：2.5pd　**优先级**：P1　**依赖**：G1　**状态**：未开始
+**主责**：Gateway　**估算**：2.5pd　**优先级**：P1　**依赖**：G1　**状态**：已完成
 
 **目标**：审批长时间无处理时有明确归宿，不依赖任务级超时兜底。
 
@@ -285,13 +301,26 @@ cd api && ~/tools/apache-maven-3.9.16/bin/mvn -o test   # 64 项：60 通过 + 4
 
 **不做**：不做多级审批链、抄送、催办通知；不改九态枚举。
 
+**验证记录（2026-12-05）**
+
+```bash
+cd gateway
+npm test                                              # 105 项：91 通过 + 14 项 MySQL/Redis 默认跳过
+INLOE_TEST_MYSQL=1 INLOE_DB_PASSWORD=*** npm test     # 102 通过 / 3 跳过（Redis 2 + MinIO 1），0 失败
+cd ../api && ~/tools/apache-maven-3.9.16/bin/mvn -o test  # 70 项：66 通过 + 4 项 MinIO 跳过
+```
+
+- 新增 `test/approval-timeout.test.mjs`：到期自动拒绝并转 `TIMEOUT/GW_APPROVAL_TIMEOUT`、关闭配置保持等待、重启沿用落库时间、落库时间已过期立即收敛、人工审批与超时并发只生效一次、MySQL 落库与审计回读。
+- 迁移 `db/migrations/20261208_w3_approval_timeout.sql` 已对本地 `inloe` 库重复执行两次验证幂等；`db/schema.sql` 同步新增 `gw_task.approval_timeout_at` 及旧库兼容列。
+- 验证数据：测试任务、审批、事件与 `sys_audit_log`（`object=taskId`）均在用例 `t.after` 清理；迁移只加列，无数据改写。回滚：`ALTER TABLE gw_task DROP COLUMN approval_timeout_at;`（需先回退代码）。
+
 ---
 
 ## Epic H：工作台与契约
 
 ### W3-H1 工作台升级：分页、待办与审计视图
 
-**主责**：Java　**估算**：3pd　**优先级**：P1　**依赖**：F1、E2、G1、F2　**状态**：未开始
+**主责**：Java　**估算**：3pd　**优先级**：P1　**依赖**：F1、E2、G1、F2　**状态**：已完成
 
 **目标**：试点用户在工作台内完成“看列表、看待办、查审计”的日常操作。
 
@@ -309,11 +338,26 @@ cd api && ~/tools/apache-maven-3.9.16/bin/mvn -o test   # 64 项：60 通过 + 4
 - 分页与筛选刷新后参数保持；网关宕机时详情显示降级而非报错页。
 - HTML 无内联脚本；CSRF 令牌在全部写表单中存在。
 
-**不做**：不改视觉框架；不做前端单页应用；不做移动端专项。
+**不做**：不改前端技术形态（保持服务端渲染，不引入单页应用/构建链）；不做移动端专项。
+
+**验证记录（2026-12-05）**
+
+```bash
+cd api && ~/tools/apache-maven-3.9.16/bin/mvn -o test   # 108 项：104 通过 + 4 项 MinIO 跳过
+cd api && ~/tools/apache-maven-3.9.16/bin/mvn -o -Dtest=WorkbenchControllerTest test  # 9/9
+```
+
+- 看板改为复用 `TaskService.list`（与 `GET /api/tasks` 同一条查询链路），支持 `page/size/state/projectId` GET 参数；非法状态返回页内提示且不进入仓储层，非管理员忽略项目参数并由服务层按登录主体收敛。分页链接保留状态、项目与每页条数。
+- 新增 `/workbench/approvals`：审批人/管理员可看，提交人 403 页内提示；列表数据直读网关待办（游标翻页），网关不可达显示降级提示而非报错页；行内“进入审批”跳任务详情完成审批。
+- 新增 `/workbench/audit`：仅管理员，按 actor/action/from/to 筛选并分页，只读；非管理员 403 页内提示。
+- 页面保持服务端渲染、无内联脚本；写操作（提交/审批/取消/退出）仍为表单 + CSRF。
+- 2026-12-05 视觉改造：按 `INLOE_AI招投标数字员工平台_界面原型_V0.1.html` 重建蓝色设计系统（CSS 变量、238px 侧栏 + 52px 顶栏、卡片/标签/表格/按钮/横幅），登录页与工作台统一；详情页项目取任务实际 `projectId`。截图 `docs/screenshots/w3-h1/03-login-blue.png`、`04-workbench-tasks.png`、`05-workbench-approvals.png`、`06-workbench-audit.png`、`07-workbench-detail.png`、`08-workbench-detail-waiting.png`。
+- 实测（mock 网关 8090 + Java 18081，临时账号，验后清理）：看板混合展示已完成/待审批/失败/超时；审批待办 1 条并可进入详情；审计页 `LOGIN_SUCCEEDED/TASK_CREATED/TASK_APPROVED` 正常；提交人访问待办、审批人访问审计均 403；停网关后任务详情仍 200，显示 `degraded` 与“审批明细暂不可查”，无报错页。
+- 清理：按 task_id 删除 `bid_task/bid_task_event/bid_review/gw_task*` 与相关 `sys_audit_log`，删除临时账号，停止 18081/8090 进程并删除 `/tmp/inloe-ui-*`。回滚：回退 `WorkbenchController`、`PageController` 与测试文件即可，无数据库结构变更。
 
 ### W3-H2 OpenAPI v1 冻结与契约回归脚本
 
-**主责**：Java/QA　**估算**：1.5pd　**优先级**：P1　**依赖**：全部接口票　**状态**：未开始
+**主责**：Java/QA　**估算**：1.5pd　**优先级**：P1　**依赖**：全部接口票　**状态**：已完成
 
 **目标**：v1 契约冻结，接口漂移在合并前可自动发现。
 
@@ -332,9 +376,19 @@ cd api && ~/tools/apache-maven-3.9.16/bin/mvn -o test   # 64 项：60 通过 + 4
 
 **不做**：不生成客户端 SDK；不引入网关聚合层或 BFF。
 
+**验证记录（2026-12-05）**
+
+- `docs/openapi.json` 已升为 `1.0.0`，description 补充业务侧错误码（AUTH_REQUIRED / FORBIDDEN / BAD_REQUEST / TASK_NOT_FOUND / GW_UNREACHABLE / FILE_* / OBJECT_* 等）与冻结说明。
+- `gateway/package.json` 新增 `openapi:check`；`test/openapi.test.mjs` 增加 ErrorResponse 统一校验、版本号格式校验、源码路由双向扫描与反向用例（删路由/删枚举必须失败），共 9 项。
+- 实测 `npm run openapi:check` 9/9； `npm test` 114 项（100 通过 / 14 跳过）。
+- Java 实际返回核对（8080 + 临时管理员）：`/api/auth/me`、`/api/tasks`、`/api/tasks/{id}`、`/api/audit`、`/api/approvals`（网关未启时 502 GW_UNREACHABLE）、404 TASK_NOT_FOUND、未登录 401 AUTH_REQUIRED、缺 CSRF 403 FORBIDDEN；据此修正契约中 Unauthorized/Forbidden/NotFound 的错误码说明（CSRF 失效归 403，非 401）。
+- `docs/API-变更规则.md` 已编写：版本语义、兼容/破坏清单、错误码永久稳定、`result_schema_version` 演进、废弃并存期、合并检查单。
+- 评审：2026-12-05 技术负责人确认按 v1.0.0 冻结执行，H2 验收通过。
+- 遗留（不阻塞 H2）：仓库暂无 CI，`openapi:check` 先作为合并前人工必跑；配置流水线后加为必需检查。
+
 ### W3-E3 审计留存、脱敏与导出
 
-**主责**：Java　**估算**：1.5pd　**优先级**：P2　**依赖**：E2　**状态**：未开始
+**主责**：Java　**估算**：1.5pd　**优先级**：P2　**依赖**：E2　**状态**：已完成
 
 **目标**：审计数据可控留存、可脱敏导出，满足试点合规检查。
 
@@ -352,3 +406,17 @@ cd api && ~/tools/apache-maven-3.9.16/bin/mvn -o test   # 64 项：60 通过 + 4
 - 非管理员导出返回 403。
 
 **不做**：不接外部审计平台；不做定时清理调度（运维按脚本执行）。
+
+**验证记录（2026-12-05）**
+
+```bash
+cd api
+~/tools/apache-maven-3.9.16/bin/mvn -o test            # 108 项：104 通过 + 4 项 MinIO 冒烟跳过
+cd ../gateway && npm run openapi:check                # 9/9，含 get /api/audit/export
+./scripts/audit-retention.sh --days=180 --dry-run     # cutoff=2026-06-08，待删 0 行，仅 dry-run
+```
+
+- `AuditRedactor`：邮箱/手机号掩码、敏感键名（password/token/secret 等）值替换、`detail` 超 16KB 截断并写 `truncated=true`；单测 6 项。
+- `GET /api/audit/export`：仅管理员，固定上限 10000 行；CSV 带 UTF-8 BOM、表头「时间,操作人,类型,动作,对象,详情」、RFC 4180 转义；`X-Audit-Export-Rows` 返回行数；成功写 `AUDIT_EXPORTED`（detail 仅行数与 result，不含正文）。
+- 留存脚本默认 dry-run，`--apply` 必须同时 `--yes`；密码只经 `MYSQL_PWD`；宿主机无 mysql 客户端时默认 `docker exec deploy-mysql-1`，可用 `MYSQL_CONTAINER` 覆盖。
+- 回滚/清理：脚本不产生结构变更；测试库仅执行 dry-run，未删除数据。导出验证产生的审计行已按时间戳清理。

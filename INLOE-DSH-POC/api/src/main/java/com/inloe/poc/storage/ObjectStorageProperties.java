@@ -10,6 +10,9 @@ import org.springframework.util.StringUtils;
 public record ObjectStorageProperties(
         boolean enabled,
         String endpoint,
+        // 浏览器/外部直传使用的地址；为空时与 endpoint 相同。容器内 endpoint 用服务名，
+        // 预签名 URL 必须换成外部可达地址，否则浏览器无法访问。
+        String publicEndpoint,
         String region,
         String bucket,
         String accessKey,

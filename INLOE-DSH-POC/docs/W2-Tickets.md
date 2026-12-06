@@ -542,15 +542,16 @@ INLOE_DB_PASSWORD=... INLOE_TEST_REDIS_URL=redis://127.0.0.1:6399 npm run drill:
 
 ### W2-D1 staging 对象存储环境与桶策略
 
-**主责**：SRE　**估算**：1pd　**优先级**：P1　**依赖**：无　**状态**：本地已完成（MinIO 容器/凭据外置）；staging 桶待平台
+**主责**：SRE　**估算**：1pd　**优先级**：P1　**依赖**：无　**状态**：产品已定 MinIO；本地 dev 与 Docker 测试栈桶策略已完成（版本/生命周期/私有/预签名 smoke 通过）；staging 集群落盘与加密待部署
 
 **目标**：在 staging 提供 S3 兼容对象存储，供 W4 直传链路和 W2 压测使用。
 
 **实施内容**
 
-- 用 MinIO 或集团 staging 对象存储建桶 `inloe-staging`；生产厂商由平台在 M1 前确认。
-- 开启服务端加密、版本控制、生命周期（原始文件与结果分别设置保留期）。
-- 桶保持私有；访问只通过预签名 URL 或服务端角色，不在仓库写密钥。
+- 对象存储产品明确为 MinIO（2026-12-06），S3 兼容，桶 `inloe-staging`。
+- 已落地：版本控制开启；当前版本 90 天过期；非当前版本 30 天过期并清理过期删除标记；桶私有，仅预签名访问；密钥只走环境变量。
+- 容器化环境增加 `INLOE_OBJECT_STORAGE_PUBLIC_ENDPOINT`：内网 endpoint 用服务名，预签名 URL 用浏览器可达地址。
+- 待部署：K8s staging 的 MinIO 实例/持久卷、服务端加密（SSE-KMS 或卷级加密）、备份与容量规划。
 - 提供 `deploy/docker-compose.object-storage.yml` 或平台申请单说明，包含网络与账号申请步骤。
 
 **验收标准**
@@ -561,7 +562,7 @@ INLOE_DB_PASSWORD=... INLOE_TEST_REDIS_URL=redis://127.0.0.1:6399 npm run drill:
 
 ### W2-D2 Java 对象存储适配与上传校验 PoC
 
-**主责**：Java　**估算**：3pd　**优先级**：P1　**依赖**：D1　**状态**：已完成（客户端/服务/业务接口/元数据落库/建任务桥接均实测；staging 桶策略待 D1）
+**主责**：Java　**估算**：3pd　**优先级**：P1　**依赖**：D1　**状态**：已完成（客户端/服务/业务接口/元数据落库/建任务桥接均实测；本地与 Docker 测试栈 MinIO 桶策略及预签名直传 E2E 通过；staging 集群待部署）
 
 **目标**：验证“鉴权后签发预签名 URL → 直传 → HEAD 校验 → 元数据落库”的链路，不替换现有工作台上传。
 
@@ -607,6 +608,13 @@ INLOE_DB_PASSWORD=... INLOE_TEST_REDIS_URL=redis://127.0.0.1:6399 npm run drill:
 - 实测：2MB、20MB 预签名 PUT/GET/HEAD/校验通过；hash/类型不符自动删除；过期 URL 403；跨租户/穿越被拒；`FileUploadServiceTest` 5/5；`mvn -o test` 21 项（17 通过 / 4 跳过），门控 MinIO 后 21/21；迁移与 schema 各连跑 2 次 0 错误；OpenAPI 契约 5/5。文档见 `docs/W2-D2-对象存储PoC.md`。
 - D3：`gateway/scripts/load-test.mjs` 已覆盖并发/时长/取消比例/租户数与 JSON 报告；30min 正式跑与队列深度指标待 staging。
 
+**D 组验证记录（2026-12-06，MinIO 定案）**
+
+- 对象存储产品定为 MinIO。dev 桶与 Docker 测试栈桶均开启：版本控制、当前版本 90 天过期、非当前版本 30 天过期 + 清理删除标记、私有访问。
+- `object-storage-smoke.sh` 对 dev MinIO（9100）重跑通过；Docker 测试栈（9102）经 `/api/files/presign` → 直传 PUT 200 → `/complete` READY（11B，SHA-256 一致）全链路通过，冒烟对象已清理。
+- 新增 `INLOE_OBJECT_STORAGE_PUBLIC_ENDPOINT`：容器内 endpoint 用 `http://minio:9000`，预签名 URL 改用 `http://127.0.0.1:9102`；服务端 HEAD/GET/删除仍走内网，避免容器内访问外部地址。
+- 测试栈 `deploy/docker-compose.test.yml` 已加入 MinIO 服务（9102/9103）与桶初始化；详见 `docs/本地Docker测试环境访问清单.md`。
+
 ---
 
 ## M1 出口检查
@@ -615,5 +623,5 @@ INLOE_DB_PASSWORD=... INLOE_TEST_REDIS_URL=redis://127.0.0.1:6399 npm run drill:
 - [ ] 每任务独立 DSH 进程；8 并发取消 ≤5s；单任务崩溃不影响其他任务。
 - [ ] 双副本下建任务、审批、取消、SSE 不串；滚动重启不丢任务、不重复审批。
 - [ ] 8/16 并发压测报告完成，池大小与内存建议可核算。
-- [ ] staging 对象存储预签名链路 smoke 通过，桶策略与生命周期就绪。
+- [ ] staging 对象存储预签名链路 smoke 通过，桶策略与生命周期就绪（本地 dev 与 Docker 测试栈已通过；K8s staging 待部署）。
 - [ ] 既有网关 93 项、Java 8 项、OpenAPI 漂移检查全绿。

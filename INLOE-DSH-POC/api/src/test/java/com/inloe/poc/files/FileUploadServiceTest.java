@@ -169,7 +169,7 @@ class FileUploadServiceTest {
 
     private static ObjectStorageProperties props() {
         return new ObjectStorageProperties(
-                true, "http://127.0.0.1:9100", "us-east-1", "inloe-staging",
+                true, "http://127.0.0.1:9100", null, "us-east-1", "inloe-staging",
                 "ak", "sk", true, 600, 20L * 1024 * 1024);
     }
 

@@ -32,7 +32,8 @@
 | 环境变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `INLOE_OBJECT_STORAGE_ENABLED` | `false` | 装配开关 |
-| `INLOE_OBJECT_STORAGE_ENDPOINT` | `http://127.0.0.1:9000` | S3 端点 |
+| `INLOE_OBJECT_STORAGE_ENDPOINT` | `http://127.0.0.1:9000` | S3 端点（服务端 HEAD/GET/删除与建桶走这里） |
+| `INLOE_OBJECT_STORAGE_PUBLIC_ENDPOINT` | 空（回退 endpoint） | 浏览器直传地址；容器内 endpoint 是服务名时必须设置 |
 | `INLOE_OBJECT_STORAGE_REGION` | `us-east-1` | 区域 |
 | `INLOE_OBJECT_STORAGE_BUCKET` | `inloe-staging` | 桶名 |
 | `INLOE_OBJECT_STORAGE_ACCESS_KEY` / `_SECRET_KEY` | 空 | 必填；不得写入仓库 |
@@ -58,7 +59,19 @@ docker pull swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/minio/minio:lates
 docker tag  swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/minio/minio:latest minio/minio:latest
 ```
 
-本地桶（PoC，非 staging 正式桶）：`inloe-staging-smoke`，端点 `http://127.0.0.1:9100`，区域 `us-east-1`，责任人为当前开发者；清理方式 `docker rm -f` + 删除数据卷。staging 桶 `inloe-staging` 的加密/版本/生命周期仍待平台按 D1 落地。
+本地桶（PoC，非 staging 正式桶）：`inloe-staging`，端点 `http://127.0.0.1:9100`，区域 `us-east-1`，责任人为当前开发者；清理方式 `docker rm -f` + 删除数据卷。
+
+桶策略（2026-12-06，dev 与 Docker 测试栈一致）：
+
+| 项 | 配置 | 验证 |
+| --- | --- | --- |
+| 访问 | 私有，仅预签名 URL | `mc anonymous get` 返回 `private` |
+| 版本控制 | 开启 | `mc version info` |
+| 当前版本过期 | 90 天 | `mc ilm rule ls` Expiration 90d |
+| 非当前版本过期 | 30 天，并清理过期删除标记 | NoncurrentVersionExpiration 30d |
+| 预签名直传 | 端到端 PUT/complete | Docker 测试栈 11B 文件 READY，SHA-256 一致 |
+
+staging 集群的 MinIO 实例、持久卷、服务端加密（SSE-KMS 或卷级加密）、备份与容量规划仍待部署落地。
 
 ## 5. 冒烟与测试
 
@@ -85,6 +98,13 @@ INLOE_TEST_MINIO_BYTES=20971520 ./scripts/object-storage-smoke.sh
 - Java 全量 `mvn -o test`：21 项（17 通过 / 4 项 MinIO 用例默认跳过）；门控后 21/21
 - DB：`db/migrations/20261205_object_storage.sql` 连续执行 2 次均 0 错误；`db/schema.sql` 连续执行 2 次同样幂等
 - OpenAPI 契约测试 5/5：新增 `/api/files/presign`、`/api/files/{fileId}/complete`、`/api/files/{fileId}` 与 schema 校验通过
+
+实测（2026-12-06，MinIO 定案 + 容器化地址）：
+
+- `object-storage-smoke.sh` 对 dev MinIO（9100）重跑通过（2MB）；
+- `ObjectStorageSigV4Test` 新增 public-endpoint 用例：预签名 URL 使用外部地址，未配置时回退 endpoint；
+- Docker 测试栈经 nginx 8082 登录 → presign（URL 主机 `127.0.0.1:9102`）→ PUT 200 → complete `READY`（11B，SHA-256 一致），MinIO 版本化对象可见，冒烟对象与 DB 记录已清理；
+- 容器内服务端读取（HEAD/GET/删除）仍走 `http://minio:9000`，避免依赖宿主机地址。
 
 ## 6. 业务入口与元数据
 

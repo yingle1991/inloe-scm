@@ -33,6 +33,8 @@ inloe:
   object-storage:
     enabled: ${INLOE_OBJECT_STORAGE_ENABLED:false}
     endpoint: ${INLOE_OBJECT_STORAGE_ENDPOINT:http://127.0.0.1:9000}
+    # 外部（浏览器）直传地址；容器内 endpoint 是服务名时必填，否则预签名 URL 浏览器不可达
+    public-endpoint: ${INLOE_OBJECT_STORAGE_PUBLIC_ENDPOINT:}
     region: ${INLOE_OBJECT_STORAGE_REGION:us-east-1}
     bucket: ${INLOE_OBJECT_STORAGE_BUCKET:inloe-staging}
     access-key: ${INLOE_OBJECT_STORAGE_ACCESS_KEY:}

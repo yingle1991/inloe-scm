@@ -21,12 +21,16 @@ public class S3ObjectStorageClient implements ObjectStorageClient {
     private final SigV4Signer signer;
     private final HttpClient http;
     private final URI endpoint;
+    private final URI presignEndpoint;
 
     public S3ObjectStorageClient(ObjectStorageProperties props) {
         props.requireCredentials();
         this.props = props;
         this.signer = new SigV4Signer(props.accessKey(), props.secretKey(), props.region());
-        this.endpoint = URI.create(props.endpoint().replaceAll("/+$", ""));
+        this.endpoint = normalize(props.endpoint());
+        this.presignEndpoint = props.publicEndpoint() == null || props.publicEndpoint().isBlank()
+                ? endpoint
+                : normalize(props.publicEndpoint());
         this.http = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5))
                 .build();
@@ -42,21 +46,21 @@ public class S3ObjectStorageClient implements ObjectStorageClient {
 
     @Override
     public PresignedUrl presignPut(String key, String contentType) {
-        SigV4Signer.Presigned presigned =
-                signer.presign("PUT", objectUri(key), Duration.ofSeconds(props.presignTtlSeconds()));
+        SigV4Signer.Presigned presigned = signer.presign(
+                "PUT", objectUri(key, presignEndpoint), Duration.ofSeconds(props.presignTtlSeconds()));
         return new PresignedUrl(presigned.url(), presigned.expiresAt());
     }
 
     @Override
     public PresignedUrl presignGet(String key) {
-        SigV4Signer.Presigned presigned =
-                signer.presign("GET", objectUri(key), Duration.ofSeconds(props.presignTtlSeconds()));
+        SigV4Signer.Presigned presigned = signer.presign(
+                "GET", objectUri(key, presignEndpoint), Duration.ofSeconds(props.presignTtlSeconds()));
         return new PresignedUrl(presigned.url(), presigned.expiresAt());
     }
 
     @Override
     public ObjectStat head(String key) {
-        HttpResponse<byte[]> res = execute("HEAD", objectUri(key), Map.of(), null);
+        HttpResponse<byte[]> res = execute("HEAD", objectUri(key, endpoint), Map.of(), null);
         if (res.statusCode() == 404) {
             throw new ObjectStorageException(ObjectStorageException.OBJECT_NOT_FOUND, "对象不存在：" + key);
         }
@@ -71,8 +75,9 @@ public class S3ObjectStorageClient implements ObjectStorageClient {
 
     @Override
     public InputStream open(String key) {
-        // 预签名 GET 供业务侧按需下载，服务端不转发大文件
-        String url = presignGet(key).url();
+        // 服务端读取走内网 endpoint；外部预签名地址在容器内不可达
+        String url = signer.presign(
+                "GET", objectUri(key, endpoint), Duration.ofSeconds(props.presignTtlSeconds())).url();
         HttpRequest req = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofSeconds(30))
                 .GET()
@@ -99,7 +104,7 @@ public class S3ObjectStorageClient implements ObjectStorageClient {
 
     @Override
     public void delete(String key) {
-        HttpResponse<byte[]> res = execute("DELETE", objectUri(key), Map.of(), null);
+        HttpResponse<byte[]> res = execute("DELETE", objectUri(key, endpoint), Map.of(), null);
         if (res.statusCode() != 200 && res.statusCode() != 204 && res.statusCode() != 404) {
             throw failure("删除对象失败", res);
         }
@@ -136,21 +141,24 @@ public class S3ObjectStorageClient implements ObjectStorageClient {
         return new ObjectStorageException(code, action + "：HTTP " + res.statusCode() + " " + body);
     }
 
-    private URI objectUri(String key) {
+    private URI objectUri(String key, URI base) {
         String encoded = SigV4Signer.encodeKey(key);
-        return props.pathStyle() ? pathStyle("/" + props.bucket() + "/" + encoded) : virtualHost("/" + encoded);
+        return props.pathStyle() ? pathStyle(base, "/" + props.bucket() + "/" + encoded) : virtualHost(base, "/" + encoded);
     }
 
     private URI bucketUri(String suffix) {
-        return props.pathStyle() ? pathStyle("/" + props.bucket() + suffix) : virtualHost(suffix);
+        return props.pathStyle() ? pathStyle(endpoint, "/" + props.bucket() + suffix) : virtualHost(endpoint, suffix);
     }
 
-    private URI pathStyle(String path) {
-        String base = endpoint.getScheme() + "://" + endpoint.getRawAuthority();
-        return URI.create(base + path);
+    private static URI pathStyle(URI base, String path) {
+        return URI.create(base.getScheme() + "://" + base.getRawAuthority() + path);
     }
 
-    private URI virtualHost(String path) {
-        return URI.create(endpoint.getScheme() + "://" + props.bucket() + "." + endpoint.getRawAuthority() + path);
+    private URI virtualHost(URI base, String path) {
+        return URI.create(base.getScheme() + "://" + props.bucket() + "." + base.getRawAuthority() + path);
+    }
+
+    private static URI normalize(String value) {
+        return URI.create(value.replaceAll("/+$", ""));
     }
 }

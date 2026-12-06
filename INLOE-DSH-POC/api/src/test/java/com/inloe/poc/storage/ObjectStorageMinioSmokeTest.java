@@ -42,8 +42,9 @@ class ObjectStorageMinioSmokeTest {
         String region = env("INLOE_OBJECT_STORAGE_REGION", "us-east-1");
         String accessKey = System.getenv("INLOE_OBJECT_STORAGE_ACCESS_KEY");
         String secretKey = System.getenv("INLOE_OBJECT_STORAGE_SECRET_KEY");
+        String publicEndpoint = System.getenv("INLOE_OBJECT_STORAGE_PUBLIC_ENDPOINT");
         props = new ObjectStorageProperties(
-                true, endpoint, region, bucket, accessKey, secretKey, true, 60, 20L * 1024 * 1024);
+                true, endpoint, publicEndpoint, region, bucket, accessKey, secretKey, true, 60, 20L * 1024 * 1024);
         client = new S3ObjectStorageClient(props);
         service = new ObjectStorageService(client, props);
         client.ensureBucket();
@@ -123,7 +124,7 @@ class ObjectStorageMinioSmokeTest {
         upload(key, payload, "text/plain");
 
         ObjectStorageProperties shortTtl = new ObjectStorageProperties(
-                true, props.endpoint(), props.region(), props.bucket(),
+                true, props.endpoint(), props.publicEndpoint(), props.region(), props.bucket(),
                 props.accessKey(), props.secretKey(), true, 1, props.maxObjectBytes());
         String url = new S3ObjectStorageClient(shortTtl).presignGet(key).url();
         Thread.sleep(1600);

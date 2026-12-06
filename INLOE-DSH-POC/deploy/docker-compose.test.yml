@@ -8,6 +8,7 @@
 #   Gateway(mock)  http://127.0.0.1:8092
 #   Gateway(DSH)   http://127.0.0.1:8093（--profile dsh）
 #   MySQL          127.0.0.1:3307（root / 见环境变量 MYSQL_ROOT_PASSWORD，默认 inloe_poc）
+#   MinIO          127.0.0.1:9102（S3）/ 9103（Console），桶 inloe-staging
 # 说明：
 #   - API 使用 api/target 下已构建的 jar（需先 mvn package 或使用仓库外的现有 jar）
 #   - Web 直接挂载 ../../inloe-web/dist（需先在 inloe-web 执行 npm run build）
@@ -56,6 +57,24 @@ services:
       retries: 10
     ports:
       - "${INLOE_TEST_REDIS_PORT:-6380}:6379"
+    restart: unless-stopped
+
+  minio:
+    image: minio/minio:latest
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${INLOE_TEST_MINIO_USER:-inloe_minio}
+      MINIO_ROOT_PASSWORD: ${INLOE_TEST_MINIO_PASSWORD:-inloe_minio_dev}
+    volumes:
+      - minio-data:/data
+    ports:
+      - "${INLOE_TEST_MINIO_PORT:-9102}:9000"
+      - "${INLOE_TEST_MINIO_CONSOLE_PORT:-9103}:9001"
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
     restart: unless-stopped
 
   gateway:
@@ -151,12 +170,20 @@ services:
       INLOE_DB_USER: root
       INLOE_DB_PASSWORD: ${MYSQL_ROOT_PASSWORD:-inloe_poc}
       INLOE_SECRET_KEY: ${INLOE_SECRET_KEY:-}
+      INLOE_OBJECT_STORAGE_ENABLED: "true"
+      INLOE_OBJECT_STORAGE_ENDPOINT: http://minio:9000
+      INLOE_OBJECT_STORAGE_PUBLIC_ENDPOINT: http://127.0.0.1:9102
+      INLOE_OBJECT_STORAGE_BUCKET: inloe-staging
+      INLOE_OBJECT_STORAGE_ACCESS_KEY: ${INLOE_TEST_MINIO_USER:-inloe_minio}
+      INLOE_OBJECT_STORAGE_SECRET_KEY: ${INLOE_TEST_MINIO_PASSWORD:-inloe_minio_dev}
     ports:
       - "${INLOE_TEST_API_PORT:-8081}:8080"
     depends_on:
       mysql:
         condition: service_healthy
       gateway:
+        condition: service_healthy
+      minio:
         condition: service_healthy
     restart: unless-stopped
 
@@ -174,6 +201,7 @@ services:
 volumes:
   mysql-data:
   redis-data:
+  minio-data:
   gateway-files:
   gateway-results:
   dsh-home:

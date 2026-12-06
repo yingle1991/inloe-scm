@@ -97,9 +97,23 @@ class ObjectStorageSigV4Test {
                         e -> assertThat(e.code()).isEqualTo(ObjectStorageException.SCOPE_DENIED));
     }
 
+    @Test
+    void presignUsesPublicEndpointWhileBucketOpsStayInternal() {
+        ObjectStorageProperties containerized = new ObjectStorageProperties(
+                true, "http://minio:9000", "http://127.0.0.1:9102", "us-east-1", "inloe-staging",
+                "ak", "sk", true, 600, 20L * 1024 * 1024);
+        String url = new S3ObjectStorageClient(containerized)
+                .presignPut("tenant_001/project_001/a.txt", "text/plain").url();
+        assertThat(url).startsWith("http://127.0.0.1:9102/inloe-staging/tenant_001/project_001/a.txt?");
+
+        String fallback = new S3ObjectStorageClient(props(true))
+                .presignGet("tenant_001/project_001/a.txt").url();
+        assertThat(fallback).startsWith("http://127.0.0.1:9100/inloe-staging/tenant_001/project_001/a.txt?");
+    }
+
     private static ObjectStorageProperties props(boolean enabled) {
         return new ObjectStorageProperties(
-                enabled, "http://127.0.0.1:9100", "us-east-1", "inloe-staging",
+                enabled, "http://127.0.0.1:9100", null, "us-east-1", "inloe-staging",
                 "ak", "sk", true, 600, 20L * 1024 * 1024);
     }
 }

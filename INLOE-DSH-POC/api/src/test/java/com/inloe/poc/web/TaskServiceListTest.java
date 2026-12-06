@@ -22,6 +22,8 @@ import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import com.inloe.poc.metrics.TaskMetrics;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.security.access.AccessDeniedException;
 
@@ -42,7 +44,9 @@ class TaskServiceListTest {
                 persistence,
                 mock(TaskEventStreamer.class),
                 mock(TaskAccessGuard.class),
-                bridge);
+                bridge,
+                new TaskMetrics(new SimpleMeterRegistry()),
+                null);
     }
 
     @Test

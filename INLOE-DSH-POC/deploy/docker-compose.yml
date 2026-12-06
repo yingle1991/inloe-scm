@@ -43,6 +43,7 @@ services:
       INLOE_DB_PASSWORD: ${MYSQL_ROOT_PASSWORD:-inloe_poc}
       INLOE_REDIS_URL: redis://redis:6379
       INLOE_INSTANCE_ID: gateway
+      INLOE_APPROVAL_TIMEOUT_MINUTES: ${INLOE_APPROVAL_TIMEOUT_MINUTES:-0}
       MOCK_STEP_DELAY_MS: "60"
       INLOE_STORAGE_ROOT: /app/data/files
       INLOE_RESULT_ROOT: /app/data/results
@@ -82,9 +83,12 @@ services:
       INLOE_RESULT_ROOT: /app/gateway/data/results
       INLOE_REDIS_URL: redis://redis:6379
       INLOE_INSTANCE_ID: gateway-dsh
+      INLOE_APPROVAL_TIMEOUT_MINUTES: ${INLOE_APPROVAL_TIMEOUT_MINUTES:-0}
       DSH_PROVIDER: deepseek-official
       DSH_MODEL: deepseek-flash
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      # 模型服务商 Key 的加密密钥；与 api 服务必须一致
+      INLOE_SECRET_KEY: ${INLOE_SECRET_KEY:-}
     volumes:
       - gateway-files:/app/gateway/data/files
       - gateway-results:/app/gateway/data/results
@@ -118,6 +122,8 @@ services:
       INLOE_DB_URL: jdbc:mysql://mysql:3306/inloe?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
       INLOE_DB_USER: root
       INLOE_DB_PASSWORD: ${MYSQL_ROOT_PASSWORD:-inloe_poc}
+      # 模型服务商 API Key 加密密钥；与 gateway-dsh 必须一致
+      INLOE_SECRET_KEY: ${INLOE_SECRET_KEY:-}
     ports:
       - "8080:8080"
     depends_on:

@@ -110,6 +110,40 @@ class PermissionMatrixTest {
                 () -> guard.requireCreate(user("usr_admin", "ADMIN", null), "tenant_002", PROJECT));
     }
 
+    @Test
+    void approveAndCancelDeniedWhenTaskNotProjected() {
+        assertThrows(AccessDeniedException.class,
+                () -> guard.requireApprove("task_missing", user("usr_approver", "APPROVER", PROJECT)));
+        assertThrows(AccessDeniedException.class,
+                () -> guard.requireApprove("task_missing", user("usr_admin", "ADMIN", null)));
+        assertThrows(AccessDeniedException.class,
+                () -> guard.requireCancel("task_missing", user(CREATOR, "SUBMITTER", PROJECT)));
+        assertThrows(AccessDeniedException.class,
+                () -> guard.requireCancel("task_missing", user("usr_admin", "ADMIN", null)));
+    }
+
+    @Test
+    void nonCreatorSubmitterInSameProjectCanViewButCrossTenantDenied() {
+        assertDoesNotThrow(() -> guard.requireView("task_1", user("usr_other", "SUBMITTER", PROJECT)));
+        assertThrows(AccessDeniedException.class,
+                () -> guard.requireView("task_1", user("usr_other", "SUBMITTER", PROJECT, "tenant_002")));
+    }
+
+    @Test
+    void adminAsCreatorCannotApproveOwnTask() {
+        assertThrows(AccessDeniedException.class,
+                () -> guard.requireApprove("task_1", user(CREATOR, "ADMIN", null)));
+        assertDoesNotThrow(() -> guard.requireApprove("task_1", user("usr_admin", "ADMIN", null)));
+    }
+
+    @Test
+    void cancelDeniedForOtherProjectUser() {
+        assertThrows(AccessDeniedException.class,
+                () -> guard.requireCancel("task_1", user("usr_other", "SUBMITTER", "project_002")));
+        assertThrows(AccessDeniedException.class,
+                () -> guard.requireCancel("task_1", user(CREATOR, "SUBMITTER", "project_002")));
+    }
+
     private static PilotUserPrincipal user(String userId, String role, String projectId) {
         return user(userId, role, projectId, TENANT);
     }

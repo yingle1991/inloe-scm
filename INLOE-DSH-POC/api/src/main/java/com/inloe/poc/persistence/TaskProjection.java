@@ -16,5 +16,6 @@ public record TaskProjection(
         boolean approvalRequired,
         String errorCode,
         Map<String, Object> result,
-        int toolCallCount) {
+        int toolCallCount,
+        int resultSchemaVersion) {
 }

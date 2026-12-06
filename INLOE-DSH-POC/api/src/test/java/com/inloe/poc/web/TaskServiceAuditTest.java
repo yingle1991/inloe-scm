@@ -15,6 +15,8 @@ import com.inloe.poc.persistence.TaskPersistence;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import com.inloe.poc.metrics.TaskMetrics;
 import org.springframework.beans.factory.ObjectProvider;
 
 class TaskServiceAuditTest {
@@ -24,7 +26,7 @@ class TaskServiceAuditTest {
     private final TaskEventStreamer streamer = mock(TaskEventStreamer.class);
     private final TaskAccessGuard guard = mock(TaskAccessGuard.class);
     private final TaskService service = new TaskService(
-            gateway, persistence, streamer, guard, emptyProvider());
+            gateway, persistence, streamer, guard, emptyProvider(), metrics(), null);
 
     @Test
     void cancelAuditCarriesSuccessResult() {
@@ -46,6 +48,10 @@ class TaskServiceAuditTest {
     }
 
     @SuppressWarnings("unchecked")
+    private static TaskMetrics metrics() {
+        return new TaskMetrics(new SimpleMeterRegistry());
+    }
+
     private static ObjectProvider<DocumentBridge> emptyProvider() {
         ObjectProvider<DocumentBridge> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(null);

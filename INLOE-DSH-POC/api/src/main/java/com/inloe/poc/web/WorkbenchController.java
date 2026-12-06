@@ -3,15 +3,28 @@ package com.inloe.poc.web;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.inloe.poc.auth.PilotUserPrincipal;
 import com.inloe.poc.document.DocumentTextExtractor;
+import com.inloe.poc.model.ModelProviderDtos;
+import com.inloe.poc.model.ModelProviderException;
+import com.inloe.poc.model.ModelProviderStore;
+import com.inloe.poc.model.ModelProviderTester;
+import com.inloe.poc.persistence.AuditEntry;
+import com.inloe.poc.persistence.AuditPage;
+import com.inloe.poc.persistence.AuditQuery;
+import com.inloe.poc.persistence.EventDescriptions;
 import com.inloe.poc.persistence.TaskAccess;
+import com.inloe.poc.persistence.TaskLiveHub;
+import com.inloe.poc.persistence.TaskPage;
 import com.inloe.poc.persistence.TaskPersistence;
 import com.inloe.poc.persistence.TaskSummary;
 import jakarta.servlet.http.HttpServletResponse;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
@@ -24,12 +37,15 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseBody;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.util.HtmlUtils;
+import org.springframework.web.util.UriUtils;
 
 /**
  * 试点业务工作台：服务端渲染，无内联脚本；写操作全部走表单 + CSRF。
@@ -38,122 +54,723 @@ import org.springframework.web.util.HtmlUtils;
 public class WorkbenchController {
 
     private static final Set<String> TERMINAL = Set.of("COMPLETED", "FAILED", "CANCELLED", "TIMEOUT");
+    private static final int DEFAULT_PAGE_SIZE = 10;
+    private static final List<Integer> PAGE_SIZES = List.of(10, 20, 50);
+    private static final List<String> STATE_ORDER = List.of(
+            "CREATED", "AUTHORIZED", "QUEUED", "RUNNING", "WAITING_APPROVAL",
+            "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT");
 
     private static final String STYLE = """
-            :root { color-scheme: light; }
+            :root { color-scheme: light;
+              --bg:#F4F6FB; --card:#FFFFFF; --line:#E5EAF3; --line2:#EDF1F7;
+              --ink:#0F1A2B; --ink2:#54657F; --ink3:#8895AA;
+              --brand:#1F5AE0; --brandsoft:#EAF0FF;
+              --teal:#0E9484; --tealsoft:#E3F6F2;
+              --amber:#A96A0B; --ambersoft:#FDF3E1;
+              --red:#C4382D; --redsoft:#FCEAE8;
+              --grays:#EEF1F6; --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+              --shadow:0 1px 2px rgba(16,32,58,.05), 0 6px 18px rgba(16,32,58,.045);
+            }
             * { box-sizing: border-box; }
-            body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-              background: #f3f6f5; color: #17322d; }
-            header { background: #0f5c4d; color: #fff; padding: 16px 28px; display: flex; justify-content: space-between;
-              align-items: center; gap: 16px; flex-wrap: wrap; }
-            header strong { letter-spacing: .04em; }
-            header .who { font-size: 13px; color: #d7ebe5; }
-            header form { margin: 0; }
-            header button { background: rgba(255,255,255,.14); color: #fff; border: 1px solid rgba(255,255,255,.35);
-              border-radius: 8px; padding: 7px 14px; cursor: pointer; font-size: 13px; }
-            main { max-width: 1080px; margin: 28px auto; padding: 0 20px; display: grid; gap: 18px; }
-            .card { background: #fff; border: 1px solid #dbe5e2; border-radius: 14px; padding: 22px 24px; }
-            h1 { margin: 0 0 14px; font-size: 20px; }
-            h2 { margin: 0 0 14px; font-size: 16px; }
-            .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 20px; }
-            label { display: block; font-size: 13px; color: #38544e; margin-bottom: 6px; }
-            input[type=text], input[type=file], textarea { width: 100%; border: 1px solid #cfdad7; border-radius: 9px;
-              padding: 9px 11px; font-size: 14px; color: #17322d; background: #fbfcfc; outline: none; font-family: inherit; }
-            input[type=text]:focus, textarea:focus { border-color: #12a37f; box-shadow: 0 0 0 3px rgba(18,163,127,.14); background: #fff; }
-            textarea { min-height: 78px; resize: vertical; }
-            .check { display: flex; align-items: center; gap: 8px; margin-top: 23px; font-size: 14px; color: #38544e; }
-            .check input { width: 16px; height: 16px; }
-            .btn { display: inline-block; border: 0; border-radius: 9px; padding: 10px 18px; cursor: pointer;
-              background: #0f5c4d; color: #fff; font-size: 14px; font-weight: 600; }
-            .btn:hover { background: #0b4a3e; }
-            .btn.secondary { background: #eaf1ef; color: #26564b; }
-            .btn.danger { background: #a3281d; }
-            .btn.small { padding: 7px 12px; font-size: 13px; }
-            .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; align-items: center; }
-            .msg { padding: 11px 14px; border-radius: 9px; font-size: 13px; line-height: 1.5; }
-            .msg.error { background: #fff1f0; color: #a3281d; border: 1px solid #f3ceca; }
-            .msg.ok { background: #eefaf5; color: #12664f; border: 1px solid #c9ecdf; }
-            .msg.warn { background: #fff5e0; color: #8a5a00; border: 1px solid #f0dcb4; }
-            table { width: 100%; border-collapse: collapse; font-size: 14px; }
-            th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid #edf2f0; vertical-align: middle; }
-            th { color: #6b817c; font-weight: 500; font-size: 13px; }
+            body { margin: 0; background: var(--bg); color: var(--ink);
+              font-family: "PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",system-ui,-apple-system,"Segoe UI",sans-serif;
+              font-size: 13px; line-height: 1.55; -webkit-font-smoothing: antialiased; }
+            a { color: inherit; text-decoration: none; }
+            ::-webkit-scrollbar { width: 9px; height: 9px; }
+            ::-webkit-scrollbar-thumb { background: #CBD4E2; border-radius: 9px; }
+            .app { display: flex; height: 100vh; overflow: hidden; }
+            .sb { width: 238px; flex: 0 0 238px; background: #fff; border-right: 1px solid var(--line);
+              display: flex; flex-direction: column; overflow: hidden; }
+            .sb-brand { display: flex; gap: 10px; align-items: center; padding: 17px 18px 13px; }
+            .logo { width: 34px; height: 34px; border-radius: 10px; flex: 0 0 34px;
+              background: linear-gradient(140deg,#4C86F5,#1238A6); color: #fff; display: flex; align-items: center;
+              justify-content: center; font-weight: 700; font-size: 12.5px; letter-spacing: .5px;
+              box-shadow: 0 4px 14px rgba(31,90,224,.28); }
+            .sb-brand b { color: var(--ink); font-size: 14px; letter-spacing: .7px; display: block; line-height: 1.2; }
+            .sb-brand span { font-size: 10.5px; color: var(--ink3); display: block; margin-top: 2px; }
+            .sb-proj { padding: 0 14px 14px; }
+            .sb-proj .lbl { font-size: 10.5px; color: var(--ink3); margin-bottom: 6px; padding-left: 4px; }
+            .proj-btn { width: 100%; text-align: left; background: #F6F9FE; border: 1px solid #E1E8F5; color: #1A2B45;
+              border-radius: 9px; padding: 8px 10px; font-size: 11.5px; line-height: 1.4; display: block; word-break: break-all; }
+            .role { font-size: 10.5px; color: var(--ink3); margin-top: 6px; padding-left: 4px; }
+            .sb nav { flex: 1; overflow-y: auto; padding: 4px 10px 20px; }
+            .grp { font-size: 10px; color: #9BA9BD; letter-spacing: 1.2px; padding: 12px 8px 5px; }
+            .nav-item { display: flex; align-items: center; gap: 9px; padding: 7px 10px; border-radius: 7px;
+              font-size: 12.5px; color: #4E5E77; margin-bottom: 1px; position: relative; }
+            .nav-item:hover { background: #F3F7FE; color: var(--ink); }
+            .nav-item.on { background: #EAF0FF; color: #17418F; font-weight: 500; }
+            .nav-item.on:before { content: ""; position: absolute; left: -10px; top: 6px; bottom: 6px; width: 3px;
+              border-radius: 0 3px 3px 0; background: var(--brand); }
+            .nav-item i { font-style: normal; width: 15px; text-align: center; font-size: 12px; opacity: .8; flex: 0 0 15px; }
+            .nav-item.on i { opacity: 1; color: var(--brand); }
+            .sb-foot { border-top: 1px solid var(--line); padding: 10px 18px; font-size: 10.5px; color: var(--ink3);
+              display: flex; justify-content: space-between; }
+            .main { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
+            .topbar { height: 52px; flex: 0 0 52px; background: #fff; border-bottom: 1px solid var(--line);
+              display: flex; align-items: center; gap: 14px; padding: 0 20px; }
+            .crumb { font-size: 12px; color: var(--ink3); display: flex; align-items: center; gap: 7px; }
+            .crumb b { color: var(--ink); font-weight: 600; font-size: 13px; }
+            .crumb .sep { color: #C6CEDD; }
+            .tb-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+            .pillbtn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: #fff;
+              border-radius: 7px; padding: 5px 10px; font-size: 12px; color: var(--ink2); font-family: inherit; cursor: pointer; }
+            .pillbtn:hover { border-color: #C9D6EA; color: var(--ink); }
+            .pillbtn .dot { width: 6px; height: 6px; border-radius: 50%; background: #17A673;
+              box-shadow: 0 0 0 3px rgba(23,166,115,.14); }
+            .avatar { width: 28px; height: 28px; border-radius: 50%; background: #DCE6F8; color: #2A4A8C;
+              display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600; }
+            .topbar form { margin: 0; }
+            .viewport { flex: 1; overflow-y: auto; padding: 18px 20px 40px; }
+            .page-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
+            .page-head h1 { margin: 0; font-size: 17px; letter-spacing: .2px; }
+            .page-head .sub { margin: 3px 0 0; color: var(--ink2); font-size: 12px; max-width: 860px; }
+            .page-head .right { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+            .stack { display: flex; flex-direction: column; gap: 12px; }
+            .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); }
+            .card-h { display: flex; align-items: center; gap: 8px; padding: 11px 14px; border-bottom: 1px solid var(--line2); flex-wrap: wrap; }
+            .card-h h2 { margin: 0; font-size: 13px; font-weight: 600; }
+            .card-h .hint { font-size: 11px; color: var(--ink3); font-weight: 400; margin: 0; }
+            .card-h .acts { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+            .card-b { padding: 14px; }
+            .card-b.tight { padding: 0; }
+            .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 18px; }
+            label { display: block; font-size: 12px; color: var(--ink2); margin-bottom: 5px; }
+            input[type=text], input[type=file], input[type=date], select, textarea { width: 100%; border: 1px solid #D6DEEB;
+              border-radius: 7px; padding: 7px 10px; font-size: 12.5px; color: var(--ink); background: #fff; outline: none; font-family: inherit; }
+            input[type=text]:focus, input[type=date]:focus, select:focus, textarea:focus { border-color: var(--brand);
+              box-shadow: 0 0 0 3px rgba(31,90,224,.12); }
+            input:disabled { background: #F6F9FE; color: var(--ink2); }
+            textarea { min-height: 70px; resize: vertical; }
+            .check { display: flex; align-items: center; gap: 8px; margin-top: 23px; font-size: 12.5px; color: var(--ink2); }
+            .check input { width: 15px; height: 15px; accent-color: var(--brand); }
+            .btn { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); background: #fff;
+              border-radius: 7px; padding: 5px 11px; font-size: 12px; color: var(--ink2); cursor: pointer;
+              font-family: inherit; white-space: nowrap; }
+            .btn:hover { border-color: #C9D6EA; color: var(--ink); }
+            .btn.primary { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 500; }
+            .btn.primary:hover { background: #1A4FCC; color: #fff; }
+            .btn.ghost { background: transparent; border-color: transparent; color: var(--brand); }
+            .btn.ghost:hover { background: var(--brandsoft); }
+            .btn.danger { color: var(--red); border-color: #EFC9C5; }
+            .btn.danger:hover { background: var(--redsoft); }
+            .btn.sm, .btn.small { padding: 3px 8px; font-size: 11.5px; }
+            .btn.secondary { background: #fff; color: var(--ink2); }
+            .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; align-items: center; }
+            .msg { padding: 9px 12px; border-radius: 8px; font-size: 12px; line-height: 1.5; border: 1px solid transparent; margin: 0 0 12px; }
+            .msg.error { background: var(--redsoft); color: #8F2A20; border-color: #F4CFCA; }
+            .msg.ok { background: var(--tealsoft); color: #0A6B5E; border-color: #C9EBE4; }
+            .msg.warn { background: var(--ambersoft); color: #7A4E08; border-color: #F0DCB4; }
+            .banner { border-radius: 9px; padding: 10px 13px; font-size: 12px; display: flex; gap: 9px; align-items: flex-start;
+              border: 1px solid; margin-bottom: 12px; }
+            .banner.ok { background: var(--tealsoft); border-color: #C9EBE4; color: #0A6B5E; }
+            .banner.bad { background: var(--redsoft); border-color: #F4CFCA; color: #8F2A20; }
+            .banner.warn { background: var(--ambersoft); border-color: #F0DCB4; color: #7A4E08; }
+            .banner.info { background: var(--brandsoft); border-color: #D3E0FB; color: #1B3F98; }
+            .banner b { font-weight: 600; }
+            table { width: 100%; border-collapse: collapse; font-size: 12px; }
+            th { text-align: left; font-weight: 500; color: var(--ink3); font-size: 11px; letter-spacing: .3px;
+              padding: 8px 12px; background: #F8FAFD; border-bottom: 1px solid var(--line2); white-space: nowrap; }
+            td { padding: 9px 12px; border-bottom: 1px solid var(--line2); vertical-align: middle; }
+            tbody tr:last-child td { border-bottom: 0; }
+            tbody tr:hover { background: #FAFCFF; }
             th:last-child, td:last-child { white-space: nowrap; }
-            td a { color: #0f5c4d; font-weight: 600; text-decoration: none; }
+            td:first-child { white-space: nowrap; }
+            td a { color: #17418F; font-weight: 500; }
             td a:hover { text-decoration: underline; }
-            .empty { color: #7c918c; text-align: center; padding: 22px 0; }
-            .badge { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
-            .badge.ok { background: #e6f7ef; color: #12664f; }
-            .badge.warn { background: #fff5e0; color: #8a5a00; }
-            .badge.bad { background: #fff1f0; color: #a3281d; }
-            .badge.run { background: #e8f1ff; color: #1d4f91; }
-            .badge.muted { background: #eef2f1; color: #5d736e; }
-            dl { display: grid; grid-template-columns: 130px 1fr; gap: 9px 16px; margin: 0; font-size: 14px; }
-            dt { color: #6b817c; }
-            dd { margin: 0; font-weight: 600; word-break: break-all; }
-            .hint { color: #6b817c; font-size: 13px; line-height: 1.7; margin: 10px 0 0; }
-            .event { padding: 7px 0; border-bottom: 1px dashed #e3ece9; font-size: 13px; }
+            .empty { color: var(--ink3); text-align: center; padding: 22px 0; }
+            .badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; border-radius: 5px;
+              padding: 1px 7px; line-height: 18px; white-space: nowrap; border: 1px solid transparent; }
+            .badge.ok { background: #E4F6EF; color: #0B7A56; border-color: #C7EBDF; }
+            .badge.warn { background: var(--ambersoft); color: var(--amber); border-color: #F4E2C2; }
+            .badge.bad { background: var(--redsoft); color: var(--red); border-color: #F4CFCA; }
+            .badge.run { background: var(--brandsoft); color: #1B47AE; border-color: #D3E0FB; }
+            .badge.muted { background: var(--grays); color: #5F6E86; border-color: #E1E7F0; }
+            dl { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 8px 16px; margin: 0; font-size: 12px; }
+            dt { color: var(--ink3); }
+            dd { margin: 0; font-weight: 500; word-break: break-all; }
+            .hint { color: var(--ink3); font-size: 11.5px; line-height: 1.7; margin: 10px 0 0; }
+            .card-b > .hint:first-child { margin-top: 0; }
+            .event { padding: 8px 0; border-bottom: 1px solid var(--line2); font-size: 12px; }
             .event:last-child { border-bottom: 0; }
-            .approval { border: 1px solid #e3ebe8; border-radius: 11px; padding: 14px 16px; margin-top: 12px; }
-            .approval p { margin: 6px 0; font-size: 14px; }
-            .tag { display: inline-block; background: #eef2f1; color: #4f6a64; border-radius: 6px; padding: 1px 7px; font-size: 12px; }
-            pre { background: #f6f9f8; border: 1px solid #e3ebe8; border-radius: 10px; padding: 14px; overflow: auto;
-              font-size: 12.5px; line-height: 1.55; color: #21463f; white-space: pre-wrap; word-break: break-word; }
+            .event .event-detail { margin: 2px 0 0 36px; color: var(--ink2); }
+            .event .thinking-btn { margin: 6px 0 0 36px; }
+            .event .thinking-text { margin: 6px 0 0 36px; max-height: 320px; overflow: auto; }
+            .approval { border: 1px solid var(--line); border-radius: 9px; padding: 13px 14px; margin-top: 10px; background: #FBFCFE; }
+            .approval p { margin: 6px 0; font-size: 12px; }
+            .tag { display: inline-block; background: var(--grays); color: #5F6E86; border: 1px solid #E1E7F0;
+              border-radius: 4px; padding: 0 6px; font-size: 11px; line-height: 17px; }
+            .analysis { display: grid; gap: 16px; }
+            .analysis-summary { margin: 0; padding: 12px 14px; border-left: 3px solid var(--brand); border-radius: 8px;
+              background: #F6F9FF; font-size: 12.5px; line-height: 1.7; }
+            .analysis h3 { margin: 0 0 9px; font-size: 13px; color: var(--ink); }
+            .analysis-kv { grid-template-columns: 150px minmax(0, 1fr); }
+            .table-wrap { overflow-x: auto; }
+            .analysis table td { vertical-align: top; }
+            .analysis table th:last-child, .analysis table td:last-child { white-space: normal; }
+            .evidence { margin-top: 5px; color: var(--ink3); font-size: 11.5px; line-height: 1.6; }
+            .evidence q { color: var(--ink2); quotes: "「" "」"; }
+            .muted { color: var(--ink3); }
+            .score-line { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; }
+            .score-line span { background: var(--grays); border-radius: 6px; padding: 3px 9px; font-size: 11.5px; color: var(--ink2); }
+            .score-line .btn { margin-left: auto; }
+            .coverage-bar { height: 6px; background: var(--grays); border-radius: 3px; overflow: hidden; margin: 0 0 12px; }
+            .coverage-bar span { display: block; height: 100%; background: var(--brand); }
+            pre { background: #F8FAFD; border: 1px solid var(--line2); border-radius: 8px; padding: 12px; overflow: auto;
+              font-family: var(--mono); font-size: 11.5px; line-height: 1.55; color: #3E5573; white-space: pre-wrap; word-break: break-word; }
             .inline-form { display: inline; }
-            @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } table { font-size: 13px; } th:nth-child(3), td:nth-child(3) { display: none; } }
+            .filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px 16px; align-items: end; margin: 0 0 14px; }
+            .filters .filter-actions { display: flex; gap: 8px; align-items: center; }
+            .pager { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 14px; }
+            .pager .hint { margin: 0; }
+            .audit-detail { margin: 0; max-height: 160px; }
+            @media (max-width: 900px) {
+              .sb { width: 200px; flex-basis: 200px; }
+              .grid { grid-template-columns: 1fr; }
+              .filters { grid-template-columns: 1fr; }
+              th:nth-child(3), td:nth-child(3) { display: none; }
+            }
             """;
 
     private final TaskService tasks;
     private final TaskPersistence persistence;
+    private final TaskLiveHub liveHub;
+    private final ApprovalService approvals;
     private final ObjectMapper mapper;
     private final DocumentTextExtractor extractor;
+    private final ModelProviderStore modelProviders;
+    private final ModelProviderTester modelProviderTester;
 
     public WorkbenchController(
             TaskService tasks,
             TaskPersistence persistence,
+            TaskLiveHub liveHub,
+            ApprovalService approvals,
             ObjectMapper mapper,
-            DocumentTextExtractor extractor) {
+            DocumentTextExtractor extractor,
+            ModelProviderStore modelProviders,
+            ModelProviderTester modelProviderTester) {
         this.tasks = tasks;
         this.persistence = persistence;
+        this.liveHub = liveHub;
+        this.approvals = approvals;
         this.mapper = mapper;
         this.extractor = extractor;
+        this.modelProviders = modelProviders;
+        this.modelProviderTester = modelProviderTester;
     }
 
     @GetMapping("/")
     public ResponseEntity<String> index(
+            @RequestParam(value = "page", required = false) Integer page,
+            @RequestParam(value = "size", required = false) Integer size,
+            @RequestParam(value = "state", required = false) String state,
+            @RequestParam(value = "projectId", required = false) String projectId,
             @AuthenticationPrincipal PilotUserPrincipal user, CsrfToken csrfToken, Model model) {
-        List<TaskSummary> rows = listFor(user);
-        String html = page("""
-                <header>
-                  <strong>INLOE × DSH 业务工作台</strong>
-                  <span class="who">__DISPLAY__ · __ROLE__ · __PROJECT__</span>
-                  <form method="post" action="/logout">
-                    <input type="hidden" name="__CSRF_PARAM__" value="__CSRF_TOKEN__">
-                    <button type="submit">退出登录</button>
-                  </form>
-                </header>
-                <main>
-                  __BANNERS__
+        int pageNo = page == null ? 1 : page;
+        int pageSize = size == null ? DEFAULT_PAGE_SIZE : size;
+        String stateFilter = trimToNull(state);
+        String projectFilter = "ADMIN".equals(user.role()) ? trimToNull(projectId) : null;
+        TaskPage taskPage;
+        String queryError = null;
+        try {
+            TaskListRequest request = TaskQueryParser.parse(
+                    pageNo,
+                    pageSize,
+                    stateFilter == null ? List.of() : List.of(stateFilter),
+                    projectFilter,
+                    null,
+                    null,
+                    null);
+            taskPage = tasks.list(request, user);
+        } catch (TaskQueryParser.InvalidQueryException e) {
+            queryError = e.getMessage();
+            taskPage = new TaskPage(List.of(), 1, clampSize(pageSize), 0, false);
+        } catch (AccessDeniedException e) {
+            queryError = message(e);
+            taskPage = new TaskPage(List.of(), 1, clampSize(pageSize), 0, false);
+        }
+        String html = page(shell(user, csrfToken, "tasks", "任务看板", """
+                <div class="page-head">
+                  <div>
+                    <h1>任务看板</h1>
+                    <p class="sub">提交招标文件并跟踪智能分析进度。提交人仅看到自己创建的任务；审批人看到本项目任务；管理员看到本租户任务。</p>
+                  </div>
+                  <div class="right"><a class="btn" href="/">刷新列表</a></div>
+                </div>
+                __BANNERS__
+                __QUERY_ERROR__
+                <div class="stack">
                   __SUBMIT_CARD__
                   <section class="card">
-                    <h2>任务看板</h2>
-                    <table>
-                      <thead><tr><th>任务</th><th>状态</th><th>类型</th><th>项目</th><th>创建人</th><th>创建时间</th></tr></thead>
-                      <tbody>__TASK_ROWS__</tbody>
-                    </table>
-                    <p class="hint">提交人仅看到自己创建的任务；审批人看到本项目任务；管理员看到本租户任务。</p>
+                    <div class="card-h"><h2>任务列表</h2><span class="hint">共 __TOTAL__ 条</span></div>
+                    <div class="card-b">__FILTERS__</div>
+                    <div class="table-wrap">
+                      <table>
+                        <thead><tr><th>任务</th><th>状态</th><th>类型</th><th>项目</th><th>创建人</th><th>创建时间</th></tr></thead>
+                        <tbody>__TASK_ROWS__</tbody>
+                      </table>
+                    </div>
+                    <div class="card-b">__PAGER__</div>
                   </section>
-                </main>
-                """,
+                </div>
+                """),
                 values(
-                        "__DISPLAY__", esc(user.displayName()),
-                        "__ROLE__", esc(roleLabel(user.role())),
-                        "__PROJECT__", esc(projectLabel(user)),
-                        "__CSRF_PARAM__", esc(csrfToken.getParameterName()),
-                        "__CSRF_TOKEN__", esc(csrfToken.getToken()),
                         "__BANNERS__", banners(model),
+                        "__QUERY_ERROR__", errorBanner(queryError),
                         "__SUBMIT_CARD__", submitCard(user, csrfToken),
-                        "__TASK_ROWS__", taskRows(rows)));
+                        "__TOTAL__", String.valueOf(taskPage.total()),
+                        "__FILTERS__", taskFilters(user, stateFilter, taskPage.size(), projectFilter),
+                        "__TASK_ROWS__", taskRows(taskPage.items()),
+                        "__PAGER__", taskPager(taskPage, stateFilter, projectFilter)));
         return html(html);
+    }
+
+    @GetMapping("/workbench/approvals")
+    public ResponseEntity<String> approvalsPage(
+            @RequestParam(value = "limit", required = false) Integer limit,
+            @RequestParam(value = "cursor", required = false) String cursor,
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @AuthenticationPrincipal PilotUserPrincipal user, CsrfToken csrfToken, Model model) {
+        if (!"APPROVER".equals(user.role()) && !"ADMIN".equals(user.role())) {
+            return html(errorPage("无权限", "当前角色无权限查看审批待办：仅审批人与管理员可用。", user, csrfToken),
+                    HttpServletResponse.SC_FORBIDDEN);
+        }
+        if ("APPROVER".equals(user.role()) && user.projectId() == null) {
+            return html(errorPage("无权限", "账号未绑定项目，不能查看审批待办。", user, csrfToken),
+                    HttpServletResponse.SC_FORBIDDEN);
+        }
+        int pageSize = clampSize(limit == null ? 20 : limit);
+        String projectFilter = "ADMIN".equals(user.role()) ? trimToNull(projectId) : null;
+        String cursorValue = trimToNull(cursor);
+        String queryError = null;
+        String gatewayError = null;
+        List<Map<String, Object>> items = List.of();
+        boolean hasMore = false;
+        String nextCursor = null;
+        try {
+            ApprovalQuery query = ApprovalQueryParser.parse(pageSize, projectFilter, cursorValue, user);
+            Map<String, Object> result = approvals.list(query);
+            items = approvalItems(result);
+            hasMore = Boolean.TRUE.equals(result.get("hasMore"));
+            nextCursor = result.get("nextCursor") == null ? null : String.valueOf(result.get("nextCursor"));
+        } catch (ApprovalQueryParser.InvalidQueryException e) {
+            queryError = e.getMessage();
+        } catch (AccessDeniedException e) {
+            return html(errorPage("无权限", message(e), user, csrfToken), HttpServletResponse.SC_FORBIDDEN);
+        } catch (RestClientException e) {
+            gatewayError = "网关暂不可用，审批待办暂时无法加载，请稍后重试。";
+        }
+        String html = page(shell(user, csrfToken, "approvals", "审批待办", """
+                <div class="page-head">
+                  <div>
+                    <h1>审批待办</h1>
+                    <p class="sub">审批人仅查看本人项目且非本人创建的任务；管理员可查看本租户全部项目。点击任务进入详情完成审批。</p>
+                  </div>
+                  <div class="right"><a class="btn" href="/workbench/approvals">刷新</a></div>
+                </div>
+                __BANNERS__
+                __QUERY_ERROR__
+                __GATEWAY_ERROR__
+                <section class="card">
+                  <div class="card-h"><h2>待审批任务</h2><span class="hint">按申请时间倒序</span></div>
+                  <div class="card-b">__FILTERS__</div>
+                  <div class="table-wrap">
+                    <table>
+                      <thead><tr><th>任务</th><th>项目</th><th>工具 / 级别</th><th>申请原因</th><th>申请时间</th><th>已等待</th><th>操作</th></tr></thead>
+                      <tbody>__APPROVAL_ROWS__</tbody>
+                    </table>
+                  </div>
+                  <div class="card-b">__PAGER__</div>
+                </section>
+                """),
+                values(
+                        "__BANNERS__", banners(model),
+                        "__QUERY_ERROR__", errorBanner(queryError),
+                        "__GATEWAY_ERROR__", gatewayError == null ? "" : errorBanner(gatewayError),
+                        "__FILTERS__", approvalFilters(user, pageSize, projectFilter),
+                        "__APPROVAL_ROWS__", approvalRows(items),
+                        "__PAGER__", approvalPager(cursorValue, hasMore, nextCursor, pageSize, projectFilter)));
+        return html(html);
+    }
+
+    @GetMapping("/workbench/audit")
+    public ResponseEntity<String> auditPage(
+            @RequestParam(value = "page", required = false) Integer page,
+            @RequestParam(value = "size", required = false) Integer size,
+            @RequestParam(value = "actor", required = false) String actor,
+            @RequestParam(value = "action", required = false) String action,
+            @RequestParam(value = "from", required = false) String from,
+            @RequestParam(value = "to", required = false) String to,
+            @AuthenticationPrincipal PilotUserPrincipal user, CsrfToken csrfToken, Model model) {
+        if (!"ADMIN".equals(user.role())) {
+            return html(errorPage("无权限", "审计日志仅管理员可查看。", user, csrfToken),
+                    HttpServletResponse.SC_FORBIDDEN);
+        }
+        int pageNo = page == null ? 1 : page;
+        int pageSize = clampSize(size == null ? 20 : size);
+        String actorFilter = trimToNull(actor);
+        String actionFilter = trimToNull(action);
+        String fromFilter = trimToNull(from);
+        String toFilter = trimToNull(to);
+        AuditPage auditPage;
+        String queryError = null;
+        String loadError = null;
+        try {
+            AuditQuery query = AuditQueryParser.parse(
+                    pageNo, pageSize, actorFilter, actionFilter, null, fromFilter, toFilter, user);
+            auditPage = persistence.queryAudit(query);
+        } catch (AuditQueryParser.InvalidQueryException e) {
+            queryError = e.getMessage();
+            auditPage = new AuditPage(List.of(), 1, pageSize, 0);
+        } catch (DataAccessException e) {
+            loadError = "审计日志暂时无法加载，请稍后重试。";
+            auditPage = new AuditPage(List.of(), 1, pageSize, 0);
+        }
+        String html = page(shell(user, csrfToken, "audit", "审计日志", """
+                <div class="page-head">
+                  <div>
+                    <h1>审计日志</h1>
+                    <p class="sub">仅管理员可查看本租户审计日志，只读；支持按操作者、动作与日期筛选。</p>
+                  </div>
+                  <div class="right"><a class="btn" href="/workbench/audit">刷新</a></div>
+                </div>
+                __BANNERS__
+                __QUERY_ERROR__
+                __LOAD_ERROR__
+                <section class="card">
+                  <div class="card-h"><h2>审计记录</h2><span class="hint">敏感字段已脱敏</span></div>
+                  <div class="card-b">__FILTERS__</div>
+                  <div class="table-wrap">
+                    <table>
+                      <thead><tr><th>时间</th><th>操作者</th><th>动作</th><th>对象</th><th>详情</th></tr></thead>
+                      <tbody>__AUDIT_ROWS__</tbody>
+                    </table>
+                  </div>
+                  <div class="card-b">__PAGER__</div>
+                </section>
+                """),
+                values(
+                        "__BANNERS__", banners(model),
+                        "__QUERY_ERROR__", errorBanner(queryError),
+                        "__LOAD_ERROR__", loadError == null ? "" : errorBanner(loadError),
+                        "__FILTERS__", auditFilters(actorFilter, actionFilter, fromFilter, toFilter, auditPage.size()),
+                        "__AUDIT_ROWS__", auditRows(auditPage.items()),
+                        "__PAGER__", auditPager(auditPage, actorFilter, actionFilter, fromFilter, toFilter)));
+        return html(html);
+    }
+
+
+    @GetMapping("/workbench/settings/models")
+    public ResponseEntity<String> modelSettingsPage(
+            @RequestParam(value = "edit", required = false) String edit,
+            @AuthenticationPrincipal PilotUserPrincipal user, CsrfToken csrfToken, Model model) {
+        if (!"ADMIN".equals(user.role())) {
+            return html(errorPage("无权限", "模型设置仅管理员可维护。", user, csrfToken),
+                    HttpServletResponse.SC_FORBIDDEN);
+        }
+        List<Map<String, Object>> items = List.of();
+        String loadError = null;
+        try {
+            items = modelProviders.list(user.tenantId());
+        } catch (RuntimeException e) {
+            loadError = "模型配置加载失败：" + message(e);
+        }
+        Map<String, Object> editing = null;
+        String editId = trimToNull(edit);
+        if (editId != null) {
+            for (Map<String, Object> item : items) {
+                if (editId.equals(String.valueOf(item.get("providerId")))) {
+                    editing = item;
+                    break;
+                }
+            }
+        }
+        String secretWarning = modelProviders.secretConfigured() ? ""
+                : errorBanner("未配置 INLOE_SECRET_KEY 环境变量：API Key 暂不能加密保存，请先由运维注入后再录入。");
+        String html = page(shell(user, csrfToken, "models", "模型设置", """
+                <div class="page-head">
+                  <div>
+                    <h1>模型设置</h1>
+                    <p class="sub">接入 OpenAI 兼容端点（硅基流动、火山方舟、公司网关、本地 vLLM 等）或官方直连；默认服务商对未单独指定模型的新任务生效，提交任务时也可覆盖。</p>
+                  </div>
+                </div>
+                __BANNERS__
+                __LOAD_ERROR__
+                __SECRET_WARNING__
+                <div class="stack">
+                  <section class="card">
+                    <div class="card-h"><h2>__FORM_TITLE__</h2><span class="hint">API Key 加密入库，保存后仅显示尾号</span></div>
+                    <div class="card-b">
+                      <form method="post" action="/workbench/settings/models">
+                        <input type="hidden" name="__CSRF_PARAM__" value="__CSRF_TOKEN__">
+                        <div class="grid">
+                          <div>
+                            <label for="providerId">服务商标识</label>
+                            <input id="providerId" name="providerId" type="text" value="__PROVIDER_ID__"
+                              placeholder="如 siliconflow" __PROVIDER_ID_ATTR__ required>
+                          </div>
+                          <div>
+                            <label for="displayName">显示名称</label>
+                            <input id="displayName" name="displayName" type="text" value="__DISPLAY_NAME__"
+                              placeholder="如 硅基流动" required>
+                          </div>
+                          <div>
+                            <label for="apiProtocol">接入协议</label>
+                            <select id="apiProtocol" name="apiProtocol">
+                              <option value="openai-completions" __PROTO_OPENAI__>OpenAI 兼容端点</option>
+                              <option value="deepseek-official" __PROTO_DEEPSEEK__>DeepSeek 官方直连</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label for="baseUrl">Base URL</label>
+                            <input id="baseUrl" name="baseUrl" type="text" value="__BASE_URL__"
+                              placeholder="https://api.siliconflow.cn/v1">
+                          </div>
+                          <div>
+                            <label for="defaultModel">默认模型</label>
+                            <input id="defaultModel" name="defaultModel" type="text" value="__DEFAULT_MODEL__"
+                              placeholder="如 deepseek-ai/DeepSeek-V3" required>
+                          </div>
+                          <div>
+                            <label for="models">可用模型（逗号分隔，可只填默认模型）</label>
+                            <input id="models" name="models" type="text" value="__MODELS__"
+                              placeholder="模型1, 模型2">
+                          </div>
+                          <div>
+                            <label for="apiKey">API Key</label>
+                            <input id="apiKey" name="apiKey" type="password" value=""
+                              autocomplete="new-password" placeholder="__KEY_HINT__">
+                          </div>
+                          <div>
+                            <label class="check"><input type="checkbox" name="enabled" __ENABLED__> 启用该服务商</label>
+                            <label class="check"><input type="checkbox" name="clearApiKey"> 清除已保存的 Key</label>
+                          </div>
+                        </div>
+                        <div class="actions">
+                          <button class="btn primary" type="submit">保存服务商</button>
+                          __CANCEL_EDIT__
+                        </div>
+                      </form>
+                      <p class="hint">官方直连的服务商标识固定为 deepseek-official，Key 通过子进程环境注入，不写入 DSH 配置文件。</p>
+                    </div>
+                  </section>
+                  <section class="card">
+                    <div class="card-h"><h2>已配置服务商</h2><span class="hint">共 __COUNT__ 个</span></div>
+                    <div class="table-wrap">
+                      <table>
+                        <thead><tr><th>服务商</th><th>协议 / 端点</th><th>默认模型</th><th>API Key</th><th>状态</th><th>更新时间</th><th>操作</th></tr></thead>
+                        <tbody>__PROVIDER_ROWS__</tbody>
+                      </table>
+                    </div>
+                  </section>
+                </div>
+                """),
+                values(
+                        "__BANNERS__", banners(model),
+                        "__LOAD_ERROR__", loadError == null ? "" : errorBanner(loadError),
+                        "__SECRET_WARNING__", secretWarning,
+                        "__FORM_TITLE__", editing == null ? "新增服务商" : "编辑服务商",
+                        "__PROVIDER_ID__", editing == null ? "" : str(editing.get("providerId")),
+                        "__PROVIDER_ID_ATTR__", editing == null ? "" : "readonly",
+                        "__DISPLAY_NAME__", editing == null ? "" : str(editing.get("displayName")),
+                        "__PROTO_OPENAI__", editing != null
+                                && "deepseek-official".equals(str(editing.get("apiProtocol"))) ? "" : "selected",
+                        "__PROTO_DEEPSEEK__", editing != null
+                                && "deepseek-official".equals(str(editing.get("apiProtocol"))) ? "selected" : "",
+                        "__BASE_URL__", editing == null ? "" : str(editing.get("baseUrl")),
+                        "__DEFAULT_MODEL__", editing == null ? "" : str(editing.get("defaultModel")),
+                        "__MODELS__", editing == null ? "" : joinModels(editing.get("models")),
+                        "__KEY_HINT__", editing == null ? ""
+                                : Boolean.TRUE.equals(editing.get("hasApiKey"))
+                                        ? "已保存 " + str(editing.get("keySuffix")) + "，留空保持不变"
+                                        : "尚未保存 Key",
+                        "__ENABLED__", editing == null || Boolean.TRUE.equals(editing.get("enabled")) ? "checked" : "",
+                        "__CANCEL_EDIT__", editing == null ? ""
+                                : "<a class=\"btn secondary small\" href=\"/workbench/settings/models\">取消编辑</a>",
+                        "__COUNT__", String.valueOf(items.size()),
+                        "__PROVIDER_ROWS__", modelProviderRows(items)));
+        // 服务商行由 values() 晚于 shell() 注入，行内表单的 CSRF 占位需在此补一次替换
+        html = html
+                .replace("__CSRF_PARAM__", esc(csrfToken.getParameterName()))
+                .replace("__CSRF_TOKEN__", esc(csrfToken.getToken()));
+        return html(html);
+    }
+
+    @PostMapping("/workbench/settings/models")
+    public String saveModelProvider(@RequestParam Map<String, String> form,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        if (!"ADMIN".equals(user.role())) {
+            redirect.addFlashAttribute("error", "模型设置仅管理员可维护。");
+            return "redirect:/";
+        }
+        try {
+            String providerId = trimToNull(form.get("providerId"));
+            ModelProviderDtos.SaveRequest request = new ModelProviderDtos.SaveRequest(
+                    providerId,
+                    form.get("displayName"),
+                    form.get("apiProtocol"),
+                    trimToNull(form.get("baseUrl")),
+                    trimToNull(form.get("apiKey")),
+                    form.containsKey("clearApiKey"),
+                    splitModels(form.get("models")),
+                    form.get("defaultModel"),
+                    form.containsKey("enabled"));
+            Map<String, Object> view = modelProviders.save(user.tenantId(), user.userId(), request);
+            audit(user, "MODEL_PROVIDER_SAVED", providerId, Map.of(
+                    "displayName", String.valueOf(view.get("displayName")),
+                    "apiProtocol", String.valueOf(view.get("apiProtocol")),
+                    "defaultModel", String.valueOf(view.get("defaultModel")),
+                    "hasApiKey", Boolean.TRUE.equals(view.get("hasApiKey")),
+                    "enabled", Boolean.TRUE.equals(view.get("enabled"))));
+            redirect.addFlashAttribute("notice", "已保存服务商 " + view.get("displayName"));
+        } catch (ModelProviderException e) {
+            redirect.addFlashAttribute("error", e.getMessage());
+            if (trimToNull(form.get("providerId")) != null) {
+                return "redirect:/workbench/settings/models?edit="
+                        + UriUtils.encodeQueryParam(form.get("providerId").trim(), StandardCharsets.UTF_8);
+            }
+        }
+        return "redirect:/workbench/settings/models";
+    }
+
+    @PostMapping("/workbench/settings/models/{providerId}/default")
+    public String defaultModelProvider(@PathVariable String providerId,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        if (!"ADMIN".equals(user.role())) {
+            redirect.addFlashAttribute("error", "模型设置仅管理员可维护。");
+            return "redirect:/";
+        }
+        try {
+            modelProviders.setDefault(user.tenantId(), providerId);
+            audit(user, "MODEL_PROVIDER_DEFAULT_CHANGED", providerId, Map.of());
+            redirect.addFlashAttribute("notice", "已将 " + providerId + " 设为默认服务商");
+        } catch (ModelProviderException e) {
+            redirect.addFlashAttribute("error", e.getMessage());
+        }
+        return "redirect:/workbench/settings/models";
+    }
+
+    @PostMapping("/workbench/settings/models/{providerId}/delete")
+    public String deleteModelProvider(@PathVariable String providerId,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        if (!"ADMIN".equals(user.role())) {
+            redirect.addFlashAttribute("error", "模型设置仅管理员可维护。");
+            return "redirect:/";
+        }
+        try {
+            modelProviders.delete(user.tenantId(), providerId);
+            audit(user, "MODEL_PROVIDER_DELETED", providerId, Map.of());
+            redirect.addFlashAttribute("notice", "已删除服务商 " + providerId);
+        } catch (ModelProviderException e) {
+            redirect.addFlashAttribute("error", e.getMessage());
+        }
+        return "redirect:/workbench/settings/models";
+    }
+
+    @PostMapping("/workbench/settings/models/{providerId}/test")
+    public String testModelProvider(@PathVariable String providerId,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        if (!"ADMIN".equals(user.role())) {
+            redirect.addFlashAttribute("error", "模型设置仅管理员可维护。");
+            return "redirect:/";
+        }
+        try {
+            Map<String, Object> result = modelProviderTester.test(user.tenantId(),
+                    new ModelProviderDtos.TestRequest(providerId, null, null, null));
+            audit(user, "MODEL_PROVIDER_TESTED", providerId, Map.of("ok", true));
+            List<?> models = result.get("models") instanceof List<?> list ? list : List.of();
+            redirect.addFlashAttribute("notice", "连接成功：" + result.get("modelCount") + " 个模型，耗时 "
+                    + result.get("latencyMs") + " ms"
+                    + (models.isEmpty() ? "" : "；示例 " + String.join(", ", models.stream()
+                            .map(String::valueOf).toList())));
+        } catch (ModelProviderException e) {
+            audit(user, "MODEL_PROVIDER_TESTED", providerId, Map.of("ok", false, "code", e.code()));
+            redirect.addFlashAttribute("error", e.getMessage());
+        }
+        return "redirect:/workbench/settings/models";
+    }
+
+    private String modelProviderRows(List<Map<String, Object>> items) {
+        if (items.isEmpty()) {
+            return "<tr><td colspan=\"7\" class=\"empty\">尚未配置服务商，未指定模型的任务将使用环境变量中的默认模型</td></tr>";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Map<String, Object> item : items) {
+            String providerId = str(item.get("providerId"));
+            String encodedId = UriUtils.encodeQueryParam(providerId, StandardCharsets.UTF_8);
+            String protocol = "deepseek-official".equals(str(item.get("apiProtocol")))
+                    ? "DeepSeek 官方" : "OpenAI 兼容";
+            String endpoint = item.get("baseUrl") == null || str(item.get("baseUrl")).isEmpty()
+                    ? "<span class=\"hint\">使用官方默认地址</span>" : esc(str(item.get("baseUrl")));
+            String keyView = Boolean.TRUE.equals(item.get("hasApiKey"))
+                    ? esc(item.get("keySuffix") == null ? "已保存" : str(item.get("keySuffix")))
+                    : "<span class=\"hint\">未配置</span>";
+            boolean enabled = Boolean.TRUE.equals(item.get("enabled"));
+            boolean isDefault = Boolean.TRUE.equals(item.get("isDefault"));
+            sb.append("<tr><td><b>").append(esc(str(item.get("displayName")))).append("</b>")
+                    .append(isDefault ? " <span class=\"badge\">默认</span>" : "")
+                    .append("<br><span class=\"hint\">").append(esc(providerId)).append("</span></td>")
+                    .append("<td>").append(protocol).append("<br>").append(endpoint).append("</td>")
+                    .append("<td>").append(esc(str(item.get("defaultModel"))))
+                    .append("<br><span class=\"hint\">共 ").append(joinModels(item.get("models")).isEmpty()
+                            ? "0" : String.valueOf(joinModels(item.get("models")).split(", ?").length))
+                    .append(" 个模型</span></td>")
+                    .append("<td>").append(keyView).append("</td>")
+                    .append("<td>").append(enabled
+                            ? "<span class=\"badge\">启用</span>" : "<span class=\"hint\">停用</span>")
+                    .append("</td>")
+                    .append("<td>").append(esc(formatTime(item.get("updatedAt")))).append("</td>")
+                    .append("<td><div class=\"acts\">")
+                    .append("<a class=\"btn secondary small\" href=\"/workbench/settings/models?edit=")
+                    .append(encodedId).append("\">编辑</a>")
+                    .append(isDefault || !enabled ? "" : formButton(
+                            "/workbench/settings/models/" + encodedId + "/default", "设为默认"))
+                    .append(formButton("/workbench/settings/models/" + encodedId + "/test", "测试"))
+                    .append(formButton("/workbench/settings/models/" + encodedId + "/delete", "删除"))
+                    .append("</div></td></tr>");
+        }
+        return sb.toString();
+    }
+
+    private String formButton(String action, String label) {
+        return "<form class=\"inline-form\" method=\"post\" action=\"" + esc(action) + "\">"
+                + "<input type=\"hidden\" name=\"__CSRF_PARAM__\" value=\"__CSRF_TOKEN__\">"
+                + "<button class=\"btn secondary small\" type=\"submit\">" + esc(label) + "</button></form>";
+    }
+
+    private static String formatTime(Object value) {
+        String text = str(value);
+        if (text.isEmpty()) {
+            return "-";
+        }
+        try {
+            return java.time.Instant.parse(text)
+                    .atZone(java.time.ZoneId.systemDefault())
+                    .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
+        } catch (RuntimeException e) {
+            return text;
+        }
+    }
+
+    private static String joinModels(Object models) {
+        if (!(models instanceof List<?> list)) {
+            return "";
+        }
+        return String.join(", ", list.stream().map(String::valueOf).toList());
+    }
+
+    private static List<String> splitModels(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        List<String> models = new ArrayList<>();
+        for (String part : raw.split("[,，\\n]")) {
+            String trimmed = part.trim();
+            if (!trimmed.isEmpty()) {
+                models.add(trimmed);
+            }
+        }
+        return models;
     }
 
     @PostMapping("/workbench/tasks")
@@ -162,6 +779,8 @@ public class WorkbenchController {
             @RequestParam(value = "requirements", required = false) String requirements,
             @RequestParam(value = "approvalRequired", required = false) String approvalRequired,
             @RequestParam(value = "projectId", required = false) String projectId,
+            @RequestParam(value = "modelProviderId", required = false) String modelProviderId,
+            @RequestParam(value = "model", required = false) String model,
             @AuthenticationPrincipal PilotUserPrincipal user,
             RedirectAttributes redirect) {
         try {
@@ -182,7 +801,8 @@ public class WorkbenchController {
                     "bid-analysis",
                     "web-" + UUID.randomUUID().toString().replace("-", "").substring(0, 20),
                     new ApiDtos.CreateTaskRequest.Input(List.of(String.valueOf(fileId)), trimToNull(requirements)),
-                    new ApiDtos.CreateTaskRequest.Context("project", approvalRequired != null, null, null));
+                    new ApiDtos.CreateTaskRequest.Context("project", approvalRequired != null,
+                            null, null, null, null, null, trimToNull(modelProviderId), trimToNull(model)));
             Map<String, Object> response = tasks.create(request, user);
             redirect.addFlashAttribute("notice", "任务已提交：" + response.get("taskId"));
             return "redirect:/workbench/tasks/" + safeTaskId(String.valueOf(response.get("taskId")));
@@ -208,68 +828,94 @@ public class WorkbenchController {
         } catch (Exception e) {
             return html(errorPage("任务详情加载失败", message(e), user, csrfToken), HttpServletResponse.SC_OK);
         }
-        String html = page("""
-                <header>
-                  <strong>INLOE × DSH 业务工作台</strong>
-                  <a class="who" href="/" style="color:#d7ebe5">← 返回任务看板</a>
-                  <form method="post" action="/logout">
-                    <input type="hidden" name="__CSRF_PARAM__" value="__CSRF_TOKEN__">
-                    <button type="submit">退出登录</button>
-                  </form>
-                </header>
-                <main>
-                  __BANNERS__
-                  <section class="card">
+        String html = page(shell(user, csrfToken, "tasks", "任务详情", """
+                <div class="page-head">
+                  <div>
                     <h1>__TASK_ID__ <span class="badge __STATE_CLASS__">__STATE__</span></h1>
-                    <dl>
-                      <dt>项目</dt><dd>__PROJECT__</dd>
-                      <dt>任务类型</dt><dd>__TASK_TYPE__</dd>
-                      <dt>审批要求</dt><dd>__APPROVAL_REQUIRED__</dd>
-                      <dt>工具调用</dt><dd>__TOOL_CALLS__</dd>
-                      <dt>最后事件</dt><dd>__LAST_EVENT__</dd>
-                      <dt>错误码</dt><dd>__ERROR_CODE__</dd>
-                    </dl>
-                    <div class="actions">
-                      <a class="btn secondary small" href="/workbench/tasks/__TASK_ID__">刷新状态</a>
-                      __CANCEL_FORM__
+                    <p class="sub">项目 __TASK_PROJECT__ · 类型 __TASK_TYPE__</p>
+                  </div>
+                  <div class="right">
+                    <a class="btn" href="/">返回看板</a>
+                    __RETRY_FORM__
+                    __CANCEL_FORM__
+                  </div>
+                </div>
+                __BANNERS__
+                <div class="stack">
+                  <section class="card">
+                    <div class="card-h">
+                      <h2>任务概况</h2>
+                      <div class="acts"><a class="btn" href="/workbench/tasks/__TASK_ID__">刷新状态</a></div>
                     </div>
-                    __DETAIL_MESSAGE__
+                    <div class="card-b">
+                      <dl>
+                        <dt>项目</dt><dd>__TASK_PROJECT__</dd>
+                        <dt>任务类型</dt><dd>__TASK_TYPE__</dd>
+                        <dt>当前活动</dt><dd id="live-activity">__ACTIVITY__</dd>
+                        <dt>审批要求</dt><dd>__APPROVAL_REQUIRED__</dd>
+                        <dt>工具调用</dt><dd id="live-tools">__TOOL_CALLS__</dd>
+                        <dt>最后事件</dt><dd id="live-last-event">__LAST_EVENT__</dd>
+                        <dt>错误码</dt><dd id="live-error">__ERROR_CODE__</dd>
+                      </dl>
+                      __DETAIL_MESSAGE__
+                    </div>
                   </section>
                   <section class="card">
-                    <h2>审批</h2>
-                    __APPROVALS__
+                    <div class="card-h"><h2>审批</h2><span class="hint">结果写入前需审批通过</span></div>
+                    <div class="card-b">__APPROVALS__</div>
                   </section>
                   <section class="card">
-                    <h2>最近事件</h2>
-                    __EVENTS__
+                    <div class="card-h"><h2>最近事件</h2><span class="hint">最新在上</span></div>
+                    <div class="card-b" id="events-body">__EVENTS__</div>
                   </section>
                   <section class="card">
-                    <h2>分析结果</h2>
-                    <pre>__RESULT__</pre>
+                    <div class="card-h"><h2>分析结果</h2><span class="hint">tender-analysis/v1.1</span></div>
+                    <div class="card-b">__RESULT__</div>
                   </section>
-                </main>
-                """,
+                </div>
+                <div id="live" data-task-id="__TASK_ID__" data-state="__STATE_RAW__" hidden></div>
+                <script src="/workbench-live.js" defer></script>
+                """),
                 values(
-                        "__DISPLAY__", esc(user.displayName()),
-                        "__ROLE__", esc(roleLabel(user.role())),
-                        "__PROJECT__", esc(projectLabel(user)),
-                        "__CSRF_PARAM__", esc(csrfToken.getParameterName()),
-                        "__CSRF_TOKEN__", esc(csrfToken.getToken()),
+                        "__TASK_PROJECT__", esc(str(snapshot.get("projectId"))),
                         "__BANNERS__", banners(model),
                         "__TASK_ID__", esc(taskId),
+                        "__STATE_RAW__", esc(str(snapshot.get("state"))),
                         "__STATE_CLASS__", stateClass(str(snapshot.get("state"))),
                         "__STATE__", esc(stateLabel(str(snapshot.get("state")))),
                         "__TASK_TYPE__", esc(str(snapshot.get("taskType"))),
+                        "__ACTIVITY__", esc(activityText(snapshot)),
                         "__APPROVAL_REQUIRED__", Boolean.TRUE.equals(snapshot.get("approvalRequired")) ? "是" : "否",
                         "__TOOL_CALLS__", esc(str(snapshot.get("toolCallCount"))),
-                        "__LAST_EVENT__", esc(str(snapshot.get("lastEventId"))),
+                        "__LAST_EVENT__", esc(lastEventText(snapshot)),
                         "__ERROR_CODE__", esc(str(snapshot.get("errorCode"))),
                         "__CANCEL_FORM__", cancelForm(taskId, snapshot, access, user, csrfToken),
+                        "__RETRY_FORM__", retryForm(taskId, snapshot, access, user, csrfToken),
                         "__DETAIL_MESSAGE__", detailNotice(snapshot),
                         "__APPROVALS__", approvals(taskId, snapshot, access, user, csrfToken),
                         "__EVENTS__", events(snapshot),
                         "__RESULT__", result(snapshot)));
         return html(html);
+    }
+
+    /** 任务详情实时刷新：落库事件触发更新，浏览器只接收轻量状态快照。 */
+    @GetMapping(value = "/workbench/tasks/{taskId}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter stream(@PathVariable String taskId, @AuthenticationPrincipal PilotUserPrincipal user) {
+        String id = safeTaskId(taskId);
+        tasks.get(id, user);
+        SseEmitter emitter = new SseEmitter(0L);
+        liveHub.register(id, emitter);
+        liveHub.publish(id);
+        return emitter;
+    }
+
+    /** 思考原文按需加载：事件只带元信息，正文由网关从任务目录读取。 */
+    @GetMapping("/workbench/tasks/{taskId}/thinking")
+    @ResponseBody
+    public Map<String, Object> thinking(
+            @PathVariable String taskId,
+            @AuthenticationPrincipal PilotUserPrincipal user) {
+        return tasks.thinking(safeTaskId(taskId), user);
     }
 
     @PostMapping("/workbench/tasks/{taskId}/approve")
@@ -293,6 +939,22 @@ public class WorkbenchController {
         return "redirect:/workbench/tasks/" + id;
     }
 
+    @PostMapping("/workbench/tasks/{taskId}/retry")
+    public String retry(
+            @PathVariable String taskId,
+            @AuthenticationPrincipal PilotUserPrincipal user,
+            RedirectAttributes redirect) {
+        String id = safeTaskId(taskId);
+        try {
+            Map<String, Object> response = tasks.retry(taskId, user);
+            redirect.addFlashAttribute("notice", "已重新提交：" + response.get("taskId"));
+            return "redirect:/workbench/tasks/" + safeTaskId(String.valueOf(response.get("taskId")));
+        } catch (Exception e) {
+            redirect.addFlashAttribute("error", message(e));
+            return "redirect:/workbench/tasks/" + id;
+        }
+    }
+
     @PostMapping("/workbench/tasks/{taskId}/cancel")
     public String cancel(
             @PathVariable String taskId,
@@ -314,21 +976,368 @@ public class WorkbenchController {
         return "redirect:/";
     }
 
-    private List<TaskSummary> listFor(PilotUserPrincipal user) {
-        String projectId = "ADMIN".equals(user.role()) ? null : user.projectId();
-        if (!"ADMIN".equals(user.role()) && projectId == null) {
-            return List.of();
+    private static String taskFilters(
+            PilotUserPrincipal user, String state, int size, String projectId) {
+        StringBuilder sb = new StringBuilder(
+                "<form class=\"filters\" method=\"get\" action=\"/\">");
+        sb.append("<div><label for=\"state\">状态</label><select id=\"state\" name=\"state\">")
+                .append("<option value=\"\">全部状态</option>");
+        for (String candidate : STATE_ORDER) {
+            sb.append("<option value=\"").append(candidate).append("\"")
+                    .append(candidate.equals(state) ? " selected" : "")
+                    .append(">").append(esc(stateLabel(candidate))).append("</option>");
         }
-        String createdBy = "SUBMITTER".equals(user.role()) ? user.userId() : null;
-        return persistence.listTasks(user.tenantId(), projectId, createdBy, 50);
+        sb.append("</select></div>");
+        if ("ADMIN".equals(user.role())) {
+            sb.append("<div><label for=\"projectId\">项目编号</label>")
+                    .append("<input id=\"projectId\" name=\"projectId\" type=\"text\" value=\"")
+                    .append(esc(projectId == null ? "" : projectId))
+                    .append("\" placeholder=\"如 project_001\"></div>");
+        } else {
+            sb.append("<div><label>项目</label><input type=\"text\" value=\"")
+                    .append(esc(projectLabel(user)))
+                    .append("\" disabled></div>");
+        }
+        sb.append("<div><label for=\"size\">每页</label><select id=\"size\" name=\"size\">");
+        for (int option : PAGE_SIZES) {
+            sb.append("<option value=\"").append(option).append("\"")
+                    .append(option == size ? " selected" : "")
+                    .append(">").append(option).append(" 条</option>");
+        }
+        sb.append("</select></div>");
+        sb.append("<div class=\"filter-actions\"><button class=\"btn primary small\" type=\"submit\">筛选</button>")
+                .append("<a class=\"btn secondary small\" href=\"/\">重置</a></div>");
+        sb.append("</form>");
+        return sb.toString();
     }
 
-    private static String submitCard(PilotUserPrincipal user, CsrfToken token) {
+    private static String taskPager(TaskPage page, String state, String projectId) {
+        if (page.total() == 0) {
+            return "";
+        }
+        long totalPages = Math.max(1, (page.total() + page.size() - 1) / page.size());
+        StringBuilder sb = new StringBuilder("<div class=\"pager\"><span class=\"hint\">共 ")
+                .append(page.total())
+                .append(" 条 · 第 ")
+                .append(page.page())
+                .append(" / ")
+                .append(totalPages)
+                .append(" 页</span>");
+        if (page.page() > 1) {
+            sb.append(pagerLink("上一页", boardUrl(page.page() - 1, page.size(), state, projectId)));
+        }
+        if (page.hasMore()) {
+            sb.append(pagerLink("下一页", boardUrl(page.page() + 1, page.size(), state, projectId)));
+        }
+        sb.append("</div>");
+        return sb.toString();
+    }
+
+    private static String boardUrl(int page, int size, String state, String projectId) {
+        StringBuilder url = new StringBuilder("/?page=").append(page).append("&size=").append(size);
+        if (state != null) {
+            url.append("&state=").append(UriUtils.encodeQueryParam(state, StandardCharsets.UTF_8));
+        }
+        if (projectId != null) {
+            url.append("&projectId=").append(UriUtils.encodeQueryParam(projectId, StandardCharsets.UTF_8));
+        }
+        return url.toString();
+    }
+
+    private static String approvalFilters(PilotUserPrincipal user, int limit, String projectId) {
+        StringBuilder sb = new StringBuilder(
+                "<form class=\"filters\" method=\"get\" action=\"/workbench/approvals\">");
+        if ("ADMIN".equals(user.role())) {
+            sb.append("<div><label for=\"projectId\">项目编号</label>")
+                    .append("<input id=\"projectId\" name=\"projectId\" type=\"text\" value=\"")
+                    .append(esc(projectId == null ? "" : projectId))
+                    .append("\" placeholder=\"留空看全部项目\"></div>");
+        } else {
+            sb.append("<div><label>审批范围</label><input type=\"text\" value=\"")
+                    .append(esc(user.projectId()))
+                    .append("\" disabled></div>");
+        }
+        sb.append("<div><label for=\"limit\">每页</label><select id=\"limit\" name=\"limit\">");
+        for (int option : PAGE_SIZES) {
+            sb.append("<option value=\"").append(option).append("\"")
+                    .append(option == limit ? " selected" : "")
+                    .append(">").append(option).append(" 条</option>");
+        }
+        sb.append("</select></div>");
+        sb.append("<div class=\"filter-actions\"><button class=\"btn primary small\" type=\"submit\">筛选</button>")
+                .append("<a class=\"btn secondary small\" href=\"/workbench/approvals\">重置</a></div>");
+        sb.append("</form>");
+        return sb.toString();
+    }
+
+    private static List<Map<String, Object>> approvalItems(Map<String, Object> result) {
+        List<Map<String, Object>> items = new ArrayList<>();
+        if (!(result.get("items") instanceof List<?> list)) {
+            return items;
+        }
+        for (Object item : list) {
+            if (item instanceof Map<?, ?> map) {
+                Map<String, Object> copy = new LinkedHashMap<>();
+                map.forEach((key, value) -> copy.put(String.valueOf(key), value));
+                items.add(copy);
+            }
+        }
+        return items;
+    }
+
+    private static String approvalRows(List<Map<String, Object>> items) {
+        if (items.isEmpty()) {
+            return "<tr><td colspan=\"7\" class=\"empty\">暂无待审批项</td></tr>";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Map<String, Object> item : items) {
+            String taskId = safeTaskId(str(item.get("taskId")));
+            sb.append("<tr><td><a href=\"/workbench/tasks/")
+                    .append(esc(taskId))
+                    .append("\">")
+                    .append(esc(str(item.get("taskId"))))
+                    .append("</a></td><td>")
+                    .append(esc(str(item.get("projectId"))))
+                    .append("</td><td>")
+                    .append(esc(str(item.get("tool"))))
+                    .append(" <span class=\"tag\">")
+                    .append(esc(str(item.get("level"))))
+                    .append("</span></td><td>")
+                    .append(esc(str(item.get("reason"))))
+                    .append("</td><td>")
+                    .append(esc(str(item.get("requestedAt"))))
+                    .append("</td><td>")
+                    .append(esc(str(item.get("waitingMinutes"))))
+                    .append(" 分钟</td><td><a class=\"btn secondary small\" href=\"/workbench/tasks/")
+                    .append(esc(taskId))
+                    .append("\">进入审批</a></td></tr>");
+        }
+        return sb.toString();
+    }
+
+    private static String approvalPager(
+            String cursor, boolean hasMore, String nextCursor, int limit, String projectId) {
+        StringBuilder sb = new StringBuilder("<div class=\"pager\">");
+        if (cursor != null) {
+            sb.append(pagerLink("第一页", approvalUrl(null, limit, projectId)));
+        }
+        if (hasMore && nextCursor != null) {
+            sb.append(pagerLink("下一页", approvalUrl(nextCursor, limit, projectId)));
+            sb.append("<span class=\"hint\">还有更多待办，按申请时间顺序翻页。</span>");
+        } else {
+            sb.append("<span class=\"hint\">已到最后一页。</span>");
+        }
+        sb.append("</div>");
+        return sb.toString();
+    }
+
+    private static String approvalUrl(String cursor, int limit, String projectId) {
+        StringBuilder url = new StringBuilder("/workbench/approvals?limit=").append(limit);
+        if (cursor != null) {
+            url.append("&cursor=").append(UriUtils.encodeQueryParam(cursor, StandardCharsets.UTF_8));
+        }
+        if (projectId != null) {
+            url.append("&projectId=").append(UriUtils.encodeQueryParam(projectId, StandardCharsets.UTF_8));
+        }
+        return url.toString();
+    }
+
+    private static String auditFilters(
+            String actor, String action, String from, String to, int size) {
+        StringBuilder sb = new StringBuilder(
+                "<form class=\"filters\" method=\"get\" action=\"/workbench/audit\">");
+        sb.append("<div><label for=\"actor\">操作者</label><input id=\"actor\" name=\"actor\" type=\"text\" value=\"")
+                .append(esc(actor == null ? "" : actor))
+                .append("\" placeholder=\"用户 ID 或 SYSTEM\"></div>");
+        sb.append("<div><label for=\"action\">动作</label><input id=\"action\" name=\"action\" type=\"text\" value=\"")
+                .append(esc(action == null ? "" : action))
+                .append("\" placeholder=\"如 TASK_CREATED\"></div>");
+        sb.append("<div><label for=\"from\">开始日期</label><input id=\"from\" name=\"from\" type=\"date\" value=\"")
+                .append(esc(from == null ? "" : from)).append("\"></div>");
+        sb.append("<div><label for=\"to\">结束日期</label><input id=\"to\" name=\"to\" type=\"date\" value=\"")
+                .append(esc(to == null ? "" : to)).append("\"></div>");
+        sb.append("<div><label for=\"size\">每页</label><select id=\"size\" name=\"size\">");
+        for (int option : PAGE_SIZES) {
+            sb.append("<option value=\"").append(option).append("\"")
+                    .append(option == size ? " selected" : "")
+                    .append(">").append(option).append(" 条</option>");
+        }
+        sb.append("</select></div>");
+        sb.append("<div class=\"filter-actions\"><button class=\"btn primary small\" type=\"submit\">筛选</button>")
+                .append("<a class=\"btn secondary small\" href=\"/workbench/audit\">重置</a></div>");
+        sb.append("</form>");
+        return sb.toString();
+    }
+
+    private String auditRows(List<AuditEntry> items) {
+        if (items.isEmpty()) {
+            return "<tr><td colspan=\"5\" class=\"empty\">暂无审计记录</td></tr>";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (AuditEntry entry : items) {
+            sb.append("<tr><td>")
+                    .append(esc(entry.at() == null ? "" : entry.at().toString()))
+                    .append("</td><td>")
+                    .append(esc(entry.actor()))
+                    .append(" <span class=\"tag\">")
+                    .append(esc(entry.actorType()))
+                    .append("</span></td><td>")
+                    .append(esc(entry.action()))
+                    .append("</td><td>")
+                    .append(esc(entry.object()))
+                    .append("</td><td><pre class=\"audit-detail\">")
+                    .append(esc(detailJson(entry)))
+                    .append("</pre></td></tr>");
+        }
+        return sb.toString();
+    }
+
+    private String detailJson(AuditEntry entry) {
+        if (entry.detail() == null || entry.detail().isEmpty()) {
+            return "{}";
+        }
+        try {
+            return mapper.writeValueAsString(entry.detail());
+        } catch (Exception e) {
+            return String.valueOf(entry.detail());
+        }
+    }
+
+    private static String auditPager(
+            AuditPage page, String actor, String action, String from, String to) {
+        if (page.total() == 0) {
+            return "";
+        }
+        long totalPages = Math.max(1, (page.total() + page.size() - 1) / page.size());
+        StringBuilder sb = new StringBuilder("<div class=\"pager\"><span class=\"hint\">共 ")
+                .append(page.total())
+                .append(" 条 · 第 ")
+                .append(page.page())
+                .append(" / ")
+                .append(totalPages)
+                .append(" 页</span>");
+        if (page.page() > 1) {
+            sb.append(pagerLink("上一页",
+                    auditUrl(page.page() - 1, page.size(), actor, action, from, to)));
+        }
+        if ((long) page.page() * page.size() < page.total()) {
+            sb.append(pagerLink("下一页",
+                    auditUrl(page.page() + 1, page.size(), actor, action, from, to)));
+        }
+        sb.append("</div>");
+        return sb.toString();
+    }
+
+    private static String auditUrl(
+            int page, int size, String actor, String action, String from, String to) {
+        StringBuilder url = new StringBuilder("/workbench/audit?page=")
+                .append(page).append("&size=").append(size);
+        if (actor != null) {
+            url.append("&actor=").append(UriUtils.encodeQueryParam(actor, StandardCharsets.UTF_8));
+        }
+        if (action != null) {
+            url.append("&action=").append(UriUtils.encodeQueryParam(action, StandardCharsets.UTF_8));
+        }
+        if (from != null) {
+            url.append("&from=").append(UriUtils.encodeQueryParam(from, StandardCharsets.UTF_8));
+        }
+        if (to != null) {
+            url.append("&to=").append(UriUtils.encodeQueryParam(to, StandardCharsets.UTF_8));
+        }
+        return url.toString();
+    }
+
+    private static String pagerLink(String label, String url) {
+        return "<a class=\"btn secondary small\" href=\"" + esc(url) + "\">" + esc(label) + "</a>";
+    }
+
+    private static String nav(PilotUserPrincipal user, String active) {
+        StringBuilder sb = new StringBuilder("<div class=\"grp\">项目与投标</div>");
+        sb.append(navItem("/", "◉", "任务看板", "tasks", active));
+        if ("APPROVER".equals(user.role()) || "ADMIN".equals(user.role())) {
+            sb.append("<div class=\"grp\">评审与风险</div>");
+            sb.append(navItem("/workbench/approvals", "◇", "审批待办", "approvals", active));
+        }
+        if ("ADMIN".equals(user.role())) {
+            sb.append("<div class=\"grp\">平台治理</div>");
+            sb.append(navItem("/workbench/audit", "▦", "审计日志", "audit", active));
+            sb.append(navItem("/workbench/settings/models", "◈", "模型设置", "models", active));
+        }
+        return sb.toString();
+    }
+
+    private static String navItem(String href, String icon, String label, String key, String active) {
+        boolean on = key.equals(active);
+        return "<a class=\"nav-item" + (on ? " on" : "") + "\" href=\"" + esc(href) + "\">"
+                + "<i>" + icon + "</i>" + esc(label) + "</a>";
+    }
+
+    private static String shell(
+            PilotUserPrincipal user, CsrfToken token, String active, String crumb, String body) {
+        String html = """
+                <div class="app">
+                  <aside class="sb">
+                    <div class="sb-brand">
+                      <div class="logo">IN</div>
+                      <div><b>INLOE</b><span>AI 招投标数字员工平台</span></div>
+                    </div>
+                    <div class="sb-proj">
+                      <div class="lbl">当前项目</div>
+                      <div class="proj-btn">__PROJECT__</div>
+                      <div class="role">__DISPLAY__ · __ROLE__</div>
+                    </div>
+                    <nav>__NAV__</nav>
+                    <div class="sb-foot"><span>DSH 试点环境</span><span>v1.0</span></div>
+                  </aside>
+                  <div class="main">
+                    <div class="topbar">
+                      <div class="crumb">工作台 <span class="sep">/</span> <b>__CRUMB__</b></div>
+                      <div class="tb-right">
+                        <span class="pillbtn"><span class="dot"></span>试点环境</span>
+                        <span class="avatar" title="__DISPLAY__">__INITIAL__</span>
+                        <form method="post" action="/logout">
+                          <input type="hidden" name="__CSRF_PARAM__" value="__CSRF_TOKEN__">
+                          <button class="pillbtn" type="submit">退出登录</button>
+                        </form>
+                      </div>
+                    </div>
+                    <div class="viewport">
+                    __BODY__
+                    </div>
+                  </div>
+                </div>
+                """;
+        return html
+                .replace("__NAV__", nav(user, active))
+                .replace("__PROJECT__", esc(projectLabel(user)))
+                .replace("__DISPLAY__", esc(user.displayName()))
+                .replace("__ROLE__", esc(roleLabel(user.role())))
+                .replace("__INITIAL__", esc(initial(user)))
+                .replace("__CRUMB__", esc(crumb))
+                .replace("__BODY__", body)
+                .replace("__CSRF_PARAM__", esc(token.getParameterName()))
+                .replace("__CSRF_TOKEN__", esc(token.getToken()));
+    }
+
+    private static String initial(PilotUserPrincipal user) {
+        String name = user.displayName() == null ? "" : user.displayName().trim();
+        return name.isEmpty() ? "U" : name.substring(0, 1).toUpperCase();
+    }
+
+    private static String errorBanner(String message) {
+        return message == null ? "" : "<div class=\"banner bad\">" + esc(message) + "</div>";
+    }
+
+    private static int clampSize(int size) {
+        return Math.min(100, Math.max(1, size));
+    }
+
+    private String submitCard(PilotUserPrincipal user, CsrfToken token) {
         if (!"SUBMITTER".equals(user.role()) && !"ADMIN".equals(user.role())) {
             return """
                     <section class="card">
-                      <h2>提交招标文件</h2>
-                      <p class="hint">当前角色为审批人，提交任务请使用提交人账号。</p>
+                      <div class="card-h"><h2>提交招标文件</h2></div>
+                      <div class="card-b"><p class="hint">当前角色为审批人，提交任务请使用提交人账号。</p></div>
                     </section>
                     """;
         }
@@ -347,30 +1356,61 @@ public class WorkbenchController {
                   """.replace("__PROJECT__", esc(projectLabel(user)));
         return """
                 <section class="card">
-                  <h2>提交招标文件</h2>
-                  <form method="post" action="/workbench/tasks" enctype="multipart/form-data">
-                    <input type="hidden" name="__CSRF_PARAM__" value="__CSRF_TOKEN__">
-                    <div class="grid">
-                      <div>
-                        <label for="file">招标文件（PDF / Word / 文本，≤ 10MB）</label>
-                        <input id="file" name="file" type="file"
-                          accept=".pdf,.doc,.docx,.txt,.md,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" required>
+                  <div class="card-h"><h2>提交招标文件</h2><span class="hint">PDF / Word / 文本，单文件 ≤ 10MB</span></div>
+                  <div class="card-b">
+                    <form method="post" action="/workbench/tasks" enctype="multipart/form-data">
+                      <input type="hidden" name="__CSRF_PARAM__" value="__CSRF_TOKEN__">
+                      <div class="grid">
+                        <div>
+                          <label for="file">招标文件（PDF / Word / 文本，≤ 10MB）</label>
+                          <input id="file" name="file" type="file"
+                            accept=".pdf,.doc,.docx,.txt,.md,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" required>
+                        </div>
+                        __PROJECT_FIELD__
+                        <div>
+                          <label for="requirements">分析要求（可选）</label>
+                          <input id="requirements" name="requirements" type="text" placeholder="如：重点识别资格条件和评分标准">
+                        </div>
+                        <div>
+                          <label for="modelProviderId">模型服务商（可选）</label>
+                          <select id="modelProviderId" name="modelProviderId">__MODEL_OPTIONS__</select>
+                        </div>
+                        <div>
+                          <label for="model">模型名（可选，覆盖服务商默认）</label>
+                          <input id="model" name="model" type="text" placeholder="如：deepseek-chat">
+                        </div>
+                        <label class="check"><input type="checkbox" name="approvalRequired" checked> 结果写入前需要审批</label>
                       </div>
-                      __PROJECT_FIELD__
-                      <div>
-                        <label for="requirements">分析要求（可选）</label>
-                        <input id="requirements" name="requirements" type="text" placeholder="如：重点识别资格条件和评分标准">
-                      </div>
-                      <label class="check"><input type="checkbox" name="approvalRequired" checked> 结果写入前需要审批</label>
-                    </div>
-                    <div class="actions"><button class="btn" type="submit">提交分析任务</button></div>
-                  </form>
-                  <p class="hint">支持 PDF、Word（.doc/.docx）和纯文本（.txt/.md），单文件上限 10MB；扫描件需先 OCR。生产将改为对象存储直传与病毒扫描。</p>
+                      <div class="actions"><button class="btn primary" type="submit">提交分析任务</button></div>
+                    </form>
+                    <p class="hint">支持 PDF、Word（.doc/.docx）和纯文本（.txt/.md），单文件上限 10MB；扫描件需先 OCR。生产将改为对象存储直传与病毒扫描。</p>
+                  </div>
                 </section>
                 """
                 .replace("__CSRF_PARAM__", esc(token.getParameterName()))
                 .replace("__CSRF_TOKEN__", esc(token.getToken()))
-                .replace("__PROJECT_FIELD__", projectField);
+                .replace("__PROJECT_FIELD__", projectField)
+                .replace("__MODEL_OPTIONS__", modelProviderOptions(user));
+    }
+
+    private String modelProviderOptions(PilotUserPrincipal user) {
+        List<Map<String, Object>> items;
+        try {
+            items = modelProviders.list(user.tenantId());
+        } catch (RuntimeException e) {
+            items = List.of();
+        }
+        StringBuilder sb = new StringBuilder("<option value=\"\">跟随全局默认</option>");
+        for (Map<String, Object> item : items) {
+            if (!Boolean.TRUE.equals(item.get("enabled"))) {
+                continue;
+            }
+            String label = String.valueOf(item.get("displayName")) + " · " + item.get("defaultModel")
+                    + (Boolean.TRUE.equals(item.get("isDefault")) ? "（默认）" : "");
+            sb.append("<option value=\"").append(esc(String.valueOf(item.get("providerId")))).append("\">")
+                    .append(esc(label)).append("</option>");
+        }
+        return sb.toString();
     }
 
     private static String taskRows(List<TaskSummary> rows) {
@@ -398,6 +1438,47 @@ public class WorkbenchController {
                     .append("</td></tr>");
         }
         return sb.toString();
+    }
+
+    private static String retryForm(
+            String taskId, Map<String, Object> snapshot, TaskAccess access,
+            PilotUserPrincipal user, CsrfToken token) {
+        String state = str(snapshot.get("state"));
+        if (!"FAILED".equals(state) && !"TIMEOUT".equals(state)) {
+            return "";
+        }
+        boolean owner = access != null && user.userId().equals(access.createdBy());
+        if (!owner && !"ADMIN".equals(user.role())) {
+            return "";
+        }
+        return """
+                <form class="inline-form" method="post" action="/workbench/tasks/__TASK_ID__/retry">
+                  <input type="hidden" name="__CSRF_PARAM__" value="__CSRF_TOKEN__">
+                  <button class="btn primary small" type="submit">重试任务</button>
+                </form>
+                """
+                .replace("__TASK_ID__", esc(safeTaskId(taskId)))
+                .replace("__CSRF_PARAM__", esc(token.getParameterName()))
+                .replace("__CSRF_TOKEN__", esc(token.getToken()));
+    }
+
+    /** 当前活动：运行中取最新事件的文案，供页面与 SSE 实时展示“正在做什么”。 */
+    private static String activityText(Map<String, Object> snapshot) {
+        String state = str(snapshot.get("state"));
+        if ("WAITING_APPROVAL".equals(state)) {
+            return "等待人工审批";
+        }
+        if (TERMINAL.contains(state)) {
+            return "—";
+        }
+        if (snapshot.get("events") instanceof List<?> list && !list.isEmpty()
+                && list.get(list.size() - 1) instanceof Map<?, ?> raw) {
+            Map<String, Object> event = EventDescriptions.view(raw);
+            String label = str(event.get("label"));
+            String detail = str(event.get("detail"));
+            return detail.isEmpty() ? label : label + " · " + detail;
+        }
+        return stateLabel(state);
     }
 
     private static String cancelForm(
@@ -436,19 +1517,59 @@ public class WorkbenchController {
             return "<p class=\"hint\">暂无本地事件。</p>";
         }
         StringBuilder sb = new StringBuilder();
-        for (Object item : list) {
-            if (!(item instanceof Map<?, ?> event)) {
+        for (int i = list.size() - 1; i >= 0; i--) {
+            if (!(list.get(i) instanceof Map<?, ?> raw)) {
                 continue;
             }
-            sb.append("<div class=\"event\"><span class=\"tag\">#")
-                    .append(esc(str(event.get("seq"))))
-                    .append("</span> <strong>")
-                    .append(esc(str(event.get("type"))))
-                    .append("</strong> <span class=\"hint\">")
-                    .append(esc(str(event.get("at"))))
-                    .append("</span></div>");
+            Map<String, Object> event = EventDescriptions.view(raw);
+            sb.append(eventRow(event));
         }
         return sb.toString();
+    }
+
+    private static String eventRow(Map<String, Object> event) {
+        String detail = str(event.get("detail"));
+        String thinking = "";
+        if ("AGENT_THINKING".equals(str(event.get("type")))) {
+            thinking = "<button class=\"btn secondary small thinking-btn\" type=\"button\" data-turn=\""
+                    + esc(str(event.get("turn")))
+                    + "\" data-step=\""
+                    + esc(str(event.get("step")))
+                    + "\">查看思考</button><pre class=\"thinking-text\" hidden></pre>";
+        }
+        return "<div class=\"event\"><span class=\"tag\">#"
+                + esc(str(event.get("seq")))
+                + "</span> <strong>"
+                + esc(str(event.get("label")))
+                + "</strong> <span class=\"hint\">"
+                + esc(formatEventTime(event.get("at")))
+                + "</span>"
+                + (detail.isEmpty() ? "" : "<p class=\"event-detail\">" + esc(detail) + "</p>")
+                + thinking
+                + "</div>";
+    }
+
+    private static String lastEventText(Map<String, Object> snapshot) {
+        if (snapshot.get("events") instanceof List<?> list && !list.isEmpty()
+                && list.get(list.size() - 1) instanceof Map<?, ?> raw) {
+            Map<String, Object> event = EventDescriptions.view(raw);
+            return "#" + str(event.get("seq")) + " " + str(event.get("label"));
+        }
+        return str(snapshot.get("lastEventId"));
+    }
+
+    private static String formatEventTime(Object value) {
+        String text = str(value);
+        if (text.isEmpty()) {
+            return "";
+        }
+        try {
+            return java.time.Instant.parse(text)
+                    .atZone(java.time.ZoneId.systemDefault())
+                    .format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm:ss"));
+        } catch (RuntimeException e) {
+            return text;
+        }
     }
 
     private static String approvals(
@@ -488,7 +1609,7 @@ public class WorkbenchController {
                               <label for="reason-__APPROVAL_ID__">审批意见（可选）</label>
                               <textarea id="reason-__APPROVAL_ID__" name="reason" placeholder="填写通过或拒绝的依据"></textarea>
                               <div class="actions">
-                                <button class="btn small" type="submit" name="decision" value="approve">通过</button>
+                                <button class="btn primary small" type="submit" name="decision" value="approve">通过</button>
                                 <button class="btn danger small" type="submit" name="decision" value="reject">拒绝</button>
                               </div>
                             </form>
@@ -517,38 +1638,434 @@ public class WorkbenchController {
     private String result(Map<String, Object> snapshot) {
         Object result = snapshot.get("result");
         if (result == null) {
-            return "任务尚未产出结果。";
+            return "<p class=\"empty\">任务尚未产出结果。</p>";
+        }
+        if (result instanceof Map<?, ?> map && isTenderAnalysis(map)) {
+            return tenderAnalysis(map);
         }
         try {
-            return esc(mapper.writerWithDefaultPrettyPrinter().writeValueAsString(result));
+            return "<pre>" + esc(mapper.writerWithDefaultPrettyPrinter().writeValueAsString(result)) + "</pre>";
         } catch (Exception e) {
             return "结果无法序列化：" + esc(e.getMessage());
         }
     }
 
+    private static boolean isTenderAnalysis(Map<?, ?> map) {
+        return map.containsKey("schemaVersion")
+                || map.containsKey("overview")
+                || map.containsKey("qualifications")
+                || map.containsKey("scoring");
+    }
+
+    private String tenderAnalysis(Map<?, ?> map) {
+        StringBuilder sb = new StringBuilder("<div class=\"analysis\">");
+        String summary = str(map.get("summary")).trim();
+        if (!summary.isEmpty()) {
+            sb.append("<p class=\"analysis-summary\">").append(esc(summary)).append("</p>");
+        }
+        if ("failed".equals(str(map.get("status")))) {
+            String errorCode = str(map.get("errorCode")).trim();
+            sb.append("<p class=\"msg error\">解析失败")
+                    .append(errorCode.isEmpty() ? "" : "（" + esc(errorCode) + "）")
+                    .append("</p>");
+        }
+        sb.append(checklistSection(asMap(map.get("checklist")), asList(map.get("risks")), str(map.get("taskId"))));
+        sb.append(overviewSection(asMap(map.get("overview"))));
+        sb.append(qualificationsSection(asList(map.get("qualifications"))));
+        sb.append(scoringSection(asMap(map.get("scoring"))));
+        sb.append(keyTermsSection(asList(map.get("keyTerms"))));
+        sb.append(risksSection(asList(map.get("risks"))));
+        sb.append(clarificationsSection(asList(map.get("clarifications"))));
+        sb.append(analysisMeta(map));
+        sb.append("</div>");
+        return sb.toString();
+    }
+
+    /** 清单覆盖率卡片：覆盖/总数、未命中与未判定条目下钻、清单外新增计数、CSV 导出。 */
+    private static String checklistSection(Map<?, ?> checklist, List<?> risks, String taskId) {
+        List<?> findings = asList(checklist.get("findings"));
+        if (findings.isEmpty()) {
+            return "";
+        }
+        int total = intValue(checklist.get("total"));
+        int covered = intValue(checklist.get("covered"));
+        int missed = intValue(checklist.get("missed"));
+        int notApplicable = intValue(checklist.get("notApplicable"));
+        int unjudged = intValue(checklist.get("unjudged"));
+        Double rate = numberValue(checklist.get("coverageRate"));
+        Double threshold = numberValue(checklist.get("threshold"));
+        if (threshold == null) {
+            threshold = 0.9;
+        }
+        boolean manual = Boolean.TRUE.equals(checklist.get("needsManualReview"));
+        int extras = 0;
+        for (Object raw : risks) {
+            if (str(asMap(raw).get("checklistItemId")).trim().isEmpty()) {
+                extras++;
+            }
+        }
+        String profileId = str(checklist.get("profileId")).trim();
+        String version = str(checklist.get("version")).trim();
+        double percent = rate == null ? 0 : rate * 100;
+        StringBuilder sb = new StringBuilder("<section><h3>清单覆盖率</h3>");
+        sb.append("<div class=\"score-line\">");
+        if (!profileId.isEmpty()) {
+            sb.append("<span>清单 ").append(esc(profileId))
+                    .append(version.isEmpty() ? "" : " · v" + esc(version)).append("</span>");
+        }
+        sb.append("<span>覆盖 ").append(covered).append(" / ").append(total)
+                .append("（").append(percentText(percent)).append("）</span>");
+        sb.append("<span>未命中 ").append(missed).append("</span>");
+        sb.append("<span>不适用 ").append(notApplicable).append("</span>");
+        sb.append("<span>未判定 ").append(unjudged).append("</span>");
+        sb.append("<span>清单外新增 ").append(extras).append("</span>");
+        if (!taskId.isBlank()) {
+            sb.append("<a class=\"btn\" href=\"/api/tasks/").append(esc(taskId))
+                    .append("/result/coverage.csv\">导出覆盖率 CSV</a>");
+        }
+        sb.append("</div>");
+        sb.append("<div class=\"coverage-bar\"><span style=\"width:")
+                .append(percentText(percent)).append("\"></span></div>");
+        if (manual) {
+            sb.append("<p class=\"msg warn\">覆盖率 ").append(percentText(percent))
+                    .append(" 低于阈值 ").append(percentText(threshold * 100))
+                    .append("%，需人工复核；未命中与未判定条目见下表。</p>");
+        }
+        int shown = 0;
+        StringBuilder rows = new StringBuilder();
+        for (Object raw : findings) {
+            Map<?, ?> item = asMap(raw);
+            String verdict = str(item.get("verdict"));
+            if ("hit".equals(verdict) || "na".equals(verdict)) {
+                continue;
+            }
+            if (shown >= 100) {
+                break;
+            }
+            shown++;
+            rows.append("<tr><td>").append(esc(str(item.get("group")))).append("</td>")
+                    .append("<td>").append(esc(str(item.get("clause")))).append("</td>")
+                    .append("<td>").append(esc(str(item.get("content")))).append("</td>")
+                    .append("<td>").append(checklistVerdictBadge(verdict)).append("</td>")
+                    .append("<td>").append(esc(str(item.get("note")))).append("</td>")
+                    .append("<td>").append(evidenceHtml(item.get("evidence"))).append("</td></tr>");
+        }
+        if (rows.isEmpty()) {
+            sb.append("<p class=\"empty\">清单条目全部命中或标记为不适用。</p>");
+        } else {
+            sb.append("<div class=\"table-wrap\"><table><thead><tr><th>分组</th><th>条款号</th>")
+                    .append("<th>条目内容</th><th>判定</th><th>理由</th><th>原文定位</th></tr></thead><tbody>")
+                    .append(rows).append("</tbody></table></div>");
+            int expected = missed + unjudged;
+            if (expected > shown) {
+                sb.append("<p class=\"hint\">另有 ").append(expected - shown)
+                        .append(" 条未展示，完整清单请导出覆盖率 CSV。</p>");
+            }
+        }
+        return sb.append("</section>").toString();
+    }
+
+    private static String checklistVerdictBadge(String verdict) {
+        return switch (verdict) {
+            case "miss" -> "<span class=\"badge bad\">未命中</span>";
+            case "unjudged" -> "<span class=\"badge warn\">未判定</span>";
+            case "na" -> "<span class=\"badge muted\">不适用</span>";
+            default -> "<span class=\"badge ok\">命中</span>";
+        };
+    }
+
+    private static String percentText(double percent) {
+        return new java.text.DecimalFormat("0.0").format(percent) + "%";
+    }
+
+    private static int intValue(Object value) {
+        Double number = numberValue(value);
+        return number == null ? 0 : number.intValue();
+    }
+
+    private static String overviewSection(Map<?, ?> overview) {
+        String[][] labels = {
+                {"projectName", "项目名称"},
+                {"tenderer", "招标人 / 采购人"},
+                {"budget", "项目预算"},
+                {"controlPrice", "最高限价 / 控制价"},
+                {"locations", "项目地点"},
+                {"scope", "采购 / 招标范围"},
+                {"duration", "服务期 / 工期"},
+                {"bidDeadline", "投标截止"},
+                {"bidBond", "投标保证金"},
+                {"paymentTerms", "付款方式"},
+        };
+        StringBuilder rows = new StringBuilder();
+        for (String[] label : labels) {
+            String value = str(overview.get(label[0])).trim();
+            if (!value.isEmpty()) {
+                rows.append("<dt>").append(esc(label[1])).append("</dt><dd>").append(esc(value)).append("</dd>");
+            }
+        }
+        if (rows.isEmpty()) {
+            return "";
+        }
+        return "<section><h3>项目概况</h3><dl class=\"analysis-kv\">" + rows + "</dl></section>";
+    }
+
+    private static String qualificationsSection(List<?> items) {
+        StringBuilder sb = new StringBuilder("<section><h3>资格条件</h3>");
+        if (items.isEmpty()) {
+            return sb.append("<p class=\"empty\">未识别到资格条件。</p></section>").toString();
+        }
+        sb.append("<div class=\"table-wrap\"><table><thead><tr><th>#</th><th>类别</th><th>资格条件</th>")
+                .append("<th>属性</th><th>原文定位</th><th>置信度</th></tr></thead><tbody>");
+        int index = 1;
+        for (Object raw : items) {
+            Map<?, ?> item = asMap(raw);
+            String requirement = str(item.get("requirement")).trim();
+            if (requirement.isEmpty()) {
+                requirement = str(asMap(item.get("evidence")).get("quote")).trim();
+            }
+            sb.append("<tr><td>").append(index++).append("</td>")
+                    .append("<td>").append(esc(str(item.get("category")))).append("</td>")
+                    .append("<td>").append(esc(requirement)).append("</td>")
+                    .append("<td>").append(qualificationBadges(item)).append("</td>")
+                    .append("<td>").append(evidenceHtml(item.get("evidence"))).append("</td>")
+                    .append("<td>").append(confidenceText(item.get("confidence"))).append("</td></tr>");
+        }
+        return sb.append("</tbody></table></div></section>").toString();
+    }
+
+    private static String qualificationBadges(Map<?, ?> item) {
+        Boolean disqualifying = boolValue(item.get("disqualifying"));
+        Boolean mandatory = boolValue(item.get("mandatory"));
+        if (Boolean.TRUE.equals(disqualifying)) {
+            return "<span class=\"badge bad\">不满足即废标</span>";
+        }
+        if (Boolean.TRUE.equals(mandatory)) {
+            return "<span class=\"badge warn\">强制</span>";
+        }
+        if (Boolean.FALSE.equals(mandatory)) {
+            return "<span class=\"badge muted\">参考</span>";
+        }
+        return "<span class=\"badge muted\">未标注</span>";
+    }
+
+    private static String scoringSection(Map<?, ?> scoring) {
+        List<?> items = asList(scoring.get("items"));
+        StringBuilder sb = new StringBuilder("<section><h3>评分办法与分值</h3>");
+        String method = str(scoring.get("method")).trim();
+        Double total = numberValue(scoring.get("totalScore"));
+        Double price = numberValue(scoring.get("priceWeight"));
+        if (!method.isEmpty() || total != null || price != null) {
+            sb.append("<div class=\"score-line\">");
+            if (!method.isEmpty()) {
+                sb.append("<span>评标方法：").append(esc(method)).append("</span>");
+            }
+            if (total != null) {
+                sb.append("<span>总分：").append(numberText(total)).append("</span>");
+            }
+            if (price != null) {
+                sb.append("<span>价格权重：").append(numberText(price)).append("</span>");
+            }
+            sb.append("</div>");
+        }
+        if (items.isEmpty()) {
+            return sb.append("<p class=\"empty\">未识别到明确分值的评分项。</p></section>").toString();
+        }
+        double sum = 0;
+        int scored = 0;
+        sb.append("<div class=\"table-wrap\"><table><thead><tr><th>类别</th><th>评分项</th><th>分值</th>")
+                .append("<th>评分标准</th><th>原文定位</th></tr></thead><tbody>");
+        for (Object raw : items) {
+            Map<?, ?> item = asMap(raw);
+            Double maxScore = numberValue(item.get("maxScore"));
+            if (maxScore != null) {
+                sum += maxScore;
+                scored++;
+            }
+            sb.append("<tr><td>").append(esc(str(item.get("category")))).append("</td>")
+                    .append("<td>").append(esc(str(item.get("item")))).append("</td>")
+                    .append("<td>").append(maxScore == null ? "—" : numberText(maxScore)).append("</td>")
+                    .append("<td>").append(esc(str(item.get("criteria"))))
+                    .append(evidenceHtml(item.get("evidence"))).append("</td>")
+                    .append("<td>").append(confidenceText(item.get("confidence"))).append("</td></tr>");
+        }
+        sb.append("</tbody></table></div>");
+        if (total != null && scored == items.size() && Math.abs(sum - total) > 0.01) {
+            sb.append("<p class=\"msg warn\">分项合计 ").append(numberText(sum))
+                    .append(" 分，与总分 ").append(numberText(total))
+                    .append(" 分不一致，请复核原文。</p>");
+        }
+        return sb.append("</section>").toString();
+    }
+
+    private static String keyTermsSection(List<?> items) {
+        if (items.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder("<section><h3>关键商务条款</h3>")
+                .append("<div class=\"table-wrap\"><table><thead><tr><th>条款</th><th>内容</th><th>原文定位</th>")
+                .append("</tr></thead><tbody>");
+        for (Object raw : items) {
+            Map<?, ?> item = asMap(raw);
+            sb.append("<tr><td>").append(esc(str(item.get("term")))).append("</td>")
+                    .append("<td>").append(esc(str(item.get("value")))).append("</td>")
+                    .append("<td>").append(evidenceHtml(item.get("evidence"))).append("</td></tr>");
+        }
+        return sb.append("</tbody></table></div></section>").toString();
+    }
+
+    private static String risksSection(List<?> items) {
+        StringBuilder sb = new StringBuilder("<section><h3>废标与合规风险</h3>");
+        if (items.isEmpty()) {
+            return sb.append("<p class=\"empty\">未识别到废标或合规风险。</p></section>").toString();
+        }
+        sb.append("<div class=\"table-wrap\"><table><thead><tr><th>类型</th><th>风险描述</th><th>后果</th>")
+                .append("<th>原文定位</th><th>置信度</th></tr></thead><tbody>");
+        for (Object raw : items) {
+            Map<?, ?> item = asMap(raw);
+            sb.append("<tr><td>").append(esc(str(item.get("type")))).append("</td>")
+                    .append("<td>").append(esc(str(item.get("description")))).append("</td>")
+                    .append("<td>").append(esc(str(item.get("consequence")))).append("</td>")
+                    .append("<td>").append(evidenceHtml(item.get("evidence"))).append("</td>")
+                    .append("<td>").append(confidenceText(item.get("confidence"))).append("</td></tr>");
+        }
+        return sb.append("</tbody></table></div></section>").toString();
+    }
+
+    private static String clarificationsSection(List<?> items) {
+        StringBuilder sb = new StringBuilder("<section><h3>需澄清问题</h3>");
+        if (items.isEmpty()) {
+            return sb.append("<p class=\"empty\">暂无需要澄清的问题。</p></section>").toString();
+        }
+        sb.append("<div class=\"table-wrap\"><table><thead><tr><th>问题</th><th>原因 / 影响</th><th>原文定位</th>")
+                .append("</tr></thead><tbody>");
+        for (Object raw : items) {
+            Map<?, ?> item = asMap(raw);
+            sb.append("<tr><td>").append(esc(str(item.get("question")))).append("</td>")
+                    .append("<td>").append(esc(str(item.get("reason")))).append("</td>")
+                    .append("<td>").append(evidenceHtml(item.get("evidence"))).append("</td></tr>");
+        }
+        return sb.append("</tbody></table></div></section>").toString();
+    }
+
+    private static String analysisMeta(Map<?, ?> map) {
+        Map<?, ?> generatedBy = asMap(map.get("generatedBy"));
+        List<String> parts = new ArrayList<>();
+        String model = str(generatedBy.get("model")).trim();
+        String provider = str(generatedBy.get("provider")).trim();
+        String runtime = str(generatedBy.get("runtime")).trim();
+        String promptVersion = str(map.get("promptVersion")).trim();
+        String schemaVersion = str(map.get("schemaVersion")).trim();
+        if (!model.isEmpty()) {
+            parts.add("模型 " + model);
+        }
+        if (!provider.isEmpty()) {
+            parts.add("服务商 " + provider);
+        }
+        if (!runtime.isEmpty()) {
+            parts.add("运行时 " + runtime);
+        }
+        if (!promptVersion.isEmpty()) {
+            parts.add("提示词 " + promptVersion);
+        }
+        if (!schemaVersion.isEmpty()) {
+            parts.add("结果版本 " + schemaVersion);
+        }
+        Double elapsed = numberValue(map.get("elapsedMs"));
+        if (elapsed != null) {
+            parts.add("耗时 " + numberText(elapsed) + "ms");
+        }
+        return parts.isEmpty() ? "" : "<p class=\"hint\">" + esc(String.join(" · ", parts)) + "</p>";
+    }
+
+    private static String evidenceHtml(Object raw) {
+        Map<?, ?> evidence = asMap(raw);
+        String section = str(evidence.get("section")).trim();
+        String page = str(evidence.get("page")).trim();
+        String quote = str(evidence.get("quote")).trim();
+        if (section.isEmpty() && page.isEmpty() && quote.isEmpty()) {
+            return "<span class=\"muted\">未提供</span>";
+        }
+        StringBuilder sb = new StringBuilder("<div class=\"evidence\">");
+        if (!section.isEmpty()) {
+            sb.append("<span class=\"tag\">").append(esc(section)).append("</span> ");
+        }
+        if (!page.isEmpty()) {
+            sb.append("<span class=\"muted\">")
+                    .append(page.matches("\\d+") ? "第 " + esc(page) + " 页" : esc(page))
+                    .append("</span> ");
+        }
+        if (!quote.isEmpty()) {
+            sb.append("<q>").append(esc(quote)).append("</q>");
+        }
+        return sb.append("</div>").toString();
+    }
+
+    private static String confidenceText(Object value) {
+        Double number = numberValue(value);
+        if (number != null) {
+            double normalized = number > 1 && number <= 100 ? number / 100 : number;
+            return Math.round(Math.max(0, Math.min(1, normalized)) * 100) + "%";
+        }
+        String text = str(value).trim();
+        return text.isEmpty() ? "—" : esc(text);
+    }
+
+    private static Map<?, ?> asMap(Object value) {
+        return value instanceof Map<?, ?> map ? map : Map.of();
+    }
+
+    private static List<?> asList(Object value) {
+        return value instanceof List<?> list ? list : List.of();
+    }
+
+    private static Boolean boolValue(Object value) {
+        if (value instanceof Boolean bool) {
+            return bool;
+        }
+        if (value instanceof Number number) {
+            return number.intValue() != 0;
+        }
+        String text = str(value).trim().toLowerCase();
+        if (Set.of("true", "yes", "1", "是", "必须", "强制").contains(text)) {
+            return true;
+        }
+        if (Set.of("false", "no", "0", "否", "非", "不属于").contains(text)) {
+            return false;
+        }
+        return null;
+    }
+
+    private static Double numberValue(Object value) {
+        if (value instanceof Number number) {
+            return number.doubleValue();
+        }
+        String text = str(value).replace(",", "").trim();
+        if (text.isEmpty()) {
+            return null;
+        }
+        java.util.regex.Matcher matcher = java.util.regex.Pattern
+                .compile("-?\\d+(?:\\.\\d+)?")
+                .matcher(text);
+        return matcher.find() ? Double.valueOf(matcher.group()) : null;
+    }
+
+    private static String numberText(Double value) {
+        if (value == null) {
+            return "—";
+        }
+        return value == Math.rint(value) ? String.valueOf(value.longValue()) : String.valueOf(value);
+    }
+
     private static String errorPage(String title, String message, PilotUserPrincipal user, CsrfToken token) {
-        return page("""
-                <header>
-                  <strong>INLOE × DSH 业务工作台</strong>
-                  <span class="who">__DISPLAY__ · __ROLE__</span>
-                  <form method="post" action="/logout">
-                    <input type="hidden" name="__CSRF_PARAM__" value="__CSRF_TOKEN__">
-                    <button type="submit">退出登录</button>
-                  </form>
-                </header>
-                <main>
-                  <section class="card">
-                    <h1>__TITLE__</h1>
-                    <p class="msg error">__MESSAGE__</p>
-                    <div class="actions"><a class="btn secondary small" href="/">返回任务看板</a></div>
-                  </section>
-                </main>
-                """,
+        String body = """
+                <div class="page-head">
+                  <div><h1>__TITLE__</h1><p class="sub">请求未能完成</p></div>
+                </div>
+                <div class="banner bad">__MESSAGE__</div>
+                <div class="actions"><a class="btn primary" href="/">返回任务看板</a></div>
+                """;
+        return page(shell(user, token, "tasks", title, body),
                 values(
-                        "__DISPLAY__", esc(user.displayName()),
-                        "__ROLE__", esc(roleLabel(user.role())),
-                        "__CSRF_PARAM__", esc(token.getParameterName()),
-                        "__CSRF_TOKEN__", esc(token.getToken()),
                         "__TITLE__", esc(title),
                         "__MESSAGE__", esc(message)));
     }
@@ -558,10 +2075,10 @@ public class WorkbenchController {
         Object notice = model.getAttribute("notice");
         StringBuilder sb = new StringBuilder();
         if (notice != null) {
-            sb.append("<p class=\"msg ok\">").append(esc(String.valueOf(notice))).append("</p>");
+            sb.append("<div class=\"banner ok\">").append(esc(String.valueOf(notice))).append("</div>");
         }
         if (error != null) {
-            sb.append("<p class=\"msg error\">").append(esc(String.valueOf(error))).append("</p>");
+            sb.append("<div class=\"banner bad\">").append(esc(String.valueOf(error))).append("</div>");
         }
         return sb.toString();
     }
@@ -598,11 +2115,13 @@ public class WorkbenchController {
     }
 
     private static ResponseEntity<String> html(String body) {
-        return ResponseEntity.ok().contentType(MediaType.TEXT_HTML).body(body);
+        return ResponseEntity.ok().contentType(new MediaType("text", "html", StandardCharsets.UTF_8)).body(body);
     }
 
     private static ResponseEntity<String> html(String body, int status) {
-        return ResponseEntity.status(status).contentType(MediaType.TEXT_HTML).body(body);
+        return ResponseEntity.status(status)
+                .contentType(new MediaType("text", "html", StandardCharsets.UTF_8))
+                .body(body);
     }
 
     private static String filename(MultipartFile file) {
@@ -651,18 +2170,7 @@ public class WorkbenchController {
     }
 
     private static String stateLabel(String state) {
-        return switch (state) {
-            case "CREATED" -> "已创建";
-            case "AUTHORIZED" -> "已授权";
-            case "QUEUED" -> "排队中";
-            case "RUNNING" -> "执行中";
-            case "WAITING_APPROVAL" -> "待审批";
-            case "COMPLETED" -> "已完成";
-            case "FAILED" -> "失败";
-            case "CANCELLED" -> "已取消";
-            case "TIMEOUT" -> "超时";
-            default -> state;
-        };
+        return EventDescriptions.stateLabel(state);
     }
 
     private static String stateClass(String state) {
@@ -678,6 +2186,10 @@ public class WorkbenchController {
 
     private static String safeTaskId(String taskId) {
         return taskId == null ? "" : taskId.replaceAll("[^A-Za-z0-9_-]", "");
+    }
+
+    private void audit(PilotUserPrincipal user, String action, String object, Map<String, Object> detail) {
+        persistence.recordAudit(user.tenantId(), user.userId(), "HUMAN", action, object, detail);
     }
 
     private static String str(Object value) {

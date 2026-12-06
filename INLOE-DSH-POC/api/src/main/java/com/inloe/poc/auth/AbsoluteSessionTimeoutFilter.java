@@ -16,7 +16,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
  */
 public class AbsoluteSessionTimeoutFilter extends OncePerRequestFilter {
 
-    static final String AUTHENTICATED_AT = "inloe.authenticatedAt";
+    public static final String AUTHENTICATED_AT = "inloe.authenticatedAt";
 
     private final Duration ttl;
 

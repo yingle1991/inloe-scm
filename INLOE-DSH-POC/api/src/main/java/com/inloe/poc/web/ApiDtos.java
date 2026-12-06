@@ -34,7 +34,28 @@ public final class ApiDtos {
                 @Size(max = 64) String knowledgeScope,
                 Boolean approvalRequired,
                 @Size(max = 32) List<String> toolAllowlist,
-                @Size(max = 64) String deadlineAt) {
+                @Size(max = 64) String deadlineAt,
+                @Size(max = 26) String checklistProfileId,
+                Integer checklistVersion,
+                @Valid Checklist checklist,
+                @Size(max = 32) String modelProviderId,
+                @Size(max = 64) String model) {
+        }
+
+        /** 清单快照由服务端按租户/企业解析后写入，客户端传入的值会被覆盖。 */
+        public record Checklist(
+                @Size(max = 26) String profileId,
+                Integer version,
+                @Size(max = 300) List<@Valid ChecklistItem> items) {
+        }
+
+        public record ChecklistItem(
+                @NotBlank @Size(max = 26) String itemId,
+                @Size(max = 64) String group,
+                @Size(max = 64) String clause,
+                @NotBlank @Size(max = 2000) String content,
+                @Size(max = 128) String consequence,
+                @Size(max = 512) String keywords) {
         }
     }
 

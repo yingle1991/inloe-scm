@@ -18,6 +18,7 @@ final class AuditQueryParser {
     private static final Pattern OBJECT = Pattern.compile("[A-Za-z0-9_.:-]{1,128}");
     private static final int DEFAULT_SIZE = 20;
     private static final int MAX_SIZE = 100;
+    private static final int EXPORT_SIZE = 10000;
 
     private AuditQueryParser() {
     }
@@ -69,6 +70,32 @@ final class AuditQueryParser {
                 toDate,
                 p,
                 s);
+    }
+
+    /**
+     * 导出参数：仅管理员可用，复用列表校验，固定第一页与导出上限。
+     */
+    static AuditQuery parseExport(
+            String actor,
+            String action,
+            String object,
+            String from,
+            String to,
+            PilotUserPrincipal user) {
+        if (!"ADMIN".equals(user.role())) {
+            throw new AccessDeniedException("仅管理员可导出审计");
+        }
+        AuditQuery validated =
+                parse(1, MAX_SIZE, actor, action, object, from, to, user);
+        return new AuditQuery(
+                validated.tenantId(),
+                validated.actor(),
+                validated.action(),
+                validated.object(),
+                validated.from(),
+                validated.to(),
+                1,
+                EXPORT_SIZE);
     }
 
     private static String scopedActor(String requested, PilotUserPrincipal user) {

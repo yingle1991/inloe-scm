@@ -5,6 +5,8 @@ import com.inloe.poc.persistence.TaskPage;
 import jakarta.validation.Valid;
 import java.util.List;
 import java.util.Map;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -67,6 +69,52 @@ public class TaskController {
             @PathVariable String taskId,
             @AuthenticationPrincipal PilotUserPrincipal user) {
         return tasks.get(taskId, user);
+    }
+
+    @GetMapping("/{taskId}/result")
+    public ResponseEntity<Map<String, Object>> exportResult(
+            @PathVariable String taskId,
+            @AuthenticationPrincipal PilotUserPrincipal user) {
+        ResultExport export = tasks.exportResult(taskId, user);
+        String safeId = taskId.replaceAll("[^A-Za-z0-9_-]", "_");
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        "attachment; filename=\"task_" + safeId + "_result.json\"")
+                .header("X-Result-Schema-Version", String.valueOf(export.schemaVersion()))
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(export.body());
+    }
+
+    @ExceptionHandler(ResultNotReadyException.class)
+    public ResponseEntity<Map<String, Object>> resultNotReady(ResultNotReadyException e) {
+        return ResponseEntity.status(409)
+                .body(Map.of("error", Map.of("code", "RESULT_NOT_READY", "message", e.getMessage())));
+    }
+
+    @GetMapping("/{taskId}/result/coverage.csv")
+    public ResponseEntity<byte[]> exportCoverage(
+            @PathVariable String taskId,
+            @AuthenticationPrincipal PilotUserPrincipal user) {
+        CoverageExport export = tasks.exportCoverage(taskId, user);
+        String safeId = taskId.replaceAll("[^A-Za-z0-9_-]", "_");
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        "attachment; filename=\"task_" + safeId + "_coverage.csv\"")
+                .header("X-Coverage-Rows", String.valueOf(export.rows()))
+                .contentType(MediaType.parseMediaType("text/csv; charset=UTF-8"))
+                .body(export.body());
+    }
+
+    @ExceptionHandler(CoverageNotFoundException.class)
+    public ResponseEntity<Map<String, Object>> coverageNotFound(CoverageNotFoundException e) {
+        return ResponseEntity.status(404)
+                .body(Map.of("error", Map.of("code", "COVERAGE_NOT_FOUND", "message", e.getMessage())));
+    }
+
+    @ExceptionHandler(ResultNotFoundException.class)
+    public ResponseEntity<Map<String, Object>> resultNotFound(ResultNotFoundException e) {
+        return ResponseEntity.status(404)
+                .body(Map.of("error", Map.of("code", "RESULT_NOT_FOUND", "message", e.getMessage())));
     }
 
     @PostMapping("/{taskId}/approve")

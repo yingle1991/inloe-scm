@@ -38,14 +38,17 @@ public class TaskEventStreamer {
 
     private final GatewayProperties props;
     private final TaskPersistence persistence;
+    private final TaskLiveHub liveHub;
     private final ObjectMapper mapper;
     private final HttpClient client;
     private final ExecutorService executor;
     private final Map<String, Future<?>> streams = new ConcurrentHashMap<>();
 
-    public TaskEventStreamer(GatewayProperties props, TaskPersistence persistence, ObjectMapper mapper) {
+    public TaskEventStreamer(
+            GatewayProperties props, TaskPersistence persistence, TaskLiveHub liveHub, ObjectMapper mapper) {
         this.props = props;
         this.persistence = persistence;
+        this.liveHub = liveHub;
         this.mapper = mapper;
         this.client = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5))
@@ -166,6 +169,7 @@ public class TaskEventStreamer {
         } catch (RuntimeException e) {
             log.warn("persist event {} for {} failed: {}", event.get("eventId"), taskId, e.getMessage());
         }
+        liveHub.publish(taskId);
     }
 
     private static boolean isTerminalState(Map<String, Object> event) {

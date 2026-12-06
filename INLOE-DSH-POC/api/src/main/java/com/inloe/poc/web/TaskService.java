@@ -1,9 +1,11 @@
 package com.inloe.poc.web;
 
+import com.inloe.poc.annotation.AnnotationStore;
 import com.inloe.poc.auth.PilotUserPrincipal;
 import com.inloe.poc.auth.TaskAccessGuard;
 import com.inloe.poc.files.DocumentBridge;
 import com.inloe.poc.gateway.AgentGatewayClient;
+import com.inloe.poc.metrics.TaskMetrics;
 import com.inloe.poc.persistence.ReviewRecord;
 import com.inloe.poc.persistence.TaskAccess;
 import com.inloe.poc.persistence.TaskEventRecord;
@@ -19,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -40,18 +43,24 @@ public class TaskService {
     private final TaskEventStreamer eventStreamer;
     private final TaskAccessGuard accessGuard;
     private final ObjectProvider<DocumentBridge> documentBridge;
+    private final TaskMetrics metrics;
+    private final AnnotationStore annotations;
 
     public TaskService(
             AgentGatewayClient gateway,
             TaskPersistence persistence,
             TaskEventStreamer eventStreamer,
             TaskAccessGuard accessGuard,
-            ObjectProvider<DocumentBridge> documentBridge) {
+            ObjectProvider<DocumentBridge> documentBridge,
+            TaskMetrics metrics,
+            AnnotationStore annotations) {
         this.gateway = gateway;
         this.persistence = persistence;
         this.eventStreamer = eventStreamer;
         this.accessGuard = accessGuard;
         this.documentBridge = documentBridge;
+        this.metrics = metrics;
+        this.annotations = annotations;
     }
 
     public Map<String, Object> create(ApiDtos.CreateTaskRequest request, PilotUserPrincipal user) {
@@ -60,7 +69,7 @@ public class TaskService {
         DocumentBridge.Resolved resolved = bridge == null
                 ? new DocumentBridge.Resolved(request, Map.of())
                 : bridge.resolve(request, user);
-        ApiDtos.CreateTaskRequest effective = resolved.request();
+        ApiDtos.CreateTaskRequest effective = withChecklist(resolved.request(), user);
 
         Map<String, Object> response = gateway.createTask(effective, user.tenantId(), user.userId());
         String taskId = String.valueOf(response.get("taskId"));
@@ -77,6 +86,95 @@ public class TaskService {
             }
         } catch (RuntimeException e) {
             log.warn("persist create of task {} failed: {}", taskId, e.getMessage());
+        }
+        if (!replayed) {
+            metrics.taskCreated(effective.taskType());
+        }
+        return response;
+    }
+
+    /** 清单快照以服务端解析为准，客户端字段不参与判定，避免伪造检查项。 */
+    private ApiDtos.CreateTaskRequest withChecklist(ApiDtos.CreateTaskRequest request,
+            PilotUserPrincipal user) {
+        ApiDtos.CreateTaskRequest.Context ctx = request.context();
+        String requestedProfile = ctx == null ? null : ctx.checklistProfileId();
+        Integer requestedVersion = ctx == null ? null : ctx.checklistVersion();
+        Map<String, Object> snapshot = annotations == null ? null
+                : annotations.resolveForTask(user.tenantId(), requestedProfile, requestedVersion);
+        ApiDtos.CreateTaskRequest.Checklist checklist = toChecklist(snapshot);
+        ApiDtos.CreateTaskRequest.Context enriched = new ApiDtos.CreateTaskRequest.Context(
+                ctx == null ? null : ctx.knowledgeScope(),
+                ctx == null ? null : ctx.approvalRequired(),
+                ctx == null ? null : ctx.toolAllowlist(),
+                ctx == null ? null : ctx.deadlineAt(),
+                checklist == null ? null : checklist.profileId(),
+                checklist == null ? null : checklist.version(),
+                checklist,
+                ctx == null ? null : ctx.modelProviderId(),
+                ctx == null ? null : ctx.model());
+        return new ApiDtos.CreateTaskRequest(request.tenantId(), request.projectId(),
+                request.taskType(), request.agentProfile(), request.clientRequestId(),
+                request.input(), enriched);
+    }
+
+    private static ApiDtos.CreateTaskRequest.Checklist toChecklist(Map<String, Object> snapshot) {
+        if (snapshot == null || !(snapshot.get("items") instanceof List<?> list) || list.isEmpty()) {
+            return null;
+        }
+        List<ApiDtos.CreateTaskRequest.ChecklistItem> items = new ArrayList<>(list.size());
+        for (Object entry : list) {
+            if (!(entry instanceof Map<?, ?> map)) {
+                continue;
+            }
+            String itemId = str(map.get("itemId"));
+            String content = str(map.get("content"));
+            if (itemId == null || content == null) {
+                continue;
+            }
+            items.add(new ApiDtos.CreateTaskRequest.ChecklistItem(itemId,
+                    str(map.get("group")), str(map.get("clause")), content,
+                    str(map.get("consequence")), str(map.get("keywords"))));
+        }
+        if (items.isEmpty()) {
+            return null;
+        }
+        Integer version = snapshot.get("version") instanceof Number n ? n.intValue() : null;
+        return new ApiDtos.CreateTaskRequest.Checklist(str(snapshot.get("profileId")), version, items);
+    }
+
+    private static String str(Object value) {
+        return value == null ? null : String.valueOf(value);
+    }
+
+    /**
+     * 失败/超时任务按原请求快照克隆新任务：状态机终态不可迁出，重试即新建。
+     */
+    public Map<String, Object> retry(String taskId, PilotUserPrincipal user) {
+        TaskAccess access = accessGuard.requireView(taskId, user);
+        if (!"ADMIN".equals(user.role()) && !user.userId().equals(access.createdBy())) {
+            throw new AccessDeniedException("只有任务创建人可以重试");
+        }
+        TaskProjection task = persistence.findTask(taskId).orElseThrow(() -> new TaskNotFoundException(taskId));
+        if (!"FAILED".equals(task.state()) && !"TIMEOUT".equals(task.state())) {
+            throw new IllegalStateException("只有失败或超时的任务可以重试");
+        }
+        ApiDtos.CreateTaskRequest original = persistence.findTaskRequest(taskId)
+                .orElseThrow(() -> new IllegalStateException("原任务未留存请求快照，无法重试，请重新提交"));
+        ApiDtos.CreateTaskRequest request = new ApiDtos.CreateTaskRequest(
+                original.tenantId(),
+                original.projectId(),
+                original.taskType(),
+                original.agentProfile(),
+                "retry-" + UUID.randomUUID().toString().replace("-", "").substring(0, 20),
+                original.input(),
+                original.context());
+        Map<String, Object> response = create(request, user);
+        try {
+            persistence.recordAudit(user.tenantId(), user.userId(), "HUMAN", "TASK_RETRIED",
+                    String.valueOf(response.get("taskId")),
+                    withResult(details("retryOf", taskId, "taskType", request.taskType())));
+        } catch (RuntimeException e) {
+            log.warn("audit retry of task {} failed: {}", taskId, e.getMessage());
         }
         return response;
     }
@@ -146,6 +244,68 @@ public class TaskService {
         }
         approvals.addAll(resolvedViews(taskId));
         return detailResponse(local, false, null, approvalsAvailable, approvals);
+    }
+
+    /** 思考全文由网关落任务目录，这里按任务鉴权后透传；事件表只存元信息。 */
+    public Map<String, Object> thinking(String taskId, PilotUserPrincipal user) {
+        TaskAccess access = persistence.findTaskAccess(taskId)
+                .orElseThrow(() -> new TaskNotFoundException(taskId));
+        accessGuard.requireView(access, user);
+        return gateway.getThinking(taskId, user.tenantId());
+    }
+
+    /**
+     * 导出已投影结果：仅 COMPLETED 且有结果时返回；未终态 409，终态无结果 404。
+     */
+    public ResultExport exportResult(String taskId, PilotUserPrincipal user) {
+        TaskAccess access = persistence.findTaskAccess(taskId)
+                .orElseThrow(() -> new TaskNotFoundException(taskId));
+        accessGuard.requireView(access, user);
+        TaskProjection local = persistence.findTask(taskId)
+                .orElseThrow(() -> new TaskNotFoundException(taskId));
+        if (!TERMINAL.contains(local.state())) {
+            throw new ResultNotReadyException(taskId);
+        }
+        if (!"COMPLETED".equals(local.state()) || local.result() == null || local.result().isEmpty()) {
+            throw new ResultNotFoundException(taskId);
+        }
+        try {
+            persistence.recordAudit(user.tenantId(), user.userId(), "HUMAN", "TASK_RESULT_EXPORTED", taskId,
+                    withResult(details("state", local.state(), "schemaVersion", local.resultSchemaVersion())));
+        } catch (RuntimeException e) {
+            log.warn("audit result export of task {} failed: {}", taskId, e.getMessage());
+        }
+        metrics.resultExported();
+        return new ResultExport(taskId, local.resultSchemaVersion(), local.result());
+    }
+
+    /** 覆盖率 CSV 与结果导出同权限，审计只记行数与格式，不含清单正文。 */
+    public CoverageExport exportCoverage(String taskId, PilotUserPrincipal user) {
+        TaskAccess access = persistence.findTaskAccess(taskId)
+                .orElseThrow(() -> new TaskNotFoundException(taskId));
+        accessGuard.requireView(access, user);
+        TaskProjection local = persistence.findTask(taskId)
+                .orElseThrow(() -> new TaskNotFoundException(taskId));
+        if (!TERMINAL.contains(local.state())) {
+            throw new ResultNotReadyException(taskId);
+        }
+        if (!"COMPLETED".equals(local.state()) || local.result() == null || local.result().isEmpty()) {
+            throw new ResultNotFoundException(taskId);
+        }
+        CoverageCsvExporter.Result csv = CoverageCsvExporter.toCsv(taskId, local.result());
+        if (csv == null) {
+            throw new CoverageNotFoundException(taskId);
+        }
+        try {
+            Map<String, Object> detail = details("state", local.state(), "format", "COVERAGE_CSV");
+            detail.put("rows", csv.rows());
+            persistence.recordAudit(user.tenantId(), user.userId(), "HUMAN", "TASK_RESULT_EXPORTED", taskId,
+                    withResult(detail));
+        } catch (RuntimeException e) {
+            log.warn("audit coverage export of task {} failed: {}", taskId, e.getMessage());
+        }
+        metrics.resultExported();
+        return new CoverageExport(taskId, csv.rows(), csv.body());
     }
 
     private TaskProjection applySnapshot(String taskId, TaskProjection local, Map<String, Object> snapshot) {
@@ -274,6 +434,7 @@ public class TaskService {
         } catch (RuntimeException e) {
             log.warn("persist approval of task {} failed: {}", taskId, e.getMessage());
         }
+        metrics.approvalResolved(effective.decision());
         return response;
     }
 

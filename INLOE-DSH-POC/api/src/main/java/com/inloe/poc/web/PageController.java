@@ -26,13 +26,13 @@ public class PageController {
             return ResponseEntity.status(302).header("Location", "/").build();
         }
         String message = switch (error == null ? "" : error) {
-            case "bad" -> "<p class=\"msg error\">账号或密码错误，请重试。</p>";
-            case "locked" -> "<p class=\"msg error\">账号已锁定，请稍后再试或联系管理员。</p>";
-            case "disabled" -> "<p class=\"msg error\">账号已停用，请联系管理员。</p>";
-            case "expired" -> "<p class=\"msg error\">登录已超过最长会话时长，请重新登录。</p>";
+            case "bad" -> "<div class=\"banner bad\">账号或密码错误，请重试。</div>";
+            case "locked" -> "<div class=\"banner bad\">账号已锁定，请稍后再试或联系管理员。</div>";
+            case "disabled" -> "<div class=\"banner bad\">账号已停用，请联系管理员。</div>";
+            case "expired" -> "<div class=\"banner warn\">登录已超过最长会话时长，请重新登录。</div>";
             default -> "";
         };
-        String notice = logout == null ? "" : "<p class=\"msg ok\">已退出登录。</p>";
+        String notice = logout == null ? "" : "<div class=\"banner ok\">已退出登录。</div>";
         String html = """
                 <!doctype html>
                 <html lang="zh-CN">
@@ -41,33 +41,49 @@ public class PageController {
                   <meta name="viewport" content="width=device-width, initial-scale=1">
                   <title>登录 · INLOE 试点</title>
                   <style>
-                    :root { color-scheme: light; }
+                    :root { color-scheme: light;
+                      --bg:#F4F6FB; --line:#E5EAF3; --ink:#0F1A2B; --ink2:#54657F; --ink3:#8895AA;
+                      --brand:#1F5AE0; --brandsoft:#EAF0FF; --redsoft:#FCEAE8; --red:#C4382D;
+                      --tealsoft:#E3F6F2; --teal:#0E9484; --ambersoft:#FDF3E1; --amber:#A96A0B;
+                      --shadow:0 1px 2px rgba(16,32,58,.05), 0 18px 50px rgba(16,32,58,.1); }
                     * { box-sizing: border-box; }
-                    body { margin: 0; min-height: 100vh; display: grid; place-items: center;
-                      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-                      background: radial-gradient(1200px 600px at 20% -10%, #d8efe9 0%, #f4f7f6 55%, #eef2f1 100%); color: #17322d; }
-                    .card { width: min(420px, calc(100vw - 40px)); background: #fff; border: 1px solid #dbe5e2;
-                      border-radius: 18px; padding: 34px 32px 28px; box-shadow: 0 18px 50px rgba(18, 63, 55, .12); }
-                    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: .04em; color: #0f5c4d; }
-                    .dot { width: 10px; height: 10px; border-radius: 50%; background: #12a37f; box-shadow: 0 0 0 5px rgba(18,163,127,.14); }
-                    h1 { margin: 20px 0 6px; font-size: 24px; letter-spacing: .01em; }
-                    .sub { margin: 0 0 22px; color: #5d736e; font-size: 14px; line-height: 1.6; }
-                    label { display: block; font-size: 13px; color: #38544e; margin: 14px 0 6px; }
-                    input { width: 100%; height: 44px; padding: 0 12px; border: 1px solid #cfdad7; border-radius: 10px;
-                      font-size: 15px; color: #17322d; background: #fbfcfc; outline: none; }
-                    input:focus { border-color: #12a37f; box-shadow: 0 0 0 3px rgba(18,163,127,.14); background: #fff; }
-                    button { width: 100%; height: 46px; margin-top: 22px; border: 0; border-radius: 10px; cursor: pointer;
-                      background: #0f5c4d; color: #fff; font-size: 15px; font-weight: 600; letter-spacing: .06em; }
-                    button:hover { background: #0b4a3e; }
-                    .msg { margin: 0 0 8px; padding: 10px 12px; border-radius: 9px; font-size: 13px; line-height: 1.5; }
-                    .msg.error { background: #fff1f0; color: #a3281d; border: 1px solid #f3ceca; }
-                    .msg.ok { background: #eefaf5; color: #12664f; border: 1px solid #c9ecdf; }
-                    .foot { margin-top: 18px; font-size: 12px; color: #7c918c; line-height: 1.6; }
+                    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--ink);
+                      font-family: "PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",system-ui,-apple-system,"Segoe UI",sans-serif;
+                      font-size: 13px; line-height: 1.55;
+                      background-image: radial-gradient(900px 420px at 18% -8%, #DDE7FB 0%, rgba(244,246,251,0) 60%),
+                        radial-gradient(700px 380px at 100% 100%, #E8EEFB 0%, rgba(244,246,251,0) 55%); }
+                    .card { width: min(400px, calc(100vw - 40px)); background: #fff; border: 1px solid var(--line);
+                      border-radius: 14px; padding: 30px 30px 24px; box-shadow: var(--shadow); }
+                    .brand { display: flex; align-items: center; gap: 10px; }
+                    .logo { width: 34px; height: 34px; border-radius: 10px; flex: 0 0 34px;
+                      background: linear-gradient(140deg,#4C86F5,#1238A6); color: #fff; display: flex; align-items: center;
+                      justify-content: center; font-weight: 700; font-size: 12.5px; letter-spacing: .5px;
+                      box-shadow: 0 4px 14px rgba(31,90,224,.28); }
+                    .brand b { display: block; font-size: 14px; letter-spacing: .7px; line-height: 1.2; }
+                    .brand span { display: block; font-size: 10.5px; color: var(--ink3); margin-top: 2px; }
+                    h1 { margin: 20px 0 6px; font-size: 19px; letter-spacing: .2px; }
+                    .sub { margin: 0 0 18px; color: var(--ink2); font-size: 12px; line-height: 1.7; }
+                    label { display: block; font-size: 12px; color: var(--ink2); margin: 13px 0 5px; }
+                    input { width: 100%; height: 40px; padding: 0 11px; border: 1px solid #D6DEEB; border-radius: 7px;
+                      font-size: 13px; color: var(--ink); background: #fff; outline: none; font-family: inherit; }
+                    input:focus { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(31,90,224,.12); }
+                    button { width: 100%; height: 41px; margin-top: 20px; border: 1px solid var(--brand); border-radius: 7px;
+                      cursor: pointer; background: var(--brand); color: #fff; font-size: 13px; font-weight: 500;
+                      letter-spacing: .3em; font-family: inherit; }
+                    button:hover { background: #1A4FCC; }
+                    .banner { border-radius: 8px; padding: 9px 12px; font-size: 12px; border: 1px solid; margin-bottom: 10px; }
+                    .banner.bad { background: var(--redsoft); border-color: #F4CFCA; color: #8F2A20; }
+                    .banner.ok { background: var(--tealsoft); border-color: #C9EBE4; color: #0A6B5E; }
+                    .banner.warn { background: var(--ambersoft); border-color: #F0DCB4; color: #7A4E08; }
+                    .foot { margin-top: 16px; font-size: 11px; color: var(--ink3); line-height: 1.7; }
                   </style>
                 </head>
                 <body>
                   <main class="card">
-                    <div class="brand"><span class="dot"></span>INLOE × DSH 试点</div>
+                    <div class="brand">
+                      <div class="logo">IN</div>
+                      <div><b>INLOE</b><span>AI 招投标数字员工平台</span></div>
+                    </div>
                     <h1>登录业务工作台</h1>
                     <p class="sub">使用管理员分配的试点账号登录。账号仅用于本期评审与联调，集团统一身份接入后停用。</p>
                     __NOTICE____MESSAGE__

@@ -4,7 +4,8 @@
 #   2) 创建 Secret（示例，勿把口令写入仓库）：
 #      kubectl -n inloe create secret generic inloe-gateway-secrets \
 #        --from-literal=mysql-root-password='***' \
-#        --from-literal=deepseek-api-key='***'
+#        --from-literal=deepseek-api-key='***' \
+#        --from-literal=inloe-secret-key='***'   # api 与 gateway 必须使用同一值（模型 Key 加密）
 #   3) data 卷需 ReadWriteMany（NFS/CephFS 等），否则两副本看不到彼此的输入文件和结果文件。
 apiVersion: v1
 kind: ConfigMap
@@ -26,6 +27,7 @@ data:
   INLOE_RECOVER_ON_START: "1"
   INLOE_OWNER_LEASE_MS: "30000"
   INLOE_DRAIN_TIMEOUT_MS: "30000"
+  INLOE_APPROVAL_TIMEOUT_MINUTES: "0"
   INLOE_DSH_MAX_PROCESSES: "8"
   INLOE_DSH_MAX_PROCESSES_PER_TENANT: "4"
   INLOE_STORAGE_ROOT: /data/files
@@ -107,6 +109,13 @@ spec:
                 secretKeyRef:
                   name: inloe-gateway-secrets
                   key: deepseek-api-key
+                  optional: true
+            # 模型服务商 API Key 的加密密钥；api 与 gateway 必须使用同一值
+            - name: INLOE_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: inloe-gateway-secrets
+                  key: inloe-secret-key
                   optional: true
           readinessProbe:
             httpGet:

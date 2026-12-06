@@ -16,6 +16,8 @@ public interface TaskPersistence {
 
     Optional<TaskProjection> findTask(String taskId);
 
+    Optional<ApiDtos.CreateTaskRequest> findTaskRequest(String taskId);
+
     List<TaskEventRecord> recentEvents(String taskId, int limit);
 
     List<ReviewRecord> resolvedReviews(String taskId);

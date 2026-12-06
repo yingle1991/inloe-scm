@@ -27,6 +27,8 @@ import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import com.inloe.poc.metrics.TaskMetrics;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.web.client.ResourceAccessException;
 
@@ -37,7 +39,7 @@ class TaskServiceDetailTest {
     private final TaskEventStreamer streamer = mock(TaskEventStreamer.class);
     private final TaskAccessGuard guard = mock(TaskAccessGuard.class);
     private final TaskService service = new TaskService(
-            gateway, persistence, streamer, guard, emptyProvider());
+            gateway, persistence, streamer, guard, emptyProvider(), metrics(), null);
 
     private final TaskAccess access = new TaskAccess("tenant_001", "project_001", "usr_submitter");
     private final PilotUserPrincipal viewer = new PilotUserPrincipal(
@@ -142,7 +144,7 @@ class TaskServiceDetailTest {
 
     private static TaskProjection projection(String state, String changedAt) {
         return new TaskProjection("task_1", "project_001", "BID_ANALYSIS", "bid-analyst",
-                state, Instant.parse(changedAt), true, null, null, 1);
+                state, Instant.parse(changedAt), true, null, null, 1, 1);
     }
 
     private static Map<String, Object> snapshot(String state, String changedAt) {
@@ -156,6 +158,10 @@ class TaskServiceDetailTest {
     }
 
     @SuppressWarnings("unchecked")
+    private static TaskMetrics metrics() {
+        return new TaskMetrics(new SimpleMeterRegistry());
+    }
+
     private static ObjectProvider<DocumentBridge> emptyProvider() {
         ObjectProvider<DocumentBridge> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(null);

@@ -45,12 +45,14 @@ public class JdbcTaskPersistence implements TaskPersistence {
     public void recordTask(ApiDtos.CreateTaskRequest request, Map<String, Object> gatewayResponse, String createdBy) {
         String tenantId = request.tenantId() != null ? request.tenantId() : props.tenantId();
         boolean approvalRequired = request.context() != null && Boolean.TRUE.equals(request.context().approvalRequired());
+        String checklistProfileId = request.context() == null ? null : request.context().checklistProfileId();
+        Integer checklistVersion = request.context() == null ? null : request.context().checklistVersion();
         jdbc.update(
                 """
                 INSERT INTO bid_task
                   (task_id, tenant_id, project_id, agent_id, task_type, client_request_id, created_by,
-                   state, approval_required, input_digest)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   state, approval_required, checklist_profile_id, checklist_version, input_digest, request_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON DUPLICATE KEY UPDATE
                   state = VALUES(state),
                   state_changed_at = CURRENT_TIMESTAMP(3),
@@ -65,7 +67,10 @@ public class JdbcTaskPersistence implements TaskPersistence {
                 createdBy,
                 text(gatewayResponse.get("state"), "QUEUED"),
                 approvalRequired ? 1 : 0,
-                sha256(request));
+                checklistProfileId,
+                checklistVersion,
+                sha256(request),
+                jsonOrNull(request));
     }
 
     @Override
@@ -84,6 +89,7 @@ public class JdbcTaskPersistence implements TaskPersistence {
         List<TaskProjection> rows = jdbc.query("""
                 SELECT t.task_id, t.project_id, t.task_type, t.agent_id, t.state,
                        t.state_changed_at, t.approval_required, t.error_code, t.result_json,
+                       t.result_schema_version,
                        (SELECT COUNT(*) FROM bid_task_event e
                          WHERE e.task_id = t.task_id AND e.type = 'TOOL_CALL_STARTED') AS tool_call_count
                 FROM bid_task t WHERE t.task_id = ?
@@ -98,9 +104,27 @@ public class JdbcTaskPersistence implements TaskPersistence {
                         rs.getBoolean("approval_required"),
                         rs.getString("error_code"),
                         parseJsonMap(rs.getString("result_json")),
-                        rs.getInt("tool_call_count")),
+                        rs.getInt("tool_call_count"),
+                        rs.getInt("result_schema_version")),
                 taskId);
         return rows.stream().findFirst();
+    }
+
+    @Override
+    public Optional<ApiDtos.CreateTaskRequest> findTaskRequest(String taskId) {
+        List<String> rows = jdbc.query(
+                "SELECT request_json FROM bid_task WHERE task_id = ?",
+                (rs, rowNum) -> rs.getString("request_json"),
+                taskId);
+        if (rows.isEmpty() || rows.get(0) == null || rows.get(0).isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.ofNullable(mapper.readValue(rows.get(0), ApiDtos.CreateTaskRequest.class));
+        } catch (JsonProcessingException e) {
+            log.warn("parse stored request of task {} failed: {}", taskId, e.getMessage());
+            return Optional.empty();
+        }
     }
 
     @Override
@@ -227,7 +251,8 @@ public class JdbcTaskPersistence implements TaskPersistence {
                   session_ref = COALESCE(?, session_ref),
                   error_code = ?,
                   approval_required = COALESCE(?, approval_required),
-                  result_json = COALESCE(?, result_json)
+                  result_json = COALESCE(?, result_json),
+                  result_schema_version = COALESCE(?, result_schema_version)
                 WHERE task_id = ?
                 """,
                 state,
@@ -236,6 +261,7 @@ public class JdbcTaskPersistence implements TaskPersistence {
                 text(snapshot.get("errorCode"), null),
                 snapshot.get("approvalRequired") == null ? null : boolInt(snapshot.get("approvalRequired")),
                 jsonOrNull(snapshot.get("result")),
+                schemaVersionOf(snapshot.get("result")),
                 taskId);
     }
 
@@ -289,7 +315,8 @@ public class JdbcTaskPersistence implements TaskPersistence {
             jdbc.update("UPDATE bid_task SET state = ?, state_changed_at = ? WHERE task_id = ?",
                     String.valueOf(p.get("to")), at, taskId);
         } else if ("RESULT_READY".equals(type)) {
-            jdbc.update("UPDATE bid_task SET result_json = ? WHERE task_id = ?", jsonOrNull(payload), taskId);
+            jdbc.update("UPDATE bid_task SET result_json = ?, result_schema_version = COALESCE(?, result_schema_version) WHERE task_id = ?",
+                    jsonOrNull(payload), schemaVersionOf(payload), taskId);
         } else if ("ERROR_RAISED".equals(type) && payload instanceof Map<?, ?> p) {
             jdbc.update("UPDATE bid_task SET error_code = ? WHERE task_id = ?", text(p.get("code"), null), taskId);
         }
@@ -309,7 +336,7 @@ public class JdbcTaskPersistence implements TaskPersistence {
                 text(actorType, "HUMAN"),
                 action,
                 object,
-                jsonOrNull(detail));
+                jsonOrNull(AuditRedactor.redactAndTruncate(detail)));
     }
 
     @Override
@@ -389,6 +416,25 @@ public class JdbcTaskPersistence implements TaskPersistence {
         try {
             return Timestamp.from(Instant.parse(String.valueOf(value)));
         } catch (DateTimeParseException e) {
+            return null;
+        }
+    }
+
+    /**
+     * 从结果 JSON 的 schemaVersion（如 tender-analysis/v1）解析主版本号；缺省时返回 null 走列默认值。
+     */
+    private static Integer schemaVersionOf(Object result) {
+        if (!(result instanceof Map<?, ?> map) || !(map.get("schemaVersion") instanceof String value)) {
+            return null;
+        }
+        String trimmed = value.trim();
+        int v = trimmed.lastIndexOf('v');
+        if (v < 0) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(trimmed.substring(v + 1));
+        } catch (NumberFormatException e) {
             return null;
         }
     }

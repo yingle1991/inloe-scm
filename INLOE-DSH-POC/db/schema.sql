@@ -201,10 +201,13 @@ CREATE TABLE IF NOT EXISTS bid_task (
   session_ref       VARCHAR(64) NULL COMMENT 'DSH 会话引用，不存会话内容',
   input_digest      CHAR(64)    NULL COMMENT '输入参数摘要，用于复现',
   approval_required TINYINT(1)  NOT NULL DEFAULT 0,
+  checklist_profile_id CHAR(26) NULL COMMENT '任务使用的标注清单快照',
+  checklist_version INT         NULL COMMENT '标注清单版本号',
   deadline_at       DATETIME(3) NULL COMMENT '任务级超时基准',
   error_code        VARCHAR(48) NULL,
   result_ref        VARCHAR(128) NULL COMMENT '结果对象存储键',
   result_json       JSON        NULL COMMENT 'POC 直存结果原文；生产应由 result_ref 指向对象存储',
+  result_schema_version INT    NOT NULL DEFAULT 1 COMMENT '结果 schema 主版本（tender-analysis/v1 → 1）',
   created_at        DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (task_id),
   UNIQUE KEY uk_task_request (client_request_id),
@@ -225,8 +228,31 @@ PREPARE stmt FROM @ddl;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
--- 兼容已存在的库：补创建人字段，用于审批职责分离（提交人 ≠ 审批人）
-SET @has_created_by := (
+-- 兼容已存在的库：W3-F3 结果 schema 版本列（导出响应头 X-Result-Schema-Version）
+SET @has_result_schema_version := (
+  SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = 'inloe' AND TABLE_NAME = 'bid_task' AND COLUMN_NAME = 'result_schema_version'
+);
+SET @ddl := IF(@has_result_schema_version = 0,
+  'ALTER TABLE bid_task ADD COLUMN result_schema_version INT NOT NULL DEFAULT 1 COMMENT ''结果 schema 主版本'' AFTER result_json',
+  'SELECT 1');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- 兼容已存在的库：重试失败任务需要原始创建请求快照
+SET @has_request_json := (
+  SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = 'inloe' AND TABLE_NAME = 'bid_task' AND COLUMN_NAME = 'request_json'
+);
+SET @ddl := IF(@has_request_json = 0,
+  'ALTER TABLE bid_task ADD COLUMN request_json JSON NULL COMMENT ''创建请求快照，供失败重试克隆'' AFTER input_digest',
+  'SELECT 1');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- 兼容已存在的库：补创建人字段，用于审批职责分离（提交人 ≠ 审批人）SET @has_created_by := (
   SELECT COUNT(*) FROM information_schema.COLUMNS
   WHERE TABLE_SCHEMA = 'inloe' AND TABLE_NAME = 'bid_task' AND COLUMN_NAME = 'created_by'
 );
@@ -299,6 +325,64 @@ CREATE TABLE IF NOT EXISTS bid_review (
   PRIMARY KEY (review_id),
   KEY idx_review_task (task_id)
 ) COMMENT '人工审核（与 AI 结论物理分离）';
+
+-- ---------------------------------------------------------------------------
+-- 企业标注组（W4-A1；与 db/migrations/20261210_w4_annotation.sql 保持一致）
+-- 清单为配置数据：草稿可编辑，发布生成不可变版本；任务绑定 profile+version。
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS bid_annotation_profile (
+  profile_id         CHAR(26)     NOT NULL,
+  tenant_id          CHAR(26)     NOT NULL COMMENT 'GROUP 级固定为集团租户',
+  name               VARCHAR(128) NOT NULL,
+  scope_level        VARCHAR(16)  NOT NULL COMMENT 'GROUP/ENTERPRISE',
+  description        VARCHAR(512) NULL,
+  status             VARCHAR(16)  NOT NULL DEFAULT 'ACTIVE' COMMENT 'ACTIVE/INACTIVE',
+  is_default         TINYINT(1)   NOT NULL DEFAULT 0,
+  current_version_id CHAR(26)     NULL,
+  created_by         VARCHAR(64)  NOT NULL,
+  created_at         DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at         DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (profile_id),
+  UNIQUE KEY uk_annotation_profile_name (tenant_id, name),
+  KEY idx_annotation_profile_scope (tenant_id, scope_level, status)
+) COMMENT '企业标注清单';
+
+CREATE TABLE IF NOT EXISTS bid_annotation_version (
+  version_id     CHAR(26)     NOT NULL,
+  profile_id     CHAR(26)     NOT NULL,
+  version_no     INT          NOT NULL,
+  status         VARCHAR(16)  NOT NULL DEFAULT 'DRAFT' COMMENT 'DRAFT/REVIEWING/PUBLISHED/RETIRED',
+  snapshot_json  LONGTEXT     NULL COMMENT '发布时冻结的条目快照',
+  item_count     INT          NOT NULL DEFAULT 0,
+  change_note    VARCHAR(512) NULL,
+  submitted_by   VARCHAR(64)  NULL,
+  submitted_at   DATETIME(3)  NULL,
+  reviewed_by    VARCHAR(64)  NULL,
+  reviewed_at    DATETIME(3)  NULL,
+  review_comment VARCHAR(512) NULL,
+  published_by   VARCHAR(64)  NULL,
+  published_at   DATETIME(3)  NULL,
+  created_at     DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (version_id),
+  UNIQUE KEY uk_annotation_version_no (profile_id, version_no),
+  KEY idx_annotation_version_status (profile_id, status)
+) COMMENT '企业标注清单版本';
+
+CREATE TABLE IF NOT EXISTS bid_annotation_item (
+  item_id     CHAR(26)     NOT NULL,
+  profile_id  CHAR(26)     NOT NULL,
+  group_name  VARCHAR(64)  NOT NULL,
+  clause_ref  VARCHAR(64)  NULL,
+  content     VARCHAR(2000) NOT NULL,
+  consequence VARCHAR(128) NULL,
+  keywords    VARCHAR(512) NULL COMMENT '逗号分隔的辅助匹配词',
+  enabled     TINYINT(1)   NOT NULL DEFAULT 1,
+  sort_order  INT          NOT NULL DEFAULT 0,
+  updated_at  DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (item_id),
+  KEY idx_annotation_item_profile (profile_id, group_name, sort_order)
+) COMMENT '企业标注条目（草稿）';
 
 -- ---------------------------------------------------------------------------
 -- 运行数据组（DSH 执行侧，只存引用与投影）
@@ -392,8 +476,11 @@ CREATE TABLE IF NOT EXISTS gw_task (
   approval_required TINYINT(1)   NOT NULL DEFAULT 0,
   tool_allowlist    JSON         NULL COMMENT '工具白名单',
   knowledge_scope   VARCHAR(32)  NOT NULL DEFAULT 'project',
+  model_provider_id VARCHAR(32)  NULL COMMENT '任务级模型服务商覆盖',
+  model_name        VARCHAR(64)  NULL COMMENT '任务级模型名覆盖',
   deadline_at       DATETIME(3)  NULL COMMENT '任务级截止时间',
   timeout_at        DATETIME(3)  NULL COMMENT '实际超时时间',
+  approval_timeout_at DATETIME(3) NULL COMMENT '审批超时时间；min(timeout_at, requested_at+N)',
   tool_call_count   INT          NOT NULL DEFAULT 0,
   input             JSON         NOT NULL COMMENT '任务输入',
   result            JSON         NULL COMMENT '结构化结果',
@@ -456,6 +543,18 @@ PREPARE stmt FROM @ddl;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
+-- 兼容已存在的库：W3-G2 审批超时时间
+SET @has_col := (
+  SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = 'inloe' AND TABLE_NAME = 'gw_task' AND COLUMN_NAME = 'approval_timeout_at'
+);
+SET @ddl := IF(@has_col = 0,
+  'ALTER TABLE gw_task ADD COLUMN approval_timeout_at DATETIME(3) NULL AFTER timeout_at',
+  'SELECT 1');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
 CREATE TABLE IF NOT EXISTS gw_task_event (
   event_id   VARCHAR(48) NOT NULL COMMENT '形如 evt_<task>_<seq>',
   task_id    VARCHAR(32) NOT NULL,
@@ -492,3 +591,25 @@ CREATE TABLE IF NOT EXISTS gw_task_execution (
 INSERT IGNORE INTO sys_tenant (tenant_id, name) VALUES ('tenant_001', '演示企业（POC）');
 INSERT IGNORE INTO bid_project (project_id, tenant_id, name, deadline, stage)
 VALUES ('project_001', 'tenant_001', '滨江新区污水处理厂提标改造工程施工总承包', '2026-12-11 09:30:00.000', '资信');
+-- ---------------------------------------------------------------------------
+-- 模型服务商配置（前端录入，Key 仅存密文；见 db/migrations/20261206_model_settings.sql）
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS inloe_model_provider (
+  tenant_id      VARCHAR(26)  NOT NULL,
+  provider_id    VARCHAR(32)  NOT NULL,
+  display_name   VARCHAR(64)  NOT NULL,
+  api_protocol   VARCHAR(32)  NOT NULL DEFAULT 'openai-completions',
+  base_url       VARCHAR(255) NULL,
+  api_key_cipher VARCHAR(1024) NULL,
+  models_json    TEXT         NULL,
+  default_model  VARCHAR(64)  NOT NULL,
+  is_default     TINYINT(1)   NOT NULL DEFAULT 0,
+  enabled        TINYINT(1)   NOT NULL DEFAULT 1,
+  created_by     VARCHAR(64)  NOT NULL,
+  created_at     DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_by     VARCHAR(64)  NOT NULL,
+  updated_at     DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (tenant_id, provider_id),
+  KEY idx_model_provider_default (tenant_id, is_default, enabled)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+  COMMENT='模型服务商配置（Key 加密存储）';

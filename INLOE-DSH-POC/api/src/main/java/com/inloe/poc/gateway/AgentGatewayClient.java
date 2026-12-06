@@ -87,6 +87,14 @@ public class AgentGatewayClient {
                 .body(Map.class);
     }
 
+    public Map<String, Object> getThinking(String taskId, String tenantId) {
+        return detailClient.get()
+                .uri("/internal/agent/tasks/{id}/thinking", taskId)
+                .header("x-inloe-tenant", tenantId)
+                .retrieve()
+                .body(Map.class);
+    }
+
     public Map<String, Object> listTaskApprovals(String tenantId, String taskId) {
         return detailClient.get()
                 .uri(builder -> builder.path("/internal/agent/approvals")

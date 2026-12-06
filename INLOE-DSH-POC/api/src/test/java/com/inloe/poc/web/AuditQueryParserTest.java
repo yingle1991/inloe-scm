@@ -61,6 +61,41 @@ class AuditQueryParserTest {
                 null, null, null, null, null, "2026-12-05", "2026-12-01", user("ADMIN")));
     }
 
+    @Test
+    void exportFixedsToFirstPageWithMaxRows() {
+        AuditQuery query = AuditQueryParser.parseExport(
+                "usr_approver", "task_created", "task_1", "2026-12-01", "2026-12-05", user("ADMIN"));
+
+        assertThat(query.page()).isEqualTo(1);
+        assertThat(query.size()).isEqualTo(10000);
+        assertThat(query.offset()).isZero();
+        assertThat(query.actor()).isEqualTo("usr_approver");
+        assertThat(query.action()).isEqualTo("TASK_CREATED");
+        assertThat(query.object()).isEqualTo("task_1");
+        assertThat(query.from()).isEqualTo(LocalDate.of(2026, 12, 1));
+        assertThat(query.to()).isEqualTo(LocalDate.of(2026, 12, 5));
+    }
+
+    @Test
+    void exportDeniedForNonAdmin() {
+        assertThatThrownBy(() -> AuditQueryParser.parseExport(
+                null, null, null, null, null, user("SUBMITTER")))
+                .isInstanceOf(AccessDeniedException.class)
+                .hasMessage("仅管理员可导出审计");
+    }
+
+    @Test
+    void exportStillRejectsInvalidFilters() {
+        assertInvalid(() -> AuditQueryParser.parseExport(
+                "bad actor!", null, null, null, null, user("ADMIN")));
+        assertInvalid(() -> AuditQueryParser.parseExport(
+                null, "task-created", null, null, null, user("ADMIN")));
+        assertInvalid(() -> AuditQueryParser.parseExport(
+                null, null, null, "2026-13-01", null, user("ADMIN")));
+        assertInvalid(() -> AuditQueryParser.parseExport(
+                null, null, null, "2026-12-05", "2026-12-01", user("ADMIN")));
+    }
+
     private static void assertInvalid(Runnable action) {
         assertThatThrownBy(action::run)
                 .isInstanceOf(AuditQueryParser.InvalidQueryException.class);

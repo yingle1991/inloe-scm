@@ -13,8 +13,6 @@
 import { spawn } from 'node:child_process';
 
 const EVENT_MAP = {
-  'turn/start': 'AGENT_STEP_STARTED',
-  'turn/end': 'AGENT_STEP_ENDED',
   'agent/inbox/spliced': null,
   'permission/preset': null,
   'sandbox/mode': null,
@@ -28,6 +26,8 @@ const TOOL_LEVELS = {
 };
 
 const TERM_GRACE_MS = 3000;
+// 单步思考可能持续数分钟且中途无事件：定时上报“已思考 Ns”，让前端有进度感
+const THINKING_HEARTBEAT_MS = 15000;
 
 function toolLevel(name) {
   return TOOL_LEVELS[name] ?? 'T2';
@@ -47,6 +47,7 @@ export class DshProcess {
     startupTimeoutMs = 8000,
     ctx = null,
     forwardStderr = true,
+    envVars = null,
   } = {}) {
     this.dshBin = dshBin;
     this.dshHome = dshHome;
@@ -56,6 +57,7 @@ export class DshProcess {
     this.startupTimeoutMs = startupTimeoutMs;
     this.ctx = ctx;
     this.forwardStderr = forwardStderr;
+    this.envVars = envVars ?? {};
 
     this.proc = null;
     this.pending = new Map();
@@ -74,6 +76,15 @@ export class DshProcess {
     this.aborted = false;
     this.cancelRequestedAt = null;
     this.processExitedAt = null;
+    // 轮次计时与工具计数：把“开始/结束执行”落成“第 N 轮 · 用时 · 工具次数”
+    this.turnStartedAt = new Map();
+    this.turnToolCalls = new Map();
+    this.currentTurn = null;
+    this.nextTurnNote = null;
+    // 思考过程：同一轮同一阶段只记一次；全文落任务目录，事件只带元信息
+    this.thinkingSeen = new Set();
+    this.thinkingQueue = Promise.resolve();
+    this.heartbeatTimer = null;
   }
 
   get pid() {
@@ -99,7 +110,7 @@ export class DshProcess {
     if (this.proc) return this.proc;
     const proc = spawn(process.execPath, [this.dshBin, '--profile', 'sdk'], {
       cwd: this.cwd,
-      env: { ...process.env, DSH_HOME: this.dshHome },
+      env: { ...process.env, ...this.envVars, DSH_HOME: this.dshHome },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     this.proc = proc;
@@ -139,6 +150,7 @@ export class DshProcess {
     });
 
     proc.on('exit', (code, signal) => {
+      this.#stopHeartbeat();
       this.exitInfo = { code, signal };
       this.processExitedAt = new Date().toISOString();
       const err = Object.assign(new Error(`DSH 进程退出 code=${code} signal=${signal ?? 'none'}`), {
@@ -272,6 +284,93 @@ export class DshProcess {
     this.waitEntry = null;
   }
 
+  // 落定的思考流：assistant/message 与 assistant/attempt 都内嵌 reasoning-chunks（含逐块时间）
+  #reasoningFromStream(stream) {
+    if (!Array.isArray(stream)) return null;
+    const parts = [];
+    let durationMs = 0;
+    for (const item of stream) {
+      if (!item || item.type !== 'reasoning-chunks') continue;
+      if (Array.isArray(item.texts)) {
+        for (const text of item.texts) parts.push(String(text ?? ''));
+      }
+      if (Array.isArray(item.dt)) {
+        for (const dt of item.dt) durationMs += Number(dt) || 0;
+      }
+    }
+    const text = parts.join('').trim();
+    return text ? { text, durationMs } : null;
+  }
+
+  #recordThinking(evt, source) {
+    const turn = evt.data?.turn ?? null;
+    const step = evt.data?.step ?? null;
+    const key = `${turn ?? '-'}:${step ?? '-'}`;
+    if (this.thinkingSeen.has(key)) return;
+    let extracted = this.#reasoningFromStream(evt.data?.stream);
+    if (!extracted) {
+      const block = (evt.data?.message?.content ?? []).find((c) => c?.type === 'reasoning' && c.text);
+      if (block) extracted = { text: String(block.text), durationMs: null };
+    }
+    if (!extracted) return;
+    this.thinkingSeen.add(key);
+    const record = {
+      turn,
+      step,
+      source,
+      chars: extracted.text.length,
+      durationMs: extracted.durationMs,
+      text: extracted.text,
+    };
+    const payload = {
+      turn,
+      step,
+      source,
+      chars: record.chars,
+      durationMs: record.durationMs,
+      model: this.model,
+      provider: this.provider,
+    };
+    // 思考全文只进任务目录文件；事件表只留元信息，避免思维链写入审计事件
+    this.thinkingQueue = this.thinkingQueue.then(async () => {
+      try {
+        await this.ctx?.saveThinking?.(record);
+      } catch (err) {
+        process.stderr.write(`[dsh:thinking-save] ${err.code ?? err.message}\n`);
+      }
+      try {
+        await this.ctx?.emit?.('AGENT_THINKING', payload);
+      } catch (err) {
+        process.stderr.write(`[dsh:thinking-emit] ${err.code ?? err.message}\n`);
+      }
+    });
+  }
+
+  #startHeartbeat(turn) {
+    this.#stopHeartbeat();
+    if (turn == null) return;
+    const startedAt = Date.now();
+    this.heartbeatTimer = setInterval(() => {
+      if (this.closed) {
+        this.#stopHeartbeat();
+        return;
+      }
+      this.ctx?.emit?.('AGENT_STEP_STARTED', {
+        step: 'thinking',
+        turn,
+        elapsedMs: Date.now() - startedAt,
+        model: this.model,
+        provider: this.provider,
+      });
+    }, THINKING_HEARTBEAT_MS);
+    this.heartbeatTimer.unref?.();
+  }
+
+  #stopHeartbeat() {
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = null;
+  }
+
   #dispatch(frame) {
     // 协议分发跑在 socket data 回调里：任何单帧异常都不能击穿网关进程
     try {
@@ -336,6 +435,12 @@ export class DshProcess {
           .join('\n')
           .trim();
         if (text) this.lastAssistantText = text;
+        this.#recordThinking(evt, 'message');
+      }
+      // 失败尝试同样带思考流：大文件断在一次生成时，这里能看到思考停在哪
+      if (evt.type === 'assistant/attempt') {
+        this.#recordThinking(evt, 'attempt');
+        return;
       }
       if (evt.type === 'turn/end' && evt.data?.reason?.kind === 'error') {
         this.turnError = evt.data.reason.error?.message ?? 'DSH 轮次异常结束';
@@ -348,6 +453,9 @@ export class DshProcess {
           process.stderr.write(`[dsh:tool-count] ${err.code ?? err.message}\n`);
         });
         if (callId) this.toolStarts.set(callId, { name, at: evt.time ?? Date.now() });
+        if (this.currentTurn != null) {
+          this.turnToolCalls.set(this.currentTurn, (this.turnToolCalls.get(this.currentTurn) ?? 0) + 1);
+        }
         this.ctx?.emit?.('TOOL_CALL_STARTED', {
           toolName: name,
           toolLevel: toolLevel(name),
@@ -374,6 +482,48 @@ export class DshProcess {
         });
         return;
       }
+      if (evt.type === 'turn/start') {
+        const turn = evt.data?.turn ?? null;
+        this.currentTurn = turn;
+        if (turn != null) {
+          this.turnStartedAt.set(turn, evt.time ?? Date.now());
+          this.turnToolCalls.set(turn, 0);
+        }
+        this.#startHeartbeat(turn);
+        const payload = {
+          dshType: evt.type,
+          seq: evt.seq,
+          data: evt.data ?? null,
+          model: this.model,
+          provider: this.provider,
+        };
+        if (this.nextTurnNote) {
+          payload.note = this.nextTurnNote;
+          this.nextTurnNote = null;
+        }
+        this.ctx?.emit?.('AGENT_STEP_STARTED', payload);
+        return;
+      }
+      if (evt.type === 'turn/end') {
+        this.#stopHeartbeat();
+        const turn = evt.data?.turn ?? this.currentTurn;
+        const startedAt = turn != null ? this.turnStartedAt.get(turn) : null;
+        const payload = {
+          dshType: evt.type,
+          seq: evt.seq,
+          data: evt.data ?? null,
+          turn,
+          durationMs: startedAt != null ? Math.max(0, (evt.time ?? Date.now()) - startedAt) : null,
+          toolCalls: turn != null ? this.turnToolCalls.get(turn) ?? 0 : null,
+        };
+        if (turn != null) {
+          this.turnStartedAt.delete(turn);
+          this.turnToolCalls.delete(turn);
+        }
+        this.currentTurn = null;
+        this.ctx?.emit?.('AGENT_STEP_ENDED', payload);
+        return;
+      }
       const mapped = EVENT_MAP[evt.type];
       if (mapped) this.ctx?.emit?.(mapped, { dshType: evt.type, seq: evt.seq, data: evt.data ?? null });
       return;
@@ -383,7 +533,13 @@ export class DshProcess {
       if (this.closed) return;
       const sid = frame.params?.sessionId;
       if (sid && this.sessionId && sid !== this.sessionId) return;
-      this.ctx?.emit?.('AGENT_STEP_STARTED', { step: 'session.status', status: frame.params?.status });
+      this.ctx?.emit?.('AGENT_STEP_STARTED', {
+        step: 'session.status',
+        status: frame.params?.status,
+        model: this.model,
+        provider: this.provider,
+        pid: this.pid,
+      });
       return;
     }
 
@@ -398,6 +554,7 @@ export class DshProcess {
   /** 中止：立即拒绝在途等待，SIGTERM，3s 未退出则 SIGKILL */
   abort(reason = 'cancelled') {
     if (this.closed && this.exitInfo) return this.exited;
+    this.#stopHeartbeat();
     const code = cancelCode(reason);
     this.closed = true;
     this.aborted = true;
@@ -411,6 +568,7 @@ export class DshProcess {
   /** 正常结束：先 shutdown，再确保进程退出 */
   async shutdown({ request = true } = {}) {
     if (this.exitInfo) return this.exitInfo;
+    this.#stopHeartbeat();
     this.closed = true;
     if (!this.terminating) this.terminating = 'cancelled';
     if (request && !this.aborted) {

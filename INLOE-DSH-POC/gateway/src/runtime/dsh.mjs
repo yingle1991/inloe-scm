@@ -12,6 +12,9 @@ import path from 'node:path';
 import plugin from '../../../plugins/inloe-demo-plugin/src/index.mjs';
 import { LIMITS, readScopedBuffer, tryReadScopedJson } from '../../../plugins/inloe-demo-plugin/src/sandbox.mjs';
 import { PROMPT_VERSION, buildBidReviewPrompt } from '../prompts/bid-review.mjs';
+import { parseAnalysisJson } from '../results/tenderAnalysis.mjs';
+import { salvageSubmittedResult } from '../results/salvage.mjs';
+import { syncModelPatch } from '../modelPatch.mjs';
 import { DshProcess } from './dshProcess.mjs';
 import { DshProcessPool } from './dshPool.mjs';
 
@@ -24,6 +27,31 @@ const PROMPT_DOC_BYTES = (() => {
 function intEnv(name, fallback) {
   const n = Number(process.env[name]);
   return Number.isInteger(n) && n >= 0 ? n : fallback;
+}
+
+// 模型服务商偶发 5xx/限流：DSH 提示可直接发 continue 续跑
+const TRANSIENT_MODEL_ERROR = /(temporarily unavailable|overloaded|rate.?limit|too many requests|\b(429|502|503|504)\b)/i;
+// tool 参数 JSON 在流中途结束：长结果偶发缺尾部括号，补一次「重新完整提交」有较大概率成功
+const TRUNCATED_TOOL_OUTPUT = /(Unterminated|Unexpected end of (?:JSON|input)|at position \d+)/i;
+const TRUNCATED_RETRY_PROMPT = '上一次提交的结果 JSON 不完整（括号未闭合）。请直接重新调用 inloe_result_submit，一次性提交完整且合法的 JSON 结果对象；不要重复已完成的检索与分析步骤。';
+
+export function isTransientModelError(message) {
+  return TRANSIENT_MODEL_ERROR.test(String(message ?? ''));
+}
+
+export function isTruncatedToolOutput(message) {
+  return TRUNCATED_TOOL_OUTPUT.test(String(message ?? ''));
+}
+
+export function classifyTurnError(message) {
+  const text = String(message ?? '');
+  if (TRUNCATED_TOOL_OUTPUT.test(text)) {
+    return {
+      code: 'DSH_OUTPUT_TRUNCATED',
+      message: `模型输出被截断，结果 JSON 不完整：${text.slice(0, 300)}`,
+    };
+  }
+  return { code: 'DSH_TURN_FAILED', message: text };
 }
 
 export class DshRuntime {
@@ -39,11 +67,16 @@ export class DshRuntime {
     maxProcesses,
     maxProcessesPerTenant,
     queueTimeoutMs,
+    modelSettings,
+    dshProfile,
   } = {}) {
     this.name = 'dsh';
     this.dshBin = dshBin ?? path.resolve(process.cwd(), '../dsh-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js');
     this.dshHome = dshHome ?? path.resolve(process.cwd(), '../dsh-runtime/.dsh-home');
     this.cwd = cwd ?? process.cwd();
+    this.dshProfile = dshProfile ?? 'sdk';
+    // 前端配置的模型服务商；null 时完全沿用环境变量
+    this.modelSettings = modelSettings ?? null;
     this.resultRoot = resultRoot ?? process.env.INLOE_RESULT_ROOT ?? path.resolve(process.cwd(), 'data/results');
     this.storageRoot = process.env.INLOE_STORAGE_ROOT ?? path.resolve(process.cwd(), 'data/files');
     // 实测：provider 必须是 deepseek-official；model 取内置目录 deepseek-flash / deepseek-v4-pro
@@ -83,10 +116,12 @@ export class DshRuntime {
   }
 
   async start(ctx) {
+    const startedAt = Date.now();
     const taskId = ctx.task.taskId;
     const tenantId = ctx.task.tenantId ?? 'default';
     // 会话 id 由 INLOE 生成并复用：同一任务重试不会新建会话
     const sessionId = `sess_${taskId}`;
+    const modelPlan = await this.#resolveModelPlan(ctx.task);
 
     const lease = await this.pool.acquire({ taskId, tenantId, timeoutMs: this.#queueBudget(ctx.task) });
     let proc = null;
@@ -97,9 +132,10 @@ export class DshRuntime {
         dshBin: this.dshBin,
         dshHome: this.dshHome,
         cwd: this.cwd,
-        provider: this.provider,
-        model: this.model,
+        provider: modelPlan?.provider ?? this.provider,
+        model: modelPlan?.model ?? this.model,
         startupTimeoutMs: this.startupTimeoutMs,
+        envVars: modelPlan?.env,
         ctx,
       });
       this.pool.attach(taskId, proc);
@@ -113,33 +149,80 @@ export class DshRuntime {
       await proc.prompt(await this.#buildPrompt(ctx.task), 30000);
 
       // 等待本轮结束；期间事件由 session.event 通知实时推送。
-      // 等待上限与任务截止时间对齐，避免本地等待先于任务超时误判。
-      const deadline = ctx.task.timeoutAt ? Date.parse(ctx.task.timeoutAt) : NaN;
-      const waitMs = Number.isFinite(deadline) ? Math.max(1000, deadline - Date.now()) : 120000;
-      try {
-        await proc.waitForSession(waitMs);
-      } catch (err) {
-        const code = ['GW_TASK_TIMEOUT', 'GW_TASK_CANCELLED'].includes(err.code)
-          ? err.code
-          : err.code === 'GW_TURN_WAIT_TIMEOUT'
-            ? 'GW_TASK_TIMEOUT'
-            : err.code ?? 'GW_TURN_WAIT_FAILED';
-        throw Object.assign(new Error(err.message), { code });
-      }
+      // 生产实测：模型服务偶发不可用时 DSH 会以 turn/end(error) 结束，可发 continue 续跑。
+      const maxRetries = intEnv('INLOE_DSH_MODEL_RETRIES', 2);
+      for (let retry = 0; ; retry += 1) {
+        // 等待上限与任务截止时间对齐，避免本地等待先于任务超时误判
+        const deadline = ctx.task.timeoutAt ? Date.parse(ctx.task.timeoutAt) : NaN;
+        const waitMs = Number.isFinite(deadline) ? Math.max(1000, deadline - Date.now()) : 120000;
+        try {
+          await proc.waitForSession(waitMs);
+        } catch (err) {
+          const code = ['GW_TASK_TIMEOUT', 'GW_TASK_CANCELLED'].includes(err.code)
+            ? err.code
+            : err.code === 'GW_TURN_WAIT_TIMEOUT'
+              ? 'GW_TASK_TIMEOUT'
+              : err.code ?? 'GW_TURN_WAIT_FAILED';
+          throw Object.assign(new Error(err.message), { code });
+        }
 
-      if (proc.turnError) throw Object.assign(new Error(proc.turnError), { code: 'DSH_TURN_FAILED' });
+        // 结果已落盘时忽略迟到的轮次错误，避免已完成的分析被判失败
+        if (await this.#loadResult(taskId)) {
+          proc.turnError = null;
+          break;
+        }
+        if (!proc.turnError) break;
+        const message = String(proc.turnError);
+        const truncated = isTruncatedToolOutput(message);
+        // 长结果偶发少写闭合括号：报错自带完整参数原文，先尝试只修复定界符，成功即采用，免去整轮重跑。
+        // 需要 T3 审批的任务不走抢救：工具未真正执行，审批也未发生，不能绕过审批直接采用结果。
+        if (truncated && !ctx.task.approvalRequired) {
+          const salvaged = salvageSubmittedResult(message);
+          if (salvaged) {
+            await ctx.emit?.('AGENT_STEP_STARTED', {
+              step: 'salvage',
+              reason: '结果 JSON 缺闭合括号，已自动修复后采用',
+              repairs: salvaged.repairs,
+              argsLength: salvaged.argsLength,
+              model: proc.model,
+              provider: proc.provider,
+            });
+            proc.salvagedResult = { ...salvaged.result, meta: { ...(salvaged.result.meta ?? {}), recovered: 'salvage' } };
+            proc.turnError = null;
+            break;
+          }
+        }
+        if (retry >= maxRetries || proc.aborted || (!truncated && !isTransientModelError(message))) {
+          const failure = classifyTurnError(message);
+          throw Object.assign(new Error(failure.message), { code: failure.code });
+        }
+        proc.turnError = null;
+        const retryDelayMs = intEnv('INLOE_DSH_RETRY_DELAY_MS', 5000) * (retry === 0 ? 1 : 4);
+        await ctx.emit?.('AGENT_STEP_STARTED', {
+          step: 'retry',
+          retry: retry + 1,
+          maxRetries,
+          delayMs: retryDelayMs,
+          reason: truncated ? '结果 JSON 不完整，要求重新完整提交' : '模型服务临时不可用，自动继续',
+          error: message.length > 300 ? `${message.slice(0, 299)}…` : message,
+          model: proc.model,
+          provider: proc.provider,
+        });
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+        proc.nextTurnNote = truncated ? 'auto-retry-truncated' : 'auto-retry';
+        await proc.prompt(truncated ? TRUNCATED_RETRY_PROMPT : 'continue', 30000);
+      }
 
       // 真实轮次中结果由 inloe_result_submit 工具落盘，网关在轮次结束后读回；
       // 插件树尚未挂载时，退回使用模型最后一条文本回答，避免真实轮次白跑
-      let result = await this.#loadResult(taskId);
+      let result = (await this.#loadResult(taskId)) ?? proc.salvagedResult;
       if (!result && proc.lastAssistantText) {
-        result = {
+        result = parseAnalysisJson(proc.lastAssistantText) ?? {
           taskId,
           agentProfile: ctx.task.agentProfile,
           status: 'succeeded',
           summary: proc.lastAssistantText,
-          clauses: [],
-          generatedBy: { runtime: 'dsh', model: this.model, source: 'assistant-text' },
+          generatedBy: { runtime: 'dsh', model: proc.model, source: 'assistant-text' },
         };
       }
       if (!result) {
@@ -149,6 +232,15 @@ export class DshRuntime {
         );
       }
       result.promptVersion = result.promptVersion ?? PROMPT_VERSION;
+      // 工具提交的结果通常不带运行时元信息，由网关补齐，契约里 generatedBy/model 不依赖模型自觉
+      const meta = result.generatedBy && typeof result.generatedBy === 'object' ? result.generatedBy : {};
+      result.generatedBy = {
+        ...meta,
+        runtime: meta.runtime || 'dsh',
+        model: meta.model || proc.model,
+        provider: meta.provider || proc.provider,
+      };
+      if (result.elapsedMs == null) result.elapsedMs = Date.now() - startedAt;
       await ctx.setResult(result);
       succeeded = true;
       return { sessionId };
@@ -181,8 +273,37 @@ export class DshRuntime {
     }
   }
 
+  /**
+   * 任务级模型解析：数据库配置优先；自定义路由在启动子进程前写入 profile patch。
+   * patch 写入失败时，若本次选中的是需要注册的自定义服务商则直接失败，避免模型悄悄换回官方。
+   */
+  async #resolveModelPlan(task) {
+    if (!this.modelSettings) return null;
+    let plan;
+    try {
+      plan = await this.modelSettings.plan(task);
+    } catch (err) {
+      throw Object.assign(new Error(err.message), { code: err.code ?? 'GW_MODEL_SETTINGS_FAILED' });
+    }
+    if (!plan?.patch?.length) return plan;
+    try {
+      await syncModelPatch({ dshHome: this.dshHome, profile: this.dshProfile, providers: plan.patch });
+    } catch (err) {
+      const customSelected = plan.provider && plan.provider !== 'deepseek-official';
+      if (customSelected) {
+        throw Object.assign(
+          new Error(`模型路由写入 DSH 配置失败：${err.code ?? err.message}`),
+          { code: 'GW_MODEL_PATCH_FAILED' },
+        );
+      }
+      process.stderr.write(`[gateway:model] patch 同步失败（本任务使用官方模型）：${err.code ?? err.message}\n`);
+    }
+    return plan;
+  }
+
   async #buildPrompt(task) {
-    const requirements = task.input?.requirements ?? '解析招标文件并识别资格条件与评分标准';
+    const requirements =
+      task.input?.requirements ?? '完整解析招标文件：项目概况、资格条件（含否决项）、评分办法与分值、废标/合规风险、需澄清问题，并给出原文定位';
     const fileId = task.input?.fileIds?.[0];
     let docText = '';
     if (fileId) {
@@ -196,7 +317,13 @@ export class DshRuntime {
         process.stderr.write(`[gateway] 文件读取被沙箱拒绝 fileId=${fileId} code=${err.code ?? 'UNKNOWN'}\n`);
       }
     }
-    return buildBidReviewPrompt({ task, fileId, docText, requirements });
+    return buildBidReviewPrompt({
+      task,
+      fileId,
+      docText,
+      requirements,
+      checklist: task.input?.checklist ?? null,
+    });
   }
 
   async #loadResult(taskId) {

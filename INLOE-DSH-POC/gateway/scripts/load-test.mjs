@@ -239,6 +239,26 @@ async function main() {
 
   const headersFor = (spec) => ({ 'content-type': 'application/json', 'x-inloe-tenant': spec.tenantId });
 
+  // 真实 DSH 无输入会按规则拒答并落 FAILED，冒烟需先按租户注入一份最小招标片段
+  const realFilesByTenant = new Map();
+  if (REAL_DSH) {
+    for (const spec of TENANT_SPECS.slice(0, TENANTS)) {
+      const seeded = await request(
+        port,
+        'POST',
+        '/internal/files',
+        {
+          filename: '招标文件片段.txt',
+          content:
+            '第二章 资格要求\n2.1 投标人须具备市政公用工程施工总承包一级资质。\n第三章 评标办法\n3.1 技术标采用暗标。\n第四章 合同条款\n4.1 工期 30 日历天，验收后付 90%，质保金 10%。',
+        },
+        headersFor(spec),
+      );
+      if (seeded.status === 201) realFilesByTenant.set(spec.tenantId, [seeded.json.fileId]);
+      else errors.push(`seed ${spec.tenantId} ${seeded.status} ${seeded.json?.error?.code ?? ''}`);
+    }
+  }
+
   async function runOne(index) {
     const spec = TENANT_SPECS[index % TENANTS];
     const headers = headersFor(spec);
@@ -253,7 +273,7 @@ async function main() {
         taskType: 'BID_DOCUMENT_ANALYSIS',
         agentProfile: 'bid-analysis',
         clientRequestId: `req_load_${randomUUID().slice(0, 12)}`,
-        input: { fileIds: [] },
+        input: { fileIds: realFilesByTenant.get(spec.tenantId) ?? [] },
         context: { approvalRequired: false, knowledgeScope: 'project' },
       },
       headers,
@@ -269,6 +289,7 @@ async function main() {
     let cancelAt = null;
     let cancelSent = false;
     let sawRunning = false;
+    const approved = new Set();
 
     const deadline = Date.now() + POLL_TIMEOUT_MS;
     for (;;) {
@@ -284,6 +305,20 @@ async function main() {
         return;
       }
       const task = poll.json;
+      // 真实 DSH 会停在 T3 结果写入审批；压测关注时延与稳定性，自动审批避免轮询空转
+      if (REAL_DSH && task.state === 'WAITING_APPROVAL') {
+        const pending = (task.approvals ?? []).find((a) => !a.resolved && !approved.has(a.approvalId));
+        if (pending) {
+          approved.add(pending.approvalId);
+          await request(
+            port,
+            'POST',
+            `/internal/agent/tasks/${taskId}/approve`,
+            { approvalId: pending.approvalId, decision: 'approve', reviewerId: 'load-test' },
+            headers,
+          );
+        }
+      }
       if (task.state === 'RUNNING') {
         if (firstRunMs == null) firstRunMs = Date.now() - t0;
         if (!sawRunning) sawRunning = true;

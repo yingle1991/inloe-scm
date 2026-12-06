@@ -4,6 +4,7 @@
  *  INLOE_RUNTIME=mock|dsh  运行时选择（默认 mock）
  *  INLOE_DSH_MAX_PROCESSES / INLOE_DSH_MAX_PROCESSES_PER_TENANT  进程池并发上限（默认 8 / 4）
  *  INLOE_DSH_STARTUP_TIMEOUT_MS / INLOE_DSH_QUEUE_TIMEOUT_MS     握手与排队超时（默认 8000 / 30000）
+ *  INLOE_APPROVAL_TIMEOUT_MINUTES  审批超时分钟数（0 关闭，默认 0）
  *  INLOE_STATE_STORE=memory|mysql  任务仓储（默认 memory）
  *  INLOE_REDIS_URL           Redis Pub/Sub 地址；多副本时必填，单副本不配也能回放
  *  INLOE_INSTANCE_ID         副本标识（默认自动生成），用于过滤自身广播与任务归属
@@ -16,6 +17,7 @@
 import createGateway from './server.mjs';
 import MockRuntime from './runtime/mock.mjs';
 import DshRuntime from './runtime/dsh.mjs';
+import { ModelSettings } from './modelSettings.mjs';
 
 const useDsh = process.env.INLOE_RUNTIME === 'dsh';
 const runtime = useDsh
@@ -24,6 +26,8 @@ const runtime = useDsh
       dshHome: process.env.DSH_HOME,
       provider: process.env.DSH_PROVIDER,
       model: process.env.DSH_MODEL,
+      modelSettings: new ModelSettings(),
+      dshProfile: process.env.INLOE_DSH_PROFILE,
     })
   : new MockRuntime({ stepDelayMs: Number(process.env.MOCK_STEP_DELAY_MS ?? 60) });
 
@@ -40,6 +44,7 @@ server.gateway.ready
       console.log(
         `[gateway] recovery scanned=${summary.scanned} skipped=${summary.skipped ?? 0} ` +
           `requeued=${summary.requeued.length} timedOut=${summary.timedOut.length} ` +
+          `approvalWaiting=${summary.approvalWaiting?.length ?? 0} ` +
           `failed=${summary.failed.length} executionsClosed=${summary.executionsClosed} ` +
           `tempFilesRemoved=${summary.tempFilesRemoved}`,
       );

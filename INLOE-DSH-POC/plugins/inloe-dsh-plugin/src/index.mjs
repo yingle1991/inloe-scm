@@ -93,7 +93,7 @@ export function apply(ctx) {
         type: 'object',
         required: true,
         additionalProperties: true,
-        description: '结构化结果：status、summary、clauses[]（条款号/页码/内容/置信度）等',
+        description: '结构化结果：status、summary、overview、qualifications[]、scoring{items[]}、keyTerms[]、risks[]、clarifications[]；每条结论带 evidence（section/page/quote）',
       },
     },
     output: {

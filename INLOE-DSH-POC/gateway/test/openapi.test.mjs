@@ -5,8 +5,9 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { S } from '../src/stateMachine.mjs';
+import { normalizeTenderAnalysis } from '../src/results/tenderAnalysis.mjs';
 
 const SPEC_URL = new URL('../../docs/openapi.json', import.meta.url);
 
@@ -14,32 +15,61 @@ const SPEC_URL = new URL('../../docs/openapi.json', import.meta.url);
 const EXPECTED_OPERATIONS = [
   'get /healthz',
   'get /readyz',
+  'get /metrics',
   'post /internal/files',
   'post /internal/agent/tasks',
   'get /internal/agent/tasks/{taskId}',
   'post /internal/agent/tasks/{taskId}/cancel',
   'post /internal/agent/tasks/{taskId}/approve',
   'get /internal/agent/tasks/{taskId}/events',
+  'get /internal/agent/tasks/{taskId}/thinking',
   'get /internal/agent/sessions/{sessionId}',
   'get /internal/agent/approvals',
   'get /api/auth/me',
   'get /api/auth/csrf',
+  'post /api/auth/login',
   'get /api/tasks',
   'post /api/tasks',
   'get /api/tasks/{taskId}',
+  'get /api/tasks/{taskId}/result',
+  'get /api/tasks/{taskId}/result/coverage.csv',
   'post /api/tasks/{taskId}/approve',
   'post /api/tasks/{taskId}/cancel',
   'get /api/audit',
+  'get /api/audit/export',
   'get /api/approvals',
   'post /api/files/presign',
   'post /api/files/{fileId}/complete',
   'get /api/files/{fileId}',
+  'get /api/annotations',
+  'post /api/annotations',
+  'post /api/annotations/import',
+  'get /api/annotations/{profileId}',
+  'put /api/annotations/{profileId}',
+  'patch /api/annotations/{profileId}/status',
+  'post /api/annotations/{profileId}/default',
+  'delete /api/annotations/{profileId}/default',
+  'get /api/annotations/{profileId}/items',
+  'put /api/annotations/{profileId}/items',
+  'post /api/annotations/{profileId}/publish',
+  'get /api/annotations/{profileId}/versions',
+  'get /api/annotations/{profileId}/versions/{versionNo}',
+  'post /api/annotations/{profileId}/versions/{versionNo}/approve',
+  'post /api/annotations/{profileId}/versions/{versionNo}/reject',
+  'post /api/annotations/{profileId}/versions/{versionNo}/restore',
+  'get /api/annotations/{profileId}/export',
+  'get /api/model-providers',
+  'put /api/model-providers/{providerId}',
+  'delete /api/model-providers/{providerId}',
+  'post /api/model-providers/{providerId}/default',
+  'post /api/model-providers/test',
 ];
 
 const EVENT_TYPES = [
   'TASK_STATE_CHANGED',
   'AGENT_STEP_STARTED',
   'AGENT_STEP_ENDED',
+  'AGENT_THINKING',
   'TOOL_CALL_STARTED',
   'TOOL_CALL_ENDED',
   'APPROVAL_REQUIRED',
@@ -49,11 +79,55 @@ const EVENT_TYPES = [
 ];
 
 const spec = JSON.parse(await readFile(SPEC_URL, 'utf8'));
+const METHODS = ['get', 'post', 'put', 'patch', 'delete'];
 const operations = [];
 for (const [path, item] of Object.entries(spec.paths)) {
   for (const [method, op] of Object.entries(item)) {
-    if (['get', 'post', 'put', 'patch', 'delete'].includes(method)) operations.push({ path, method, op });
+    if (METHODS.includes(method)) operations.push({ path, method, op });
   }
+}
+
+function specRoutes(target) {
+  const routes = [];
+  for (const [path, item] of Object.entries(target.paths)) {
+    for (const method of Object.keys(item)) {
+      if (METHODS.includes(method)) routes.push(`${method} ${path}`);
+    }
+  }
+  return routes.sort();
+}
+
+const normalizePath = (path) => path.replace(/\{[^}]+\}/g, '{}');
+const routeKey = (method, path) => `${method.toLowerCase()} ${normalizePath(path)}`;
+
+// 网关路由：字面量路径 + p.match(/^...$/) 正则路径
+function gatewayRoutes(source) {
+  const routes = new Set();
+  for (const m of source.matchAll(/if \(req\.method === '([A-Z]+)' && p === '([^']+)'\)/g)) {
+    routes.add(routeKey(m[1], m[2]));
+  }
+  for (const m of source.matchAll(/p\.match\(\/\^(.+?)\$\/\);?\s*if \(req\.method === '([A-Z]+)' && m\)/gs)) {
+    const path = m[1].replace(/\\\//g, '/').replace(/\(\[\^\/\]\+\)/g, '{}');
+    routes.add(routeKey(m[2], path));
+  }
+  return routes;
+}
+
+// Java 路由：api 包内类级 @RequestMapping 前缀 + 方法级 @XxxMapping
+async function javaRoutes() {
+  const dir = new URL('../../api/src/main/java/com/inloe/poc/', import.meta.url);
+  const routes = new Set();
+  for (const file of await readdir(dir, { recursive: true })) {
+    if (!file.endsWith('.java')) continue;
+    const source = await readFile(new URL(file, dir), 'utf8');
+    if (!source.includes('@RestController')) continue;
+    const base = source.match(/@RequestMapping\("([^"]*)"\)/)?.[1] ?? '';
+    for (const m of source.matchAll(/@(Get|Post|Put|Delete|Patch)Mapping(?:\(\s*(?:value\s*=\s*)?"([^"]*)"\s*\))?/g)) {
+      const path = `${base}${m[2] ?? ''}`.replace(/\/+/g, '/') || '/';
+      if (path.startsWith('/api')) routes.add(routeKey(m[1], path));
+    }
+  }
+  return routes;
 }
 
 function resolveRef(ref) {
@@ -116,6 +190,7 @@ function collectRefs(node, out = []) {
 test('OpenAPI：文档合法、$ref 可解析、operationId 唯一', () => {
   assert.match(spec.openapi, /^3\.0\.\d+$/);
   assert.ok(spec.info?.title && spec.info?.version);
+  assert.match(spec.info.version, /^1\.\d+\.\d+$/, 'v1 契约版本须为 1.x.y');
   for (const ref of new Set(collectRefs(spec))) {
     assert.doesNotThrow(() => resolveRef(ref), `$ref 不可解析：${ref}`);
   }
@@ -131,9 +206,51 @@ test('OpenAPI：文档合法、$ref 可解析、operationId 唯一', () => {
 });
 
 test('OpenAPI：网关与 Java 路由全覆盖，无未声明残留', () => {
-  const actual = operations.map(({ path, method }) => `${method} ${path}`).sort();
+  assert.deepEqual(specRoutes(spec), [...EXPECTED_OPERATIONS].sort());
+});
+
+test('OpenAPI：契约路由与网关/Java 源码双向一致', async () => {
+  const serverSource = await readFile(new URL('../src/server.mjs', import.meta.url), 'utf8');
+  const declared = new Set([...gatewayRoutes(serverSource), ...(await javaRoutes())]);
+  const contract = new Set(operations.map(({ path, method }) => routeKey(method, path)));
+  const missing = [...contract].filter((key) => !declared.has(key)).sort();
+  const undocumented = [...declared].filter((key) => !contract.has(key)).sort();
+  assert.deepEqual(missing, [], '契约路由在源码中未实现');
+  assert.deepEqual(undocumented, [], '源码路由未写入契约');
+});
+
+test('OpenAPI：错误响应统一为 ErrorResponse', () => {
+  // readyz 的 503 是就绪状态体，不是错误体；healthz/metrics 只有 200（存储异常也以注释暴露）。
+  const exempt = new Set(['get /healthz', 'get /readyz', 'get /metrics']);
+  const problems = [];
+  for (const { path, method, op } of operations) {
+    if (exempt.has(`${method} ${path}`)) continue;
+    const errors = Object.entries(op.responses).filter(([code]) => !code.startsWith('2'));
+    if (!errors.length) {
+      problems.push(`${method} ${path}: 未声明任何错误响应`);
+      continue;
+    }
+    for (const [code, res] of errors) {
+      const response = res.$ref ? resolveRef(res.$ref) : res;
+      const schema = response.content?.['application/json']?.schema;
+      if (schema?.$ref !== '#/components/schemas/ErrorResponse') {
+        problems.push(`${method} ${path} ${code}: 错误体不是 ErrorResponse`);
+      }
+    }
+  }
+  assert.deepEqual(problems, []);
+});
+
+test('OpenAPI：反向验证——删除路由或枚举值必须被发现', () => {
   const expected = [...EXPECTED_OPERATIONS].sort();
-  assert.deepEqual(actual, expected);
+
+  const droppedRoute = structuredClone(spec);
+  delete droppedRoute.paths['/api/approvals'];
+  assert.notDeepEqual(specRoutes(droppedRoute), expected, '删除契约路由未被发现');
+
+  const droppedEnum = structuredClone(spec);
+  droppedEnum.components.schemas.TaskState.enum.pop();
+  assert.notDeepEqual(droppedEnum.components.schemas.TaskState.enum, Object.values(S), '删除状态枚举未被发现');
 });
 
 test('OpenAPI：状态与事件枚举跟实现保持一致', () => {
@@ -172,4 +289,46 @@ test('OpenAPI：示例符合对应 schema', () => {
     }
   }
   assert.deepEqual(errors, []);
+});
+
+test('OpenAPI：TenderAnalysis schema 与归一化输出一致', () => {
+  const task = { taskId: 'task_schema', agentProfile: 'bid-analysis' };
+  const samples = [
+    normalizeTenderAnalysis({
+      status: 'succeeded',
+      summary: '解析完成',
+      overview: { projectName: '示例项目', locations: ['天津市', '北京市'] },
+      qualifications: [
+        {
+          id: 'Q1',
+          category: '资质',
+          requirement: '具备独立法人资格',
+          mandatory: '是',
+          disqualifying: 1,
+          confidence: '高可信',
+          evidence: { section: '2.5.3.1', page: 1, quote: '任意一项不合格的投标文件，为无效投标' },
+        },
+      ],
+      scoring: {
+        method: '综合评分法',
+        totalScore: '100 分',
+        priceWeight: 30,
+        items: [{ category: '技术标', item: '税源地', maxScore: '10分', criteria: '当地缴纳个税' }],
+      },
+      keyTerms: [{ term: '付款方式', value: '按季度结算' }],
+      risks: [{ type: '废标', description: '资格审查不合格', consequence: '投标无效', confidence: 0.9 }],
+      clarifications: [{ question: '是否可按季度结算', reason: '原文指向合同附件' }],
+      clauses: [{ clause: '2.1', content: '旧版条款' }],
+      promptVersion: 'bid-review/v2',
+      generatedBy: { runtime: 'mock', model: '', template: 'tender-analysis/v1' },
+      elapsedMs: 12,
+    }, { task }),
+    normalizeTenderAnalysis({ status: 'failed', errorCode: 'DSH_TURN_FAILED' }, { task }),
+  ];
+
+  for (const [i, sample] of samples.entries()) {
+    const errors = [];
+    validate(spec.components.schemas.TenderAnalysis, sample, `sample[${i}]`, errors);
+    assert.deepEqual(errors, []);
+  }
 });

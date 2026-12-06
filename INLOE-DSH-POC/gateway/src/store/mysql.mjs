@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { assertTransition, isTerminal } from '../stateMachine.mjs';
 import { GatewayError } from '../errors.mjs';
 import { eventIdFor } from '../events.mjs';
@@ -42,8 +43,11 @@ function mapTask(row) {
     approvalRequired: Boolean(row.approval_required),
     toolAllowlist: parseJson(row.tool_allowlist) ?? [],
     knowledgeScope: row.knowledge_scope,
+    modelProviderId: row.model_provider_id ?? null,
+    modelName: row.model_name ?? null,
     deadlineAt: toIso(row.deadline_at),
     timeoutAt: toIso(row.timeout_at),
+    approvalTimeoutAt: toIso(row.approval_timeout_at),
     toolCallCount: row.tool_call_count,
     input: parseJson(row.input) ?? {},
     result: parseJson(row.result),
@@ -169,10 +173,11 @@ export class MySqlTaskRepository {
       await conn.execute(
         `INSERT INTO gw_task
           (task_id, tenant_id, project_id, task_type, agent_profile, client_request_id, created_by, state,
-           state_changed_at, approval_required, tool_allowlist, knowledge_scope, deadline_at,
-           timeout_at, tool_call_count, input, result, error_code, session_ref,
+           state_changed_at, approval_required, tool_allowlist, knowledge_scope, model_provider_id,
+           model_name, deadline_at,
+           timeout_at, approval_timeout_at, tool_call_count, input, result, error_code, session_ref,
            owner_instance_id, owner_heartbeat_at, version)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
         [
           task.taskId,
           task.tenantId,
@@ -186,8 +191,11 @@ export class MySqlTaskRepository {
           task.approvalRequired ? 1 : 0,
           JSON.stringify(task.toolAllowlist ?? []),
           task.knowledgeScope,
+          task.modelProviderId ?? null,
+          task.modelName ?? null,
           toSqlDate(task.deadlineAt),
           toSqlDate(task.timeoutAt),
+          toSqlDate(task.approvalTimeoutAt),
           task.toolCallCount ?? 0,
           JSON.stringify(task.input ?? {}),
           task.result == null ? null : JSON.stringify(task.result),
@@ -255,7 +263,7 @@ export class MySqlTaskRepository {
       const [result] = await conn.execute(
         `UPDATE gw_task
             SET state = ?, state_changed_at = ?, error_code = ?, session_ref = ?, timeout_at = ?,
-                tool_call_count = ?, result = ?, deadline_at = ?, version = version + 1
+                approval_timeout_at = ?, tool_call_count = ?, result = ?, deadline_at = ?, version = version + 1
           WHERE task_id = ? AND version = ?`,
         [
           to,
@@ -263,6 +271,7 @@ export class MySqlTaskRepository {
           next.errorCode ?? null,
           next.sessionRef ?? null,
           toSqlDate(next.timeoutAt),
+          toSqlDate(next.approvalTimeoutAt),
           next.toolCallCount ?? 0,
           next.result == null ? null : JSON.stringify(next.result),
           toSqlDate(next.deadlineAt),
@@ -339,6 +348,35 @@ export class MySqlTaskRepository {
     ]);
     if (result.affectedRows === 0) throw new GatewayError('GW_TASK_NOT_FOUND', 404, `任务不存在：${taskId}`);
     return this.getTask(taskId);
+  }
+
+  async setApprovalTimeoutAt(taskId, approvalTimeoutAt) {
+    const pool = await this.#pool();
+    const [result] = await pool.execute('UPDATE gw_task SET approval_timeout_at = ? WHERE task_id = ?', [
+      toSqlDate(approvalTimeoutAt),
+      taskId,
+    ]);
+    if (result.affectedRows === 0) throw new GatewayError('GW_TASK_NOT_FOUND', 404, `任务不存在：${taskId}`);
+    return this.getTask(taskId);
+  }
+
+  async recordAudit({ tenantId, actor, actorType, action, object, detail } = {}) {
+    const pool = await this.#pool();
+    const auditId = `aud_${randomUUID().replace(/-/g, '').slice(0, 22)}`;
+    await pool.execute(
+      `INSERT INTO sys_audit_log (audit_id, tenant_id, actor, actor_type, action, object, detail)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        auditId,
+        tenantId,
+        actor ?? 'SYSTEM',
+        actorType ?? 'SYSTEM',
+        action,
+        object,
+        detail == null ? null : JSON.stringify(detail),
+      ],
+    );
+    return auditId;
   }
 
   async incrementToolCall(taskId) {

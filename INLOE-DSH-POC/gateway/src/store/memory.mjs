@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { assertTransition, isTerminal } from '../stateMachine.mjs';
 import { GatewayError } from '../errors.mjs';
 import { eventIdFor } from '../events.mjs';
@@ -11,6 +12,7 @@ export class MemoryTaskRepository {
     this.requests = new Map();
     this.events = new Map();
     this.executions = new Map();
+    this.audits = [];
   }
 
   #requestKey(tenantId, clientRequestId) {
@@ -93,6 +95,27 @@ export class MemoryTaskRepository {
     const task = this.#raw(taskId);
     task.timeoutAt = timeoutAt;
     return clone(task);
+  }
+
+  async setApprovalTimeoutAt(taskId, approvalTimeoutAt) {
+    const task = this.#raw(taskId);
+    task.approvalTimeoutAt = approvalTimeoutAt;
+    return clone(task);
+  }
+
+  async recordAudit({ tenantId, actor, actorType, action, object, detail } = {}) {
+    const audit = {
+      auditId: `aud_${randomUUID().replace(/-/g, '').slice(0, 22)}`,
+      tenantId,
+      actor,
+      actorType,
+      action,
+      object,
+      detail: clone(detail ?? {}),
+      at: this.now().toISOString(),
+    };
+    this.audits.push(audit);
+    return clone(audit);
   }
 
   async incrementToolCall(taskId) {

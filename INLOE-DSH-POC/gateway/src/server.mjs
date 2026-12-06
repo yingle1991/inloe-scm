@@ -6,7 +6,7 @@
 import http from 'node:http';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
-import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { TaskStore } from './tasks.mjs';
 import { GatewayError } from './errors.mjs';
 import { createTaskRepository } from './store/index.mjs';
@@ -15,8 +15,10 @@ import { RedisBroadcaster } from './broadcast/redis.mjs';
 import { S, isTerminal } from './stateMachine.mjs';
 import { assertTenant, assertProject, resolveToolAllowlist, assertAgentProfile } from './auth.mjs';
 import { parseApprovalQuery, encodeCursor } from './approvals.mjs';
+import { normalizeTenderAnalysis } from './results/tenderAnalysis.mjs';
 import { LIMITS } from '../../plugins/inloe-demo-plugin/src/sandbox.mjs';
 import { loadScopeForTask, validateTaskFiles, writeFileOwner, writeScopeForTask } from './scope.mjs';
+import { normalizeChecklistInput } from './checklist.mjs';
 
 // JSON 承载文件文本，按 10MB 文件转义后约 2 倍预留
 const JSON_LIMIT = 32 * 1024 * 1024;
@@ -45,6 +47,76 @@ function isDbUnavailable(err) {
 function positiveInt(value, fallback) {
   const n = Number(value);
   return Number.isInteger(n) && n > 0 ? n : fallback;
+}
+
+function nonNegativeNumber(value, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+// 探针/指标输出的标签值只允许安全字符，避免注入换行或引号破坏文本格式
+const SAFE_LABEL = /^[A-Za-z0-9_.-]{1,64}$/;
+
+function safeLabel(value) {
+  return typeof value === 'string' && SAFE_LABEL.test(value) ? value : 'UNKNOWN';
+}
+
+function countTasksByState(tasks) {
+  const counts = {};
+  for (const task of tasks) {
+    const state = safeLabel(task?.state);
+    counts[state] = (counts[state] ?? 0) + 1;
+  }
+  return counts;
+}
+
+// 最老 QUEUED 任务距今秒数；优先 createdAt，缺失时退回 stateChangedAt
+function oldestQueuedAgeSeconds(tasks, now = Date.now()) {
+  let oldest = null;
+  for (const task of tasks) {
+    if (task?.state !== S.QUEUED) continue;
+    for (const raw of [task.createdAt, task.stateChangedAt]) {
+      const at = raw ? Date.parse(raw) : NaN;
+      if (!Number.isFinite(at)) continue;
+      if (oldest == null || at < oldest) oldest = at;
+      break;
+    }
+  }
+  if (oldest == null) return null;
+  return Math.max(0, Math.floor((now - oldest) / 1000));
+}
+
+function renderMetrics({ draining, taskStates, storeError = null, processes, toolCalls = 0 }) {
+  const lines = [
+    '# HELP gw_up Gateway process liveness',
+    '# TYPE gw_up gauge',
+    'gw_up 1',
+    '# HELP gw_draining Gateway draining flag',
+    '# TYPE gw_draining gauge',
+    `gw_draining ${draining ? 1 : 0}`,
+    '# HELP gw_tasks_total Tasks projected by state',
+    '# TYPE gw_tasks_total gauge',
+  ];
+  if (storeError) {
+    lines.push(`# store_error: ${String(storeError).replace(/[^A-Za-z0-9_.:-]/g, '_')}`);
+  } else {
+    for (const state of Object.keys(taskStates).sort()) {
+      lines.push(`gw_tasks_total{state="${state}"} ${taskStates[state]}`);
+    }
+  }
+  lines.push(
+    '# HELP gw_processes Runtime process pool',
+    '# TYPE gw_processes gauge',
+    `gw_processes{kind="active"} ${processes.active}`,
+    `gw_processes{kind="queued"} ${processes.queued}`,
+  );
+  if (processes.max != null) lines.push(`gw_processes{kind="max"} ${processes.max}`);
+  lines.push(
+    '# HELP gw_tool_calls_total Sum of tool call counts',
+    '# TYPE gw_tool_calls_total counter',
+    `gw_tool_calls_total ${toolCalls}`,
+  );
+  return `${lines.join('\n')}\n`;
 }
 
 function readBody(req) {
@@ -94,6 +166,7 @@ export function createGateway({
   ownersRoot = process.env.INLOE_FILE_OWNER_ROOT ?? path.resolve(process.cwd(), 'data/file-owners'),
   scopeRoot = process.env.INLOE_SCOPE_ROOT ?? path.resolve(process.cwd(), 'data/scopes'),
   taskTimeoutMs = positiveInt(process.env.INLOE_TASK_TIMEOUT_MS, 300000),
+  approvalTimeoutMinutes = nonNegativeNumber(process.env.INLOE_APPROVAL_TIMEOUT_MINUTES, 0),
   maxActiveTasksPerTenant = positiveInt(process.env.INLOE_MAX_ACTIVE_TASKS_PER_TENANT, 4),
   maxToolCallsPerTask = positiveInt(process.env.INLOE_MAX_TOOL_CALLS_PER_TASK, 16),
   maxDeadlineMs = positiveInt(process.env.INLOE_MAX_DEADLINE_MS, DAY_MS),
@@ -117,12 +190,25 @@ export function createGateway({
     broadcaster: eventBroadcaster,
     instanceId: busInstanceId,
   });
+  const approvalTimeoutMs = Math.max(0, Math.round(approvalTimeoutMinutes * 60000));
   const taskTimeouts = new Map();
+  const approvalTimeouts = new Map();
   const taskExecutions = new Map();
   const store = new TaskStore({
     bus,
     repository: taskRepository,
     async onTransition(task, _from, to) {
+      const approvalTimer = approvalTimeouts.get(task.taskId);
+      if (approvalTimer) clearTimeout(approvalTimer);
+      approvalTimeouts.delete(task.taskId);
+      if (to !== S.WAITING_APPROVAL && (task.approvalTimeoutAt || approvalTimer)) {
+        try {
+          await store.setApprovalTimeoutAt(task.taskId, null);
+          task.approvalTimeoutAt = null;
+        } catch (err) {
+          console.error('[gateway] clearApprovalTimeoutAt', err.code ?? err.message);
+        }
+      }
       if (!isTerminal(to)) return;
       const timer = taskTimeouts.get(task.taskId);
       if (timer) clearTimeout(timer);
@@ -237,21 +323,23 @@ export function createGateway({
 
   // 超时/取消时统一处理未决审批：先落库为拒绝，返回唤醒函数。
   // 唤醒必须等终态落库后再执行，否则运行时可能抢先写入失败结果，导致终态迁移非法。
-  async function rejectPendingApprovals(task, reason) {
+  async function rejectPendingApprovals(task, reason, reviewerId = 'system') {
     const notify = [];
+    const rejectedApprovalIds = [];
     for (const approval of task.approvals) {
       if (approval.resolved) continue;
-      await store.resolveApproval(task.taskId, {
+      const { replayed } = await store.resolveApproval(task.taskId, {
         approvalId: approval.approvalId,
         decision: 'reject',
-        reviewerId: 'system',
+        reviewerId,
         reason,
       });
+      if (!replayed) rejectedApprovalIds.push(approval.approvalId);
       const resolver = pendingApprovals.get(approval.approvalId);
       pendingApprovals.delete(approval.approvalId);
-      if (resolver) notify.push(() => resolver({ decision: 'reject', reviewerId: 'system', reason }));
+      if (resolver) notify.push(() => resolver({ decision: 'reject', reviewerId, reason }));
     }
-    return notify;
+    return { notify, rejected: rejectedApprovalIds.length, rejectedApprovalIds };
   }
 
   // 恢复时沿用落库的 timeout_at，避免重启把截止时间重新往后推
@@ -283,12 +371,98 @@ export function createGateway({
     if (!task || isTerminal(task.state)) return;
     if (![S.QUEUED, S.RUNNING, S.WAITING_APPROVAL].includes(task.state)) return;
 
-    const notify = await rejectPendingApprovals(task, '任务超时，自动拒绝');
+    const { notify } = await rejectPendingApprovals(task, '任务超时，自动拒绝');
 
     await store.transition(taskId, S.TIMEOUT, { errorCode: 'GW_TASK_TIMEOUT' });
     await store.emit(taskId, 'ERROR_RAISED', { code: 'GW_TASK_TIMEOUT', message: `任务超过截止时间 ${task.timeoutAt}` });
     for (const fn of notify) fn();
     // 排队中的任务还没有 sessionRef，按 taskId 让进程池出队/终止；旧运行时退化为会话级取消
+    if (runtime.cancelTask) runtime.cancelTask(taskId, 'timeout');
+    else if (task.sessionRef) runtime.cancel?.(task.sessionRef, 'timeout');
+  }
+
+  function computeApprovalTimeoutAt(task, requestedAt) {
+    const requested = Date.parse(requestedAt);
+    if (!Number.isFinite(requested)) return null;
+    const approvalAt = requested + approvalTimeoutMs;
+    const taskAt = task.timeoutAt ? Date.parse(task.timeoutAt) : NaN;
+    return Number.isFinite(taskAt) ? Math.min(taskAt, approvalAt) : approvalAt;
+  }
+
+  // 进入 WAITING_APPROVAL 后按 min(task.timeout_at, requested_at + N) 计时；
+  // 重启恢复只用已落库时间，缺省时也按原 requested_at 推算，不以重启时刻重新计时。
+  async function armApprovalTimeout(task, { requestedAt = null, timeoutAt = null } = {}) {
+    if (approvalTimeoutMs <= 0) return task;
+    if (approvalTimeouts.has(task.taskId)) return task;
+
+    let at = timeoutAt ? Date.parse(timeoutAt) : (task.approvalTimeoutAt ? Date.parse(task.approvalTimeoutAt) : NaN);
+    if (!Number.isFinite(at)) {
+      const unresolved = (task.approvals ?? []).filter((a) => !a.resolved);
+      const fallbackRequested = requestedAt ?? unresolved.at(-1)?.requestedAt ?? null;
+      if (!fallbackRequested) return task;
+      at = computeApprovalTimeoutAt(task, fallbackRequested);
+      if (!Number.isFinite(at)) return task;
+    }
+
+    const iso = new Date(at).toISOString();
+    const saved = await store.setApprovalTimeoutAt(task.taskId, iso);
+    task.approvalTimeoutAt = saved.approvalTimeoutAt ?? iso;
+    const timer = setTimeout(() => {
+      onApprovalTimeout(task.taskId).catch((err) => console.error('[gateway] approval timeout handler', err.code ?? err.message));
+    }, Math.max(0, at - Date.now()));
+    timer.unref?.();
+    approvalTimeouts.set(task.taskId, timer);
+    return task;
+  }
+
+  async function onApprovalTimeout(taskId) {
+    const timer = approvalTimeouts.get(taskId);
+    if (timer) clearTimeout(timer);
+    approvalTimeouts.delete(taskId);
+    const task = await store.get(taskId);
+    if (!task || isTerminal(task.state) || task.state !== S.WAITING_APPROVAL) return;
+    if (!task.approvals.some((a) => !a.resolved)) return;
+
+    const { notify, rejected, rejectedApprovalIds } = await rejectPendingApprovals(
+      task,
+      'APPROVAL_TIMEOUT',
+      'SYSTEM',
+    );
+    // 人工审批先到：审批已处理完毕，超时让位，不再改写任务状态
+    if (rejected === 0) return;
+
+    try {
+      await store.transition(taskId, S.TIMEOUT, { errorCode: 'GW_APPROVAL_TIMEOUT' });
+    } catch (err) {
+      if (['GW_STATE_CONFLICT', 'GW_TASK_TERMINAL'].includes(err.code)) return;
+      throw err;
+    }
+    await store.emit(taskId, 'ERROR_RAISED', {
+      code: 'GW_APPROVAL_TIMEOUT',
+      message: `审批超过 ${approvalTimeoutMinutes} 分钟未处理，已自动拒绝`,
+      approvalTimeoutAt: task.approvalTimeoutAt,
+    });
+    try {
+      await store.recordAudit({
+        tenantId: task.tenantId,
+        actor: 'SYSTEM',
+        actorType: 'SYSTEM',
+        action: 'APPROVAL_TIMEOUT',
+        object: taskId,
+        detail: {
+          previousState: task.state,
+          state: S.TIMEOUT,
+          errorCode: 'GW_APPROVAL_TIMEOUT',
+          approvalIds: rejectedApprovalIds,
+          approvalTimeoutAt: task.approvalTimeoutAt,
+          taskTimeoutAt: task.timeoutAt,
+          timeoutMinutes: approvalTimeoutMinutes,
+        },
+      });
+    } catch (err) {
+      console.error('[gateway] approval timeout audit', err.code ?? err.message);
+    }
+    for (const fn of notify) fn();
     if (runtime.cancelTask) runtime.cancelTask(taskId, 'timeout');
     else if (task.sessionRef) runtime.cancel?.(task.sessionRef, 'timeout');
   }
@@ -303,6 +477,22 @@ export function createGateway({
       throw new GatewayError('GW_INVALID_DEADLINE', 400, `deadlineAt 超出上限 ${maxDeadlineMs}ms`);
     }
     return new Date(ts).toISOString();
+  }
+
+  function normalizeModelProviderId(raw) {
+    if (raw == null || raw === '') return null;
+    if (typeof raw !== 'string' || !/^[a-z0-9][a-z0-9_-]{1,31}$/.test(raw)) {
+      throw new GatewayError('GW_BAD_REQUEST', 400, 'modelProviderId 格式非法');
+    }
+    return raw;
+  }
+
+  function normalizeModelName(raw) {
+    if (raw == null || raw === '') return null;
+    if (typeof raw !== 'string' || raw.trim().length === 0 || raw.trim().length > 64) {
+      throw new GatewayError('GW_BAD_REQUEST', 400, 'model 名称非法');
+    }
+    return raw.trim();
   }
 
   // 真实 DSH 在会话建立时回调 onSessionStart；mock 不回调，由 runTask 兜底，保证执行记录不缺失
@@ -325,10 +515,43 @@ export function createGateway({
     }
   }
 
+  // 思考全文只落任务结果目录（POC 为 /tmp），事件表只记元信息
+  const MAX_THINKING_TEXT = 500_000;
+  const MAX_THINKING_ENTRIES = 200;
+
+  async function appendThinking(taskId, record) {
+    const file = path.join(resultRoot, `${path.basename(taskId)}.thinking.json`);
+    let entries = [];
+    try {
+      const parsed = JSON.parse(await readFile(file, 'utf8'));
+      if (Array.isArray(parsed?.entries)) entries = parsed.entries;
+    } catch (err) {
+      if (err.code !== 'ENOENT') console.error('[gateway] read thinking', err.code ?? err.message);
+    }
+    const text = String(record?.text ?? '');
+    entries.push({
+      turn: record?.turn ?? null,
+      step: record?.step ?? null,
+      source: record?.source ?? null,
+      chars: text.length,
+      durationMs: record?.durationMs ?? null,
+      at: new Date().toISOString(),
+      text: text.length > MAX_THINKING_TEXT ? text.slice(0, MAX_THINKING_TEXT) : text,
+    });
+    while (entries.length > MAX_THINKING_ENTRIES) entries.shift();
+    await mkdir(resultRoot, { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    await writeFile(tmp, JSON.stringify({ taskId: path.basename(taskId), entries }), 'utf8');
+    await rename(tmp, file);
+  }
+
   const ctxFor = (task) => ({
     task,
     emit(type, payload) {
       return store.emit(task.taskId, type, payload);
+    },
+    async saveThinking(record) {
+      return appendThinking(task.taskId, record);
     },
     async tool(name, args) {
       // 审批可能由另一条 HTTP 请求完成；调用工具前刷新任务，避免用旧 approvals 快照误拒 T3
@@ -381,22 +604,47 @@ export function createGateway({
         throw new GatewayError('GW_TASK_TERMINAL', 409, `任务已进入终态 ${current.state}，拒绝新的审批请求`);
       }
       const approvalId = `apr_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+      const requestedAt = new Date().toISOString();
+      // 任务未开启审批：T3 写入自动放行，仍完整记录 REQUIRED/RESOLVED 事件供审计，且不改任务状态
+      if (current.approvalRequired !== true) {
+        const stored = await store.addApproval(task.taskId, {
+          approvalId,
+          tool,
+          level,
+          reason: `${reason}（任务未开启审批，自动放行）`,
+          requestedAt,
+          resolved: false,
+        });
+        task.approvals.push(stored);
+        const { approval } = await store.resolveApproval(task.taskId, {
+          approvalId,
+          decision: 'approve',
+          reviewerId: 'system',
+          reason: '任务未开启审批，自动放行 T3 写入',
+        });
+        Object.assign(stored, approval ?? {});
+        return { approvalId, promise: Promise.resolve({ decision: 'approve', reviewerId: 'system', reason: 'auto-approved' }) };
+      }
       const promise = new Promise((resolve) => pendingApprovals.set(approvalId, resolve));
       const approval = await store.addApproval(task.taskId, {
         approvalId,
         tool,
         level,
         reason,
-        requestedAt: new Date().toISOString(),
+        requestedAt,
         resolved: false,
       });
       task.approvals.push(approval);
       const updated = await store.transition(task.taskId, S.WAITING_APPROVAL);
       Object.assign(task, updated);
+      task.timeoutAt = updated.timeoutAt ?? task.timeoutAt;
+      // 新一轮审批按本次 requestedAt 重新计算，不复用上一轮已清理的旧时间
+      task.approvalTimeoutAt = null;
+      await armApprovalTimeout(task, { requestedAt });
       return { approvalId, promise };
     },
     async setResult(result) {
-      return store.setResult(task.taskId, result);
+      return store.setResult(task.taskId, normalizeTenderAnalysis(result, { task }));
     },
     async setSessionRef(ref) {
       return store.setSessionRef(task.taskId, ref);
@@ -536,6 +784,36 @@ export function createGateway({
         return;
       }
 
+      if (task.state === S.WAITING_APPROVAL && approvalTimeoutMs > 0) {
+        const unresolved = task.approvals.filter((a) => !a.resolved);
+        if (unresolved.length > 0) {
+          // 优先沿用落库时间；老任务没有该字段时按原审批请求时间补算一次，不使用重启时刻
+          let approvalTimeoutAt = task.approvalTimeoutAt;
+          if (!approvalTimeoutAt) {
+            const computed = computeApprovalTimeoutAt(task, unresolved.at(-1).requestedAt);
+            approvalTimeoutAt = computed == null ? null : new Date(computed).toISOString();
+          }
+          if (approvalTimeoutAt) {
+            if (Date.parse(approvalTimeoutAt) <= Date.now()) {
+              await onApprovalTimeout(task.taskId);
+              summary.timedOut.push(task.taskId);
+              return;
+            }
+            // 审批恢复后若人工放行，任务仍需任务级超时兜底，不能因重启丢失定时器
+            await armTaskTimeout(task);
+            await armApprovalTimeout(task, { timeoutAt: approvalTimeoutAt });
+            await store.emit(task.taskId, 'TASK_STATE_CHANGED', {
+              from: task.state,
+              to: task.state,
+              recovered: true,
+              reason: 'APPROVAL_TIMEOUT_REARMED',
+            });
+            summary.approvalWaiting.push(task.taskId);
+            return;
+          }
+        }
+      }
+
       if (task.state === S.WAITING_APPROVAL) {
         for (const approval of task.approvals) {
           if (approval.resolved) continue;
@@ -566,6 +844,7 @@ export function createGateway({
       skipped: 0,
       requeued: [],
       timedOut: [],
+      approvalWaiting: [],
       failed: [],
       executionsClosed: 0,
       tempFilesRemoved: 0,
@@ -600,6 +879,7 @@ export function createGateway({
       skipped: 0,
       requeued: [],
       timedOut: [],
+      approvalWaiting: [],
       failed: [],
       executionsClosed: 0,
       tempFilesRemoved: 0,
@@ -689,9 +969,15 @@ export function createGateway({
       if (req.method === 'GET' && p === '/healthz') {
         // 存活探针不依赖 MySQL：数据库故障时由 /readyz 摘流，避免重启所有 Pod
         let tasks = null;
+        let taskStates = {};
+        let queuedOldestAgeSeconds = null;
         let dbError = null;
         try {
-          tasks = (await store.list()).length;
+          // 一次 list 同时服务计数与排队时长，避免探针产生额外 DB 往返
+          const list = await store.list();
+          tasks = list.length;
+          taskStates = countTasksByState(list);
+          queuedOldestAgeSeconds = oldestQueuedAgeSeconds(list);
         } catch (err) {
           dbError = err.code ?? err.message;
         }
@@ -703,9 +989,35 @@ export function createGateway({
           stateStore: stateStoreName,
           draining,
           tasks,
+          taskStates,
+          queuedOldestAgeSeconds,
           dbError,
           processes: runtimeProcesses(),
         });
+      }
+
+      // Prometheus 文本指标：与 /healthz 一样不鉴权，供监控探针采集
+      if (req.method === 'GET' && p === '/metrics') {
+        let taskStates = {};
+        let toolCalls = 0;
+        let storeError = null;
+        try {
+          const list = await store.list();
+          taskStates = countTasksByState(list);
+          for (const task of list) {
+            const n = Number(task?.toolCallCount);
+            if (Number.isFinite(n) && n > 0) toolCalls += n;
+          }
+        } catch (err) {
+          // 状态存储故障时仍返回 200，只暴露错误码，避免探针把网关判死
+          storeError = err.code ?? err.message;
+          taskStates = {};
+          toolCalls = 0;
+        }
+        const processes = runtimeProcesses() ?? { active: 0, queued: 0, max: null };
+        const body = renderMetrics({ draining, taskStates, storeError, processes, toolCalls });
+        res.writeHead(200, { 'content-type': 'text/plain; version=0.0.4; charset=utf-8' });
+        return res.end(body);
       }
 
       if (req.method === 'GET' && p === '/readyz') {
@@ -785,6 +1097,9 @@ export function createGateway({
         const willReplay = Boolean(existing);
         const input = body.input ?? {};
         const deadlineAt = willReplay ? null : resolveDeadlineAt(body.context?.deadlineAt);
+        const checklist = willReplay ? null : normalizeChecklistInput(body.context?.checklist);
+        const modelProviderId = willReplay ? null : normalizeModelProviderId(body.context?.modelProviderId);
+        const modelName = willReplay ? null : normalizeModelName(body.context?.model);
         const fileIds = willReplay
           ? (input.fileIds ?? [])
           : await validateTaskFiles({
@@ -809,8 +1124,8 @@ export function createGateway({
         let { task, replayed } = await store.create({
           ...body,
           createdBy,
-          input: { ...input, fileIds },
-          context: { ...(body.context ?? {}), toolAllowlist: allowlist, deadlineAt },
+          input: { ...input, fileIds, ...(checklist ? { checklist } : {}) },
+          context: { ...(body.context ?? {}), toolAllowlist: allowlist, deadlineAt, modelProviderId, model: modelName },
         });
         if (!replayed) {
           taskScopes.set(task.taskId, await writeScopeForTask({ task, fileIds, scopeRoot }));
@@ -865,11 +1180,29 @@ export function createGateway({
           sessionRef: task.sessionRef,
           deadlineAt: task.deadlineAt,
           timeoutAt: task.timeoutAt,
+          approvalTimeoutAt: task.approvalTimeoutAt ?? null,
           toolCallCount: task.toolCallCount,
           errorCode: task.errorCode,
           result: task.result,
           lastEventId: `evt_${task.taskId}_${String(lastSeq).padStart(6, '0')}`,
         });
+      }
+
+      m = p.match(/^\/internal\/agent\/tasks\/([^/]+)\/thinking$/);
+      if (req.method === 'GET' && m) {
+        const task = await store.get(m[1]);
+        const callerTenant = req.headers['x-inloe-tenant'];
+        if (callerTenant) assertTenant(callerTenant, task.tenantId);
+        let entries = [];
+        try {
+          const parsed = JSON.parse(
+            await readFile(path.join(resultRoot, `${path.basename(task.taskId)}.thinking.json`), 'utf8'),
+          );
+          if (Array.isArray(parsed?.entries)) entries = parsed.entries;
+        } catch (err) {
+          if (err.code !== 'ENOENT') throw err;
+        }
+        return send(res, 200, { taskId: task.taskId, entries });
       }
 
       m = p.match(/^\/internal\/agent\/tasks\/([^/]+)\/events$/);
@@ -929,7 +1262,7 @@ export function createGateway({
         const remoteOwner = !isTerminal(task.state) && ownedElsewhere(task);
         if (!isTerminal(task.state)) {
           // 先自动拒绝未决审批，终态落库后再唤醒运行时侧等待，避免被失败结果抢先
-          const notify = await rejectPendingApprovals(task, '任务取消，自动拒绝');
+          const { notify } = await rejectPendingApprovals(task, '任务取消，自动拒绝');
           try {
             task = await store.transition(task.taskId, S.CANCELLED);
           } catch (err) {
@@ -966,7 +1299,8 @@ export function createGateway({
         // 幂等：已处理过的审批直接回放结果
         const existing = task.approvals.find((a) => a.approvalId === body.approvalId);
         if (existing?.resolved) {
-          return send(res, 200, { taskId: task.taskId, state: task.state, replayed: true });
+          const latest = await store.get(task.taskId);
+          return send(res, 200, { taskId: task.taskId, state: latest.state, replayed: true });
         }
         // 取消/超时与审批并发时，终态已落库：拒绝迟到的批准，禁止把任务迁出终态
         if (isTerminal(task.state)) {
@@ -975,7 +1309,8 @@ export function createGateway({
         const remoteOwner = ownedElsewhere(task);
         const resolved = await store.resolveApproval(task.taskId, body);
         if (resolved.replayed) {
-          return send(res, 200, { taskId: task.taskId, state: task.state, replayed: true });
+          const latest = await store.get(task.taskId);
+          return send(res, 200, { taskId: task.taskId, state: latest.state, replayed: true });
         }
         const resolver = pendingApprovals.get(body.approvalId);
         pendingApprovals.delete(body.approvalId);

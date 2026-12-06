@@ -1,0 +1,172 @@
+/**
+ * 模型服务临时不可用自动续跑：turn/end(error) 且信息属可重试类型时，
+ * 运行时发 continue 续跑同一会话，最终结果照常提交；事件流中出现 retry 步骤。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { DshRuntime, classifyTurnError, isTransientModelError } from '../src/runtime/dsh.mjs';
+
+const FIXTURE = path.join(import.meta.dirname, 'fixtures', 'fake-dsh.mjs');
+const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function settle(promise) {
+  return promise.then(
+    (value) => ({ ok: true, value }),
+    (error) => ({ ok: false, error }),
+  );
+}
+
+function makeCtx(taskId) {
+  const ctx = {
+    task: {
+      taskId,
+      tenantId: 'tenant_001',
+      projectId: 'project_001',
+      taskType: 'BID_DOCUMENT_ANALYSIS',
+      agentProfile: 'bid-analysis',
+      input: { fileIds: [] },
+      timeoutAt: new Date(Date.now() + 60_000).toISOString(),
+    },
+    emitted: [],
+    result: null,
+    emit(type, payload) {
+      ctx.emitted.push({ type, payload });
+    },
+    awaitApproval() {
+      throw new Error('测试不处理审批');
+    },
+    async setResult(result) {
+      ctx.result = result;
+    },
+  };
+  return ctx;
+}
+
+test('isTransientModelError 能识别上游 5xx/限流，忽略业务错误', () => {
+  assert.equal(
+    isTransientModelError(
+      'Service temporarily unavailable. Please check your API key or contact support. Model: deepseek-v4-flash-0731.',
+    ),
+    true,
+  );
+  assert.equal(isTransientModelError('Rate limit exceeded (429)'), true);
+  assert.equal(isTransientModelError('upstream returned 503'), true);
+  assert.equal(isTransientModelError('文件格式不支持'), false);
+  assert.equal(isTransientModelError(null), false);
+});
+
+test('首轮临时不可用后自动 continue 续跑并提交结果', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'inloe-retry-'));
+  process.env.FAKE_DSH_MODE = 'transient-once';
+  process.env.INLOE_DSH_RETRY_DELAY_MS = '10';
+  const runtime = new DshRuntime({ dshBin: FIXTURE, resultRoot: root });
+  t.after(async () => {
+    runtime.cancel();
+    await delay(150);
+    await rm(root, { recursive: true, force: true });
+    delete process.env.FAKE_DSH_MODE;
+    delete process.env.INLOE_DSH_RETRY_DELAY_MS;
+  });
+
+  const ctx = makeCtx('task_retry_once');
+  const outcome = await settle(runtime.start(ctx));
+
+  assert.equal(outcome.ok, true, `续跑后应成功，实际：${outcome.error?.message ?? ''}`);
+  assert.equal(ctx.result?.status, 'succeeded');
+  const retry = ctx.emitted.find((e) => e.type === 'AGENT_STEP_STARTED' && e.payload?.step === 'retry');
+  assert.ok(retry, '应上报 retry 步骤事件');
+  assert.equal(retry.payload.retry, 1);
+  assert.equal(retry.payload.maxRetries, 2);
+  assert.ok(Number(retry.payload.delayMs) >= 0, '应带续跑等待时长');
+  assert.match(String(retry.payload.error), /temporarily unavailable/i, '应带上游报错原文');
+  assert.ok(retry.payload.model, '应带模型名');
+  assert.equal(runtime.stats.active, 0, '进程应已回收');
+});
+
+test('结果 JSON 截断后自动要求模型重新完整提交并成功', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'inloe-retry-trunc-'));
+  process.env.FAKE_DSH_MODE = 'truncated-once';
+  process.env.INLOE_DSH_RETRY_DELAY_MS = '10';
+  const runtime = new DshRuntime({ dshBin: FIXTURE, resultRoot: root });
+  t.after(async () => {
+    runtime.cancel();
+    await delay(150);
+    await rm(root, { recursive: true, force: true });
+    delete process.env.FAKE_DSH_MODE;
+    delete process.env.INLOE_DSH_RETRY_DELAY_MS;
+  });
+
+  const ctx = makeCtx('task_retry_truncated');
+  const outcome = await settle(runtime.start(ctx));
+
+  assert.equal(outcome.ok, true, `重新提交后应成功，实际：${outcome.error?.message ?? ''}`);
+  assert.equal(ctx.result?.status, 'succeeded');
+  const retry = ctx.emitted.find((e) => e.type === 'AGENT_STEP_STARTED' && e.payload?.step === 'retry');
+  assert.ok(retry, '应上报 retry 步骤事件');
+  assert.match(String(retry.payload.reason), /重新完整提交/, '截断类错误应提示重新完整提交');
+  assert.equal(runtime.stats.active, 0, '进程应已回收');
+});
+
+test('结果 JSON 缺闭合括号时直接修复采用，不再整轮重跑', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'inloe-salvage-'));
+  process.env.FAKE_DSH_MODE = 'salvage-once';
+  const runtime = new DshRuntime({ dshBin: FIXTURE, resultRoot: root });
+  t.after(async () => {
+    runtime.cancel();
+    await delay(150);
+    await rm(root, { recursive: true, force: true });
+    delete process.env.FAKE_DSH_MODE;
+  });
+
+  const ctx = makeCtx('task_salvage');
+  const outcome = await settle(runtime.start(ctx));
+
+  assert.equal(outcome.ok, true, `修复后应成功，实际：${outcome.error?.message ?? ''}`);
+  assert.equal(ctx.result?.status, 'succeeded');
+  assert.equal(ctx.result?.keyTerms?.length, 2);
+  assert.equal(ctx.result?.meta?.recovered, 'salvage');
+  const salvage = ctx.emitted.find((e) => e.type === 'AGENT_STEP_STARTED' && e.payload?.step === 'salvage');
+  assert.ok(salvage, '应上报 salvage 步骤');
+  assert.ok(salvage.payload.repairs >= 1);
+  assert.equal(runtime.stats.active, 0, '进程应已回收');
+});
+
+test('需要 T3 审批的任务不走 JSON 抢救，仍按失败处理', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'inloe-salvage-approval-'));
+  process.env.FAKE_DSH_MODE = 'salvage-once';
+  process.env.INLOE_DSH_RETRY_DELAY_MS = '10';
+  const runtime = new DshRuntime({ dshBin: FIXTURE, resultRoot: root });
+  t.after(async () => {
+    runtime.cancel();
+    await delay(150);
+    await rm(root, { recursive: true, force: true });
+    delete process.env.FAKE_DSH_MODE;
+    delete process.env.INLOE_DSH_RETRY_DELAY_MS;
+  });
+
+  const ctx = makeCtx('task_salvage_approval');
+  ctx.task.approvalRequired = true;
+  const outcome = await settle(runtime.start(ctx));
+
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.error?.code, 'DSH_OUTPUT_TRUNCATED');
+  assert.equal(ctx.emitted.find((e) => e.payload?.step === 'salvage'), undefined);
+});
+
+test('截断的 tool 参数归为 DSH_OUTPUT_TRUNCATED，其余仍为 DSH_TURN_FAILED', () => {
+  const truncated = classifyTurnError(
+    'Tool call "inloe_result_submit": Expected double-quoted property name in JSON at position 18894 (line 1 column 18895)',
+  );
+  assert.equal(truncated.code, 'DSH_OUTPUT_TRUNCATED');
+  assert.match(truncated.message, /截断/);
+
+  const unterminated = classifyTurnError('MALFORMED_RESPONSE: Unterminated string in JSON');
+  assert.equal(unterminated.code, 'DSH_OUTPUT_TRUNCATED');
+
+  const other = classifyTurnError('tool input is invalid JSON');
+  assert.equal(other.code, 'DSH_TURN_FAILED');
+  assert.equal(other.message, 'tool input is invalid JSON');
+});

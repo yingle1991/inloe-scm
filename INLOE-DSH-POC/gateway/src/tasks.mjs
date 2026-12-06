@@ -69,8 +69,11 @@ export class TaskStore {
       approvalRequired: Boolean(payload.context?.approvalRequired),
       toolAllowlist: payload.context?.toolAllowlist ?? [],
       knowledgeScope: payload.context?.knowledgeScope ?? 'project',
+      modelProviderId: payload.context?.modelProviderId ?? null,
+      modelName: payload.context?.model ?? null,
       deadlineAt: payload.context?.deadlineAt ?? null,
       timeoutAt: null,
+      approvalTimeoutAt: null,
       toolCallCount: 0,
       input: payload.input ?? {},
       result: null,
@@ -121,6 +124,14 @@ export class TaskStore {
 
   async setTimeoutAt(taskId, timeoutAt) {
     return this.repository.setTimeoutAt(taskId, timeoutAt);
+  }
+
+  async setApprovalTimeoutAt(taskId, approvalTimeoutAt) {
+    return this.repository.setApprovalTimeoutAt(taskId, approvalTimeoutAt);
+  }
+
+  async recordAudit(entry) {
+    return this.repository.recordAudit(entry);
   }
 
   async incrementToolCall(taskId) {

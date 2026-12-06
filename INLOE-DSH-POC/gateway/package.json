@@ -10,12 +10,17 @@
   "scripts": {
     "start": "node src/index.mjs",
     "test": "node --test test/*.test.mjs",
+    "openapi:check": "node --test test/openapi.test.mjs",
     "e2e": "node scripts/e2e.mjs",
     "e2e:tcp": "INLOE_E2E_TRANSPORT=tcp node scripts/e2e.mjs",
     "probe": "node scripts/probe-dsh.mjs",
     "probe:tool": "node scripts/probe-tool.mjs",
     "drill:c3": "node scripts/drill-c3.mjs",
-    "load-test": "node scripts/load-test.mjs"
+    "load-test": "node scripts/load-test.mjs",
+    "smoke": "node scripts/smoke-e2e.mjs",
+    "security:scan": "node scripts/security-scan.mjs",
+    "cost:baseline": "node scripts/cost-baseline.mjs",
+    "soak": "node scripts/load-test.mjs --concurrency=8 --duration=30m --out=../docs/W2-压测结果-soak.json"
   },
   "dependencies": {
     "mysql2": "^3.26.1"

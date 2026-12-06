@@ -11,6 +11,7 @@
  *  - provider 只接受 deepseek-official
  */
 import { spawn } from 'node:child_process';
+import { ownerEnv } from './orphanReaper.mjs';
 
 const EVENT_MAP = {
   'agent/inbox/spliced': null,
@@ -48,8 +49,10 @@ export class DshProcess {
     ctx = null,
     forwardStderr = true,
     envVars = null,
+    watchdog = null,
   } = {}) {
     this.dshBin = dshBin;
+    this.watchdog = watchdog;
     this.dshHome = dshHome;
     this.cwd = cwd ?? process.cwd();
     this.provider = provider ?? 'deepseek-official';
@@ -110,10 +113,12 @@ export class DshProcess {
     if (this.proc) return this.proc;
     const proc = spawn(process.execPath, [this.dshBin, '--profile', 'sdk'], {
       cwd: this.cwd,
-      env: { ...process.env, ...this.envVars, DSH_HOME: this.dshHome },
+      // 环境标记用于启动时识别上一个网关实例遗留的孤儿进程（见 orphanReaper）
+      env: { ...process.env, ...this.envVars, ...ownerEnv(), DSH_HOME: this.dshHome },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     this.proc = proc;
+    this.watchdog?.track?.(proc.pid);
     this.exited = new Promise((resolve) => {
       this.resolveExit = resolve;
     });
@@ -151,6 +156,7 @@ export class DshProcess {
 
     proc.on('exit', (code, signal) => {
       this.#stopHeartbeat();
+      this.watchdog?.untrack?.(proc.pid);
       this.exitInfo = { code, signal };
       this.processExitedAt = new Date().toISOString();
       const err = Object.assign(new Error(`DSH 进程退出 code=${code} signal=${signal ?? 'none'}`), {

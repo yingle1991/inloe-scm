@@ -18,6 +18,7 @@ import createGateway from './server.mjs';
 import MockRuntime from './runtime/mock.mjs';
 import DshRuntime from './runtime/dsh.mjs';
 import { ModelSettings } from './modelSettings.mjs';
+import { reapOrphanDshProcesses } from './runtime/orphanReaper.mjs';
 
 const useDsh = process.env.INLOE_RUNTIME === 'dsh';
 const runtime = useDsh
@@ -30,6 +31,18 @@ const runtime = useDsh
       dshProfile: process.env.INLOE_DSH_PROFILE,
     })
   : new MockRuntime({ stepDelayMs: Number(process.env.MOCK_STEP_DELAY_MS ?? 60) });
+
+// 先清掉上一个网关实例被强杀后遗留的 DSH 孤儿，再开始接管任务
+if (useDsh) {
+  const sweep = await reapOrphanDshProcesses({
+    dshBin: runtime.dshBin,
+    log: (line) => console.log(line),
+  });
+  console.log(
+    `[gateway] orphan sweep scanned=${sweep.scanned} matched=${sweep.matched} ` +
+      `reaped=${sweep.reaped.length} kept=${sweep.kept.length}`,
+  );
+}
 
 const port = Number(process.env.PORT ?? 8090);
 const server = createGateway({

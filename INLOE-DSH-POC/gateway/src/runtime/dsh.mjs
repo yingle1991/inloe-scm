@@ -17,6 +17,7 @@ import { salvageSubmittedResult } from '../results/salvage.mjs';
 import { syncModelPatch } from '../modelPatch.mjs';
 import { DshProcess } from './dshProcess.mjs';
 import { DshProcessPool } from './dshPool.mjs';
+import { DshWatchdog } from './dshWatchdog.mjs';
 
 // 模型上下文有限：只注入原文前 256KB，超出部分在提示中显式标注
 const PROMPT_DOC_BYTES = (() => {
@@ -93,6 +94,8 @@ export class DshRuntime {
       onError: (err) => process.stderr.write(`[dsh:pool] ${err.code ?? err.message}\n`),
     });
     this.processes = new Map(); // sessionId -> DshProcess
+    // 网关被 SIGKILL 时由 detached 看门狗清杀 DSH 子进程（A1）；首次 track 才真正拉起
+    this.watchdog = new DshWatchdog();
     // 进程退出回调：server 用来落 gw_task_execution 的 cancel_requested_at / process_exited_at
     this.onProcessExit = null;
   }
@@ -137,6 +140,7 @@ export class DshRuntime {
         model: modelPlan?.model ?? this.model,
         startupTimeoutMs: this.startupTimeoutMs,
         envVars: modelPlan?.env,
+        watchdog: this.watchdog,
         ctx,
       });
       this.pool.attach(taskId, proc);

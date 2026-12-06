@@ -615,12 +615,19 @@ INLOE_DB_PASSWORD=... INLOE_TEST_REDIS_URL=redis://127.0.0.1:6399 npm run drill:
 - 新增 `INLOE_OBJECT_STORAGE_PUBLIC_ENDPOINT`：容器内 endpoint 用 `http://minio:9000`，预签名 URL 改用 `http://127.0.0.1:9102`；服务端 HEAD/GET/删除仍走内网，避免容器内访问外部地址。
 - 测试栈 `deploy/docker-compose.test.yml` 已加入 MinIO 服务（9102/9103）与桶初始化；详见 `docs/本地Docker测试环境访问清单.md`。
 
+**M1-A1 孤儿进程回收（2026-12-06）**
+
+- 看门狗：每个网关最多一个 detached 子进程，DSH 子进程启动时登记 pid；网关被 SIGKILL（IPC 断开）或 reparent 后 SIGKILL 登记进程，正常退出前逐个 untrack。
+- 启动清扫：`INLOE_RUNTIME=dsh` 时先扫描 `ppid=1` 的 DSH 进程，读环境标记 `INLOE_GW_OWNER_PID`；owner 已死才回收，owner 存活（同机第二实例）不动；Linux 读 `/proc/<pid>/environ`，macOS 用 `ps eww`。
+- 验证：`test/orphan-reaper.test.mjs` 5 项全绿，含真实网关子进程被 SIGKILL 后 fake DSH 随看门狗退出的接线测试；网关全量 162 项（148 通过 / 14 跳过）；本机 DSH 运行时启动日志 `orphan sweep scanned=650 matched=0`。
+
 ---
 
 ## M1 出口检查
 
 - [ ] 网关重启后任务详情、审批、结果可查；非终态任务有明确归宿。
 - [ ] 每任务独立 DSH 进程；8 并发取消 ≤5s；单任务崩溃不影响其他任务。
+- [x] 网关被 SIGKILL 后 DSH 子进程不残留（detached 看门狗 + 启动孤儿清扫，2026-12-06 验证）。
 - [ ] 双副本下建任务、审批、取消、SSE 不串；滚动重启不丢任务、不重复审批。
 - [ ] 8/16 并发压测报告完成，池大小与内存建议可核算。
 - [ ] staging 对象存储预签名链路 smoke 通过，桶策略与生命周期就绪（本地 dev 与 Docker 测试栈已通过；K8s staging 待部署）。

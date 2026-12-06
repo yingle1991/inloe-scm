@@ -29,8 +29,9 @@ function intEnv(name, fallback) {
   return Number.isInteger(n) && n >= 0 ? n : fallback;
 }
 
-// 模型服务商偶发 5xx/限流：DSH 提示可直接发 continue 续跑
-const TRANSIENT_MODEL_ERROR = /(temporarily unavailable|overloaded|rate.?limit|too many requests|\b(429|502|503|504)\b)/i;
+// 模型服务商偶发 5xx/限流/链路抖动：DSH 提示可直接发 continue 续跑
+// 网络类（ECONNRESET/TLS 中断等）真实压测中出现过：上游连接在 TLS 握手前被重置，属可重试
+const TRANSIENT_MODEL_ERROR = /(temporarily unavailable|overloaded|rate.?limit|too many requests|\b(429|502|503|504)\b|ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|network socket disconnected|secure TLS connection)/i;
 // tool 参数 JSON 在流中途结束：长结果偶发缺尾部括号，补一次「重新完整提交」有较大概率成功
 const TRUNCATED_TOOL_OUTPUT = /(Unterminated|Unexpected end of (?:JSON|input)|at position \d+)/i;
 const TRUNCATED_RETRY_PROMPT = '上一次提交的结果 JSON 不完整（括号未闭合）。请直接重新调用 inloe_result_submit，一次性提交完整且合法的 JSON 结果对象；不要重复已完成的检索与分析步骤。';

@@ -54,6 +54,13 @@ test('isTransientModelError 能识别上游 5xx/限流，忽略业务错误', ()
   );
   assert.equal(isTransientModelError('Rate limit exceeded (429)'), true);
   assert.equal(isTransientModelError('upstream returned 503'), true);
+  assert.equal(
+    isTransientModelError(
+      'Connection error.: Client network socket disconnected before secure TLS connection was established (ECONNRESET)',
+    ),
+    true,
+  );
+  assert.equal(isTransientModelError('socket hang up'), true);
   assert.equal(isTransientModelError('文件格式不支持'), false);
   assert.equal(isTransientModelError(null), false);
 });

@@ -19,6 +19,7 @@ import { normalizeTenderAnalysis } from './results/tenderAnalysis.mjs';
 import { LIMITS } from '../../plugins/inloe-demo-plugin/src/sandbox.mjs';
 import { loadScopeForTask, validateTaskFiles, writeFileOwner, writeScopeForTask } from './scope.mjs';
 import { normalizeChecklistInput } from './checklist.mjs';
+import { GatewayMetrics } from './metrics.mjs';
 
 // JSON 承载文件文本，按 10MB 文件转义后约 2 倍预留
 const JSON_LIMIT = 32 * 1024 * 1024;
@@ -86,7 +87,16 @@ function oldestQueuedAgeSeconds(tasks, now = Date.now()) {
   return Math.max(0, Math.floor((now - oldest) / 1000));
 }
 
-function renderMetrics({ draining, taskStates, storeError = null, processes, toolCalls = 0 }) {
+function renderMetrics({
+  draining,
+  taskStates,
+  storeError = null,
+  processes,
+  toolCalls = 0,
+  metrics = null,
+  approvalsPending = 0,
+  instance = null,
+}) {
   const lines = [
     '# HELP gw_up Gateway process liveness',
     '# TYPE gw_up gauge',
@@ -94,6 +104,9 @@ function renderMetrics({ draining, taskStates, storeError = null, processes, too
     '# HELP gw_draining Gateway draining flag',
     '# TYPE gw_draining gauge',
     `gw_draining ${draining ? 1 : 0}`,
+    '# HELP gw_store_ok State store reachable',
+    '# TYPE gw_store_ok gauge',
+    `gw_store_ok ${storeError ? 0 : 1}`,
     '# HELP gw_tasks_total Tasks projected by state',
     '# TYPE gw_tasks_total gauge',
   ];
@@ -116,6 +129,9 @@ function renderMetrics({ draining, taskStates, storeError = null, processes, too
     '# TYPE gw_tool_calls_total counter',
     `gw_tool_calls_total ${toolCalls}`,
   );
+  if (metrics) {
+    lines.push(...metrics.render({ approvalsPending, instance }));
+  }
   return `${lines.join('\n')}\n`;
 }
 
@@ -179,7 +195,9 @@ export function createGateway({
   broadcaster = null,
   resultRoot = process.env.INLOE_RESULT_ROOT ?? path.resolve(process.cwd(), 'data/results'),
   recoverOnStart = false,
+  metrics: metricsOption = null,
 } = {}) {
+  const metrics = metricsOption ?? new GatewayMetrics();
   const taskRepository = repository ?? createTaskRepository({ mode: stateStore, env: dbEnv });
   const busInstanceId = instanceId ?? `gw_${process.pid}_${randomUUID().replace(/-/g, '').slice(0, 8)}`;
   const eventBroadcaster = broadcaster ?? (
@@ -210,6 +228,7 @@ export function createGateway({
         }
       }
       if (!isTerminal(to)) return;
+      metrics.recordTaskTerminal(task, to);
       const timer = taskTimeouts.get(task.taskId);
       if (timer) clearTimeout(timer);
       taskTimeouts.delete(task.taskId);
@@ -334,7 +353,15 @@ export function createGateway({
         reviewerId,
         reason,
       });
-      if (!replayed) rejectedApprovalIds.push(approval.approvalId);
+      if (!replayed) {
+        rejectedApprovalIds.push(approval.approvalId);
+        const requestedAt = Date.parse(approval.requestedAt ?? '');
+        metrics.recordApproval({
+          decision: 'reject',
+          mode: 'system',
+          waitSeconds: Number.isFinite(requestedAt) ? Math.max(0, Date.now() - requestedAt) / 1000 : 0,
+        });
+      }
       const resolver = pendingApprovals.get(approval.approvalId);
       pendingApprovals.delete(approval.approvalId);
       if (resolver) notify.push(() => resolver({ decision: 'reject', reviewerId, reason }));
@@ -374,6 +401,7 @@ export function createGateway({
     const { notify } = await rejectPendingApprovals(task, '任务超时，自动拒绝');
 
     await store.transition(taskId, S.TIMEOUT, { errorCode: 'GW_TASK_TIMEOUT' });
+    console.error('[gateway] task timeout', taskId, task.timeoutAt ?? '');
     await store.emit(taskId, 'ERROR_RAISED', { code: 'GW_TASK_TIMEOUT', message: `任务超过截止时间 ${task.timeoutAt}` });
     for (const fn of notify) fn();
     // 排队中的任务还没有 sessionRef，按 taskId 让进程池出队/终止；旧运行时退化为会话级取消
@@ -550,6 +578,15 @@ export function createGateway({
     emit(type, payload) {
       return store.emit(task.taskId, type, payload);
     },
+    recordUsage(usage) {
+      metrics.recordUsage(usage);
+    },
+    recordRetry(reason) {
+      metrics.recordRetry(reason);
+    },
+    recordSalvage({ repairs } = {}) {
+      metrics.recordSalvage(repairs);
+    },
     async saveThinking(record) {
       return appendThinking(task.taskId, record);
     },
@@ -623,6 +660,7 @@ export function createGateway({
           reason: '任务未开启审批，自动放行 T3 写入',
         });
         Object.assign(stored, approval ?? {});
+        metrics.recordApproval({ decision: 'approve', mode: 'auto', waitSeconds: 0 });
         return { approvalId, promise: Promise.resolve({ decision: 'approve', reviewerId: 'system', reason: 'auto-approved' }) };
       }
       const promise = new Promise((resolve) => pendingApprovals.set(approvalId, resolve));
@@ -672,7 +710,9 @@ export function createGateway({
         task = await store.get(taskId);
         if (isTerminal(task.state)) return;
       }
+      const queuedAt = task.state === S.QUEUED ? Date.parse(task.stateChangedAt ?? '') : NaN;
       task = await store.transition(taskId, S.RUNNING);
+      if (Number.isFinite(queuedAt)) metrics.recordQueueWait(Math.max(0, Date.now() - queuedAt) / 1000);
       const startedAt = new Date().toISOString();
       const exec = await runtime.start(ctxFor(task));
       executions.set(exec.sessionId, { sessionId: exec.sessionId, taskId, startedAt });
@@ -690,6 +730,7 @@ export function createGateway({
       }
       // 进程池排队超时是内部码，对外统一为 GW_QUEUE_TIMEOUT
       const code = err.code === 'GW_DSH_QUEUE_TIMEOUT' ? 'GW_QUEUE_TIMEOUT' : (err.code ?? 'GW_UPSTREAM_ERROR');
+      console.error('[gateway] task failed', taskId, code, err.message?.slice?.(0, 200) ?? '');
       await store.emit(taskId, 'ERROR_RAISED', { code, message: err.message });
       const latest = await store.get(taskId);
       if (!isTerminal(latest.state)) await store.transition(taskId, S.FAILED, { errorCode: code });
@@ -1015,7 +1056,16 @@ export function createGateway({
           toolCalls = 0;
         }
         const processes = runtimeProcesses() ?? { active: 0, queued: 0, max: null };
-        const body = renderMetrics({ draining, taskStates, storeError, processes, toolCalls });
+        const body = renderMetrics({
+          draining,
+          taskStates,
+          storeError,
+          processes,
+          toolCalls,
+          metrics,
+          approvalsPending: pendingApprovals.size,
+          instance: { runtime: runtime.name, state_store: stateStoreName, replica: replicaName },
+        });
         res.writeHead(200, { 'content-type': 'text/plain; version=0.0.4; charset=utf-8' });
         return res.end(body);
       }
@@ -1312,6 +1362,12 @@ export function createGateway({
           const latest = await store.get(task.taskId);
           return send(res, 200, { taskId: task.taskId, state: latest.state, replayed: true });
         }
+        const approvalRequestedAt = Date.parse(existing?.requestedAt ?? '');
+        metrics.recordApproval({
+          decision: body.decision,
+          mode: 'manual',
+          waitSeconds: Number.isFinite(approvalRequestedAt) ? Math.max(0, Date.now() - approvalRequestedAt) / 1000 : 0,
+        });
         const resolver = pendingApprovals.get(body.approvalId);
         pendingApprovals.delete(body.approvalId);
         // 审批处理期间任务可能已进入终态：以最新状态为准，不覆盖终态也不报错

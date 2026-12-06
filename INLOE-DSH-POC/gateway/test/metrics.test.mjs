@@ -117,6 +117,7 @@ test('metrics：暴露网关存活、任务状态、进程池与工具调用累�
   const text = res.text;
   assert.match(text, /^# HELP gw_up Gateway process liveness\n# TYPE gw_up gauge\ngw_up 1\n/);
   assert.match(text, /# TYPE gw_draining gauge\ngw_draining 0\n/);
+  assert.match(text, /# TYPE gw_store_ok gauge\ngw_store_ok 1\n/);
   assert.match(text, new RegExp(`gw_tasks_total\\{state="${state}"\\} 1\\n`));
   assert.match(text, /gw_processes\{kind="active"\} \d+\n/);
   assert.match(text, /gw_processes\{kind="queued"\} \d+\n/);
@@ -124,9 +125,78 @@ test('metrics：暴露网关存活、任务状态、进程池与工具调用累�
   const toolCalls = Number(text.match(/^gw_tool_calls_total (\d+)$/m)?.[1]);
   assert.ok(Number.isInteger(toolCalls) && toolCalls >= 1, `gw_tool_calls_total 异常：${text}`);
 
+  // A2：终态任务累计与端到端时延、排队时延、实例信息
+  const outcome = state.toLowerCase();
+  assert.match(text, new RegExp(`gw_task_total\\{outcome="${outcome}"\\} 1\\n`));
+  assert.match(text, new RegExp(`gw_task_duration_seconds_count\\{outcome="${outcome}"\\} 1\\n`));
+  assert.match(text, /gw_task_duration_seconds_bucket\{outcome="[a-z]+",le="\+Inf"\} 1\n/);
+  assert.match(text, /gw_task_queue_seconds_count 1\n/);
+  assert.match(text, /# TYPE gw_instance_info gauge\ngw_instance_info\{runtime="[^"]+",state_store="[^"]+",replica="[^"]*"\} 1\n/);
+  assert.match(text, /# TYPE gw_approvals_pending gauge\ngw_approvals_pending 0\n/);
+
   // 文本以 LF 收尾，便于抓取端逐行解析
   assert.ok(text.endsWith('\n'));
   assert.ok(!text.includes('\r'));
+});
+
+test('metrics：人工审批记录决策与等待时延', async (t) => {
+  const { sock, headers } = await boot(t, { tag: 'metrics-approval' });
+  const uploaded = await request({
+    socketPath: sock,
+    method: 'POST',
+    path: '/internal/files',
+    headers,
+    body: { filename: 'fixture.txt', content: FIXTURE },
+  });
+  const created = await request({
+    socketPath: sock,
+    method: 'POST',
+    path: '/internal/agent/tasks',
+    headers,
+    body: {
+      tenantId: TENANT,
+      projectId: 'project_001',
+      taskType: 'BID_DOCUMENT_ANALYSIS',
+      agentProfile: 'bid-analysis',
+      clientRequestId: `req_metrics_apr_${randomUUID().slice(0, 12)}`,
+      input: { fileIds: [uploaded.json.fileId] },
+      context: { approvalRequired: true, knowledgeScope: 'project' },
+    },
+  });
+  assert.equal(created.status, 202);
+  const taskId = created.json.taskId;
+
+  const approvalDeadline = Date.now() + 8000;
+  let task = null;
+  while (Date.now() < approvalDeadline) {
+    task = (await request({ socketPath: sock, path: `/internal/agent/tasks/${taskId}`, headers })).json;
+    if (task.state === 'WAITING_APPROVAL') break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.equal(task?.state, 'WAITING_APPROVAL', `任务未进入审批：${JSON.stringify(task)}`);
+  const approvalId = task.approvals.find((a) => !a.resolved)?.approvalId;
+  assert.ok(approvalId, '应有未决审批');
+
+  const approved = await request({
+    socketPath: sock,
+    method: 'POST',
+    path: `/internal/agent/tasks/${taskId}/approve`,
+    headers,
+    body: { approvalId, decision: 'approve', reviewerId: 'reviewer_metrics' },
+  });
+  assert.equal(approved.status, 200);
+
+  const terminalDeadline = Date.now() + 8000;
+  while (Date.now() < terminalDeadline) {
+    task = (await request({ socketPath: sock, path: `/internal/agent/tasks/${taskId}`, headers })).json;
+    if (isTerminal(task.state)) break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.ok(isTerminal(task.state), `审批后任务未到终态：${JSON.stringify(task)}`);
+
+  const text = (await request({ socketPath: sock, path: '/metrics' })).text;
+  assert.match(text, /gw_approval_total\{decision="approve",mode="manual"\} 1\n/);
+  assert.match(text, /gw_approval_wait_seconds_count\{mode="manual"\} 1\n/);
 });
 
 test('metrics：状态存储故障时仍 200 并输出 store_error', async (t) => {
@@ -139,6 +209,7 @@ test('metrics：状态存储故障时仍 200 并输出 store_error', async (t) =
   assert.equal(res.status, 200);
   assert.match(res.headers['content-type'], /^text\/plain/);
   assert.match(res.text, /# store_error: GW_TEST_DB_DOWN\n/);
+  assert.match(res.text, /# TYPE gw_store_ok gauge\ngw_store_ok 0\n/);
   assert.match(res.text, /# TYPE gw_tasks_total gauge\n# store_error:/);
   assert.ok(!res.text.includes('gw_tasks_total{'));
   assert.match(res.text, /# TYPE gw_tool_calls_total counter\ngw_tool_calls_total 0\n/);

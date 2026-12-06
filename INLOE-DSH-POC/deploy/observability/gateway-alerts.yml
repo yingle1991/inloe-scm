@@ -1,0 +1,123 @@
+# INLOE 网关告警规则示例（Prometheus rule_files）
+# 阈值按 POC/试点初值；staging 跑出基线后按下表调整：
+# - 任务 P95 时延：试点目标 ≤ 900s（15 分钟任务上限内，留出重试空间）
+# - 排队时延：并发 4 时 P95 ≤ 30s
+# - 审批积压：有审批等待即提醒，15 分钟未清零升级
+groups:
+  - name: inloe-gateway
+    rules:
+      - alert: GatewayDown
+        expr: up{job="inloe-gateway"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: 网关实例不可抓取（{{ $labels.instance }}）
+          description: /metrics 连续 2 分钟不可达，检查 Pod 状态与端口。
+
+      - alert: GatewayStorageDown
+        expr: gw_store_ok{job="inloe-gateway"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: 网关状态存储不可用（{{ $labels.instance }}）
+          description: /metrics 仍返回 200，但 gw_store_ok=0；先看 MySQL 与连接池。
+
+      - alert: GatewayDrainingTooLong
+        expr: gw_draining{job="inloe-gateway"} == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 网关排空超过 10 分钟（{{ $labels.instance }}）
+          description: 检查在途任务是否卡在审批或上游，必要时缩短 preStop/排空窗口。
+
+      - alert: TaskFailureRatioHigh
+        expr: |
+          sum(rate(gw_task_total{outcome=~"failed|timeout"}[15m]))
+            /
+          clamp_min(sum(rate(gw_task_total[15m])), 1e-6) > 0.2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 任务失败/超时比例超过 20%
+          description: 结合 gw_errors_total 与事件流定位错误码；优先看上游与模型。
+
+      - alert: TaskDurationP95High
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(gw_task_duration_seconds_bucket{outcome="completed"}[15m]))
+          ) > 900
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 完成任务 P95 时延超过 900s
+          description: 检查大文档、自动重试次数（gw_turn_retries_total）与模型路由。
+
+      - alert: QueueBacklog
+        expr: gw_tasks_total{state="QUEUED"} > 10
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 排队任务超过 10 个
+          description: 对照 gw_processes{kind="queued"} 与租户配额，评估扩副本或提并发。
+
+      - alert: QueueWaitP95High
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(gw_task_queue_seconds_bucket[10m]))) > 30
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 排队时延 P95 超过 30s
+          description: 进程池已满或上游握手变慢；看 gw_processes 与实例 RSS。
+
+      - alert: ApprovalBacklog
+        expr: gw_approvals_pending{job="inloe-gateway"} > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 审批等待超过 15 分钟未清零
+          description: 通知审批人；确认 INLOE_APPROVAL_TIMEOUT_MINUTES 是否开启。
+
+      - alert: ApprovalWaitP95High
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(gw_approval_wait_seconds_bucket[15m]))) > 600
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 审批等待 P95 超过 10 分钟
+          description: 审批人响应慢或通知链路异常；业务侧需设定 SLA。
+
+      - alert: TurnRetryStorm
+        expr: sum(rate(gw_turn_retries_total[10m])) > 0.1
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 自动重试频率异常（>0.1 次/秒）
+          description: 多为上游抖动或结果 JSON 截断；看 gw_model_tokens_total 与模型服务商状态。
+
+      - alert: ResultSalvageSpike
+        expr: increase(gw_result_salvage_total[1h]) > 3
+        for: 5m
+        labels:
+          severity: info
+        annotations:
+          summary: 一小时内结果抢救超过 3 次
+          description: 说明模型持续漏写 JSON 闭合括号，考虑调大输出上限或换模型。
+
+      - alert: ModelTokenSpike
+        expr: sum(increase(gw_model_tokens_total{kind="input"}[1h])) > 5000000
+        for: 10m
+        labels:
+          severity: info
+        annotations:
+          summary: 输入 token 一小时超过 500 万（POC 占位阈值）
+          description: 按计费口径调整阈值；结合 gw_task_total 估算单任务成本。

@@ -621,6 +621,14 @@ INLOE_DB_PASSWORD=... INLOE_TEST_REDIS_URL=redis://127.0.0.1:6399 npm run drill:
 - 启动清扫：`INLOE_RUNTIME=dsh` 时先扫描 `ppid=1` 的 DSH 进程，读环境标记 `INLOE_GW_OWNER_PID`；owner 已死才回收，owner 存活（同机第二实例）不动；Linux 读 `/proc/<pid>/environ`，macOS 用 `ps eww`。
 - 验证：`test/orphan-reaper.test.mjs` 5 项全绿，含真实网关子进程被 SIGKILL 后 fake DSH 随看门狗退出的接线测试；网关全量 162 项（148 通过 / 14 跳过）；本机 DSH 运行时启动日志 `orphan sweep scanned=650 matched=0`。
 
+**M1-A2 可观测性（2026-12-06）**
+
+- `/metrics` 新增：`gw_task_total{outcome}`、`gw_task_duration_seconds`、`gw_task_queue_seconds`、`gw_approval_total{decision,mode}`、`gw_approval_wait_seconds`、`gw_turn_retries_total{reason}`、`gw_result_salvage_total(_repairs_total)`、`gw_model_tokens_total{kind}`、`gw_errors_total{code}`、`gw_instance_info`、`gw_approvals_pending`、`gw_store_ok`。
+- 仪表埋点：任务终态统一在 `onTransition` 计数；人工/自动/系统审批分别记 `manual/auto/system`；重试与抢救在 DSH 运行时记录；token 取自 `assistant/message.usage`。
+- 日志关联：失败/超时日志带 taskId，DSH stderr 前缀 `[dsh <taskId>]`；实例标识见 `/healthz` 与 `gw_instance_info`。
+- 交付物：`deploy/observability/prometheus-scrape.example.yml`、`gateway-alerts.yml`（12 条告警）、`docs/W2-A2-可观测性.md`。
+- 验证：网关全量 166 项（152 通过 / 14 跳过 / 0 失败）；`metrics-module` 3 项 + `metrics` 3 项覆盖直方图分桶、终态去重、人工审批时延与存储故障。YAML 经 `ruby -ryaml` 校验通过。
+
 ---
 
 ## M1 出口检查
@@ -628,6 +636,7 @@ INLOE_DB_PASSWORD=... INLOE_TEST_REDIS_URL=redis://127.0.0.1:6399 npm run drill:
 - [ ] 网关重启后任务详情、审批、结果可查；非终态任务有明确归宿。
 - [ ] 每任务独立 DSH 进程；8 并发取消 ≤5s；单任务崩溃不影响其他任务。
 - [x] 网关被 SIGKILL 后 DSH 子进程不残留（detached 看门狗 + 启动孤儿清扫，2026-12-06 验证）。
+- [x] `/metrics` 覆盖任务时延、审批时延、队列、重试、token、错误码，附抓取与告警样例（2026-12-06）。
 - [ ] 双副本下建任务、审批、取消、SSE 不串；滚动重启不丢任务、不重复审批。
 - [ ] 8/16 并发压测报告完成，池大小与内存建议可核算。
 - [ ] staging 对象存储预签名链路 smoke 通过，桶策略与生命周期就绪（本地 dev 与 Docker 测试栈已通过；K8s staging 待部署）。

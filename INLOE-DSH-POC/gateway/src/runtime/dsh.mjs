@@ -193,6 +193,7 @@ export class DshRuntime {
               provider: proc.provider,
             });
             proc.salvagedResult = { ...salvaged.result, meta: { ...(salvaged.result.meta ?? {}), recovered: 'salvage' } };
+            ctx.recordSalvage?.({ repairs: salvaged.repairs });
             proc.turnError = null;
             break;
           }
@@ -203,6 +204,7 @@ export class DshRuntime {
         }
         proc.turnError = null;
         const retryDelayMs = intEnv('INLOE_DSH_RETRY_DELAY_MS', 5000) * (retry === 0 ? 1 : 4);
+        ctx.recordRetry?.(truncated ? 'output-truncated' : 'model-transient');
         await ctx.emit?.('AGENT_STEP_STARTED', {
           step: 'retry',
           retry: retry + 1,

@@ -1,0 +1,23 @@
+# 网关 Prometheus 抓取示例（K8s 用注解或 ServiceMonitor，二选一）
+#
+# 说明：
+# - 网关 /metrics 不鉴权，只应被集群内监控网段访问；
+# - 副本数 >1 时保留 instance 标签，告警按实例与聚合两条线都看；
+# - 抓取间隔 15s，超时 5s（/metrics 会读一次存储，MySQL 抖动时可能接近 2s）。
+scrape_configs:
+  - job_name: inloe-gateway
+    metrics_path: /metrics
+    scheme: http
+    scrape_interval: 15s
+    scrape_timeout: 5s
+    static_configs:
+      - targets:
+          - inloe-gateway:8090
+        labels:
+          env: staging
+          service: inloe-gateway
+
+# K8s 中若用注解式抓取，可在 Deployment pod template 上加：
+#   prometheus.io/scrape: "true"
+#   prometheus.io/path: "/metrics"
+#   prometheus.io/port: "8090"

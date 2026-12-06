@@ -12,6 +12,7 @@
  */
 import { spawn } from 'node:child_process';
 import { ownerEnv } from './orphanReaper.mjs';
+import { extractTokenUsage } from '../metrics.mjs';
 
 const EVENT_MAP = {
   'agent/inbox/spliced': null,
@@ -146,7 +147,9 @@ export class DshProcess {
     proc.stderr.on('data', (d) => {
       if (!this.forwardStderr) return;
       const text = String(d).trim();
-      if (text) process.stderr.write(`[dsh] ${text}\n`);
+      // 带上任务号，和网关事件流共用同一关联键
+      const tag = this.ctx?.task?.taskId ? `[dsh ${this.ctx.task.taskId}]` : '[dsh]';
+      if (text) process.stderr.write(`${tag} ${text}\n`);
     });
 
     proc.on('error', (err) => {
@@ -441,6 +444,8 @@ export class DshProcess {
           .join('\n')
           .trim();
         if (text) this.lastAssistantText = text;
+        const usage = extractTokenUsage(evt.data);
+        if (usage) this.ctx?.recordUsage?.(usage);
         this.#recordThinking(evt, 'message');
       }
       // 失败尝试同样带思考流：大文件断在一次生成时，这里能看到思考停在哪

@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "INLOE × DSH POC API",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "description": "INLOE 招采数字员工可行性 POC 的接口契约。\n\n包含两层：\n1. `/internal/**`：DSH 集成网关内部 API（Node，默认 8090），供 Java 业务侧调用。\n2. `/api/tasks/**`：Java 业务 API（默认 8080），供前端/业务系统调用，负责权限、落库、审批审计与事件投影。\n\n统一约定：\n- 任务状态为九态封闭状态机：CREATED → AUTHORIZED → QUEUED → RUNNING ⇄ WAITING_APPROVAL → COMPLETED，另有 FAILED / CANCELLED / TIMEOUT 终态；终态不可迁出，迟到结果被丢弃。\n- 建任务 `clientRequestId` 幂等；审批 `approvalId` 幂等；重复请求返回 `replayed: true`。\n- 错误统一为 `{\"error\":{\"code\",\"message\"}}`，HTTP 状态码随错误语义返回。\n- 事件流 `seq` 单调连续，支持 `Last-Event-ID` 续传；事件体不含模型思维链。\n- 任务超时：建任务可传 `context.deadlineAt`（ISO 8601，须晚于当前且不超过 24h），否则按 `INLOE_TASK_TIMEOUT_MS`（默认 300s）；到期转 `TIMEOUT` 并在途审批自动拒绝。每任务独立 DSH 子进程，超时/取消先拒绝未决审批并落终态，再 `SIGTERM` 终止所属进程，3s 未退出升级 `SIGKILL`；迟到事件、审批帧与结果文件全部丢弃，`gw_task_execution.cancel_requested_at/process_exited_at/exit_code` 记录真实取消时延。审批超时：`INLOE_APPROVAL_TIMEOUT_MINUTES`（默认 0 关闭）开启后，进入待审批按 min(timeoutAt, requestedAt+N) 计时；到期自动拒绝未决审批（reviewer=SYSTEM、reason=APPROVAL_TIMEOUT），任务转 TIMEOUT（GW_APPROVAL_TIMEOUT）并写 SYSTEM 审计。网关重启时扫描未终结任务：QUEUED 未过期则重新入队、过期转 TIMEOUT；RUNNING 转 FAILED（GW_RECOVERED_ORPHAN），不自动重跑；待审批任务在审批超时开启时沿用落库时间继续等待，否则按原行为转 FAILED。\n- 进程池：`INLOE_DSH_MAX_PROCESSES`（默认 8）、`INLOE_DSH_MAX_PROCESSES_PER_TENANT`（默认 4）限制并发，超出 FIFO 排队；`INLOE_DSH_QUEUE_TIMEOUT_MS`（默认 30s）排队超时任务失败并标记 `GW_QUEUE_TIMEOUT`（进程池内部 `GW_DSH_QUEUE_TIMEOUT` 统一映射）；启动失败/握手超时/异常退出映射 GW_DSH_SPAWN_FAILED / GW_DSH_STARTUP_TIMEOUT / GW_DSH_HANDSHAKE_FAILED / GW_DSH_PROCESS_EXITED。\n- 配额：租户活跃任务超限返回 429 `GW_QUOTA_EXCEEDED`（按 `gw_task` 非终态计数，多副本口径一致）；单任务工具调用超限报 `GW_TOOL_QUOTA_EXCEEDED`。\n- 状态外置故障：`INLOE_STATE_STORE=mysql` 时数据库不可用返回 503 `GW_DB_UNAVAILABLE`（不静默成功）；Redis 仅做实时通知，不可用时降级为按 `seq` 从 MySQL 回放，事件不丢。\n\nPOC 已知边界（生产需补）：文件归属仅绑定租户，尚未绑定项目；除建任务与审批待办外的内部读取接口依赖内网可信，未逐请求校验租户。\n\n主要错误码：GW_BAD_REQUEST / GW_BAD_JSON / GW_INVALID_FILENAME / GW_FILE_TOO_LARGE / GW_FILE_FORBIDDEN / GW_FILE_OWNER_WRITE_FAILED / GW_PAYLOAD_TOO_LARGE / GW_TENANT_MISMATCH / GW_PROJECT_FORBIDDEN / GW_TOOL_NOT_ALLOWED / GW_AGENT_PROFILE_UNKNOWN / GW_INVALID_DEADLINE / GW_QUOTA_EXCEEDED / GW_TOOL_QUOTA_EXCEEDED / GW_TASK_NOT_FOUND / GW_STATE_CONFLICT / GW_TASK_TERMINAL / GW_APPROVAL_NOT_FOUND / GW_SESSION_NOT_FOUND / GW_TASK_TIMEOUT / GW_APPROVAL_TIMEOUT / GW_QUEUE_TIMEOUT / GW_RECOVERED_ORPHAN / GW_DB_UNAVAILABLE / GW_DSH_QUEUE_TIMEOUT / GW_DSH_STARTUP_TIMEOUT / GW_DSH_SPAWN_FAILED / GW_DSH_HANDSHAKE_FAILED / GW_DSH_PROCESS_EXITED / GW_UPSTREAM_ERROR / GW_UNREACHABLE / SANDBOX_INVALID_FILE_ID / SANDBOX_FILE_NOT_FOUND。业务侧错误码：AUTH_REQUIRED / FORBIDDEN / BAD_REQUEST / TASK_NOT_FOUND / GW_UNREACHABLE / PROJECT_REQUIRED / FILE_NAME_INVALID / FILE_TOO_LARGE / FILE_TYPE_UNSUPPORTED / DOCUMENT_NOT_FOUND / DOCUMENT_STATE_CONFLICT / OBJECT_KEY_INVALID / OBJECT_NOT_FOUND / OBJECT_TOO_LARGE / OBJECT_SIZE_MISMATCH / OBJECT_CONTENT_TYPE_MISMATCH / OBJECT_HASH_MISMATCH / SCOPE_DENIED。契约冻结：v1.0.0（2026-12-05），此后接口、枚举与错误码变更须同步本文件并通过 npm run openapi:check。"
   },
   "servers": [
@@ -4499,6 +4499,15 @@
               }
             ],
             "nullable": true
+          },
+          "quality": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TenderQuality"
+              }
+            ],
+            "nullable": true,
+            "description": "结果质量统计；status=failed 时为 null"
           }
         }
       },
@@ -4553,7 +4562,7 @@
       },
       "TenderEvidence": {
         "type": "object",
-        "description": "原文定位：章节/页码/摘录，只允许来自上传文件原文",
+        "description": "原文定位：章节/页码/摘录，只允许来自上传文件原文。网关读到原文时会回验 quote，未命中则 verified=false 并降低该条置信度。",
         "required": [
           "section",
           "page",
@@ -4574,6 +4583,67 @@
             "type": "string",
             "description": "原文摘录，最长 600 字",
             "example": "任意一项不合格的投标文件，为无效投标"
+          },
+          "verified": {
+            "type": "boolean",
+            "description": "是否已在原文命中；缺省表示未做核验（原文不可读）"
+          },
+          "match": {
+            "type": "string",
+            "enum": [
+              "quote",
+              "requirement",
+              "none"
+            ],
+            "description": "命中方式：quote=原引用命中；requirement=原引用未命中、由条目正文回退命中；none=未命中"
+          }
+        }
+      },
+      "TenderQuality": {
+        "type": "object",
+        "description": "结果质量统计（网关归一化时计算）。sourceChecked=false 时只做去重，不标记证据核验结果。",
+        "required": [
+          "sourceChecked",
+          "duplicatesRemoved"
+        ],
+        "properties": {
+          "sourceChecked": {
+            "type": "boolean",
+            "description": "是否读到原文并完成证据核验"
+          },
+          "duplicatesRemoved": {
+            "type": "object",
+            "description": "各分区被合并掉的重复条目数",
+            "required": [
+              "qualifications",
+              "scoring",
+              "keyTerms",
+              "risks",
+              "clarifications"
+            ],
+            "properties": {
+              "qualifications": { "type": "integer", "minimum": 0 },
+              "scoring": { "type": "integer", "minimum": 0 },
+              "keyTerms": { "type": "integer", "minimum": 0 },
+              "risks": { "type": "integer", "minimum": 0 },
+              "clarifications": { "type": "integer", "minimum": 0 }
+            }
+          },
+          "evidence": {
+            "type": "object",
+            "description": "证据核验统计；仅 sourceChecked=true 时存在",
+            "required": [
+              "total",
+              "verified",
+              "unverified",
+              "recovered"
+            ],
+            "properties": {
+              "total": { "type": "integer", "minimum": 0 },
+              "verified": { "type": "integer", "minimum": 0 },
+              "unverified": { "type": "integer", "minimum": 0 },
+              "recovered": { "type": "integer", "minimum": 0, "description": "经条目正文回退而非原引用命中的数量" }
+            }
           }
         }
       },

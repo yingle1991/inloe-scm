@@ -6,6 +6,17 @@
  * v1.1 增加 checklist 覆盖率块（附加字段，旧调用方可忽略）。
  */
 
+import {
+  annotateEvidence,
+  applyEvidencePass,
+  createVerifier,
+  mergeClarification,
+  mergeKeyTerm,
+  mergeQualification,
+  mergeRisk,
+  mergeScoringItem,
+} from './evidence.mjs';
+
 export const TENDER_SCHEMA_VERSION = 'tender-analysis/v1.1';
 export const DEFAULT_COVERAGE_THRESHOLD = 0.9;
 
@@ -290,17 +301,125 @@ function fallbackSummary(qualifications, scoring, risks, clarifications) {
   return `解析完成：${parts.join('，')}`;
 }
 
-export function normalizeTenderAnalysis(raw, { task } = {}) {
+/**
+ * 去重 + 证据核验。sourceText 缺失（文件已删/读取失败）时只去重，不标记核验结果，
+ * 避免把“无法校验”误报成“证据不实”。
+ */
+function applyQuality(sections, checklist, sourceText) {
+  const verifier = createVerifier(sourceText);
+  const duplicatesRemoved = {};
+  const evidence = { total: 0, verified: 0, unverified: 0, recovered: 0 };
+  const run = (list, options, key) => {
+    const passed = applyEvidencePass(list, { ...options, verifier });
+    duplicatesRemoved[key] = passed.removed;
+    if (passed.checked) {
+      for (const field of ['total', 'verified', 'unverified', 'recovered']) {
+        evidence[field] += passed.stats[field];
+      }
+    }
+    return passed.items;
+  };
+
+  const qualifications = run(
+    sections.qualifications,
+    {
+      keyOf: (q) => q.requirement || q.evidence?.quote,
+      merge: mergeQualification,
+      fallbackOf: (q) => [q.requirement],
+    },
+    'qualifications',
+  );
+  const scoringItems = run(
+    sections.scoring.items,
+    {
+      keyOf: (s) => s.item || s.criteria,
+      merge: mergeScoringItem,
+      fallbackOf: (s) => [s.item, s.criteria],
+    },
+    'scoring',
+  );
+  const keyTerms = run(
+    sections.keyTerms,
+    {
+      keyOf: (k) => k.term,
+      merge: mergeKeyTerm,
+      fallbackOf: (k) => [k.value, k.term],
+      withConfidence: false,
+    },
+    'keyTerms',
+  );
+  const risks = run(
+    sections.risks,
+    {
+      keyOf: (r) => r.description,
+      merge: mergeRisk,
+      fallbackOf: (r) => [r.description, r.consequence],
+    },
+    'risks',
+  );
+  const clarifications = run(
+    sections.clarifications,
+    {
+      keyOf: (c) => c.question,
+      merge: mergeClarification,
+      fallbackOf: (c) => [c.question, c.reason],
+      withConfidence: false,
+    },
+    'clarifications',
+  );
+
+  if (checklist && verifier.enabled) {
+    checklist.findings = checklist.findings.map((finding) => {
+      if (finding.verdict === 'unjudged') return finding;
+      const annotated = annotateEvidence(verifier, finding.evidence, [finding.note]);
+      evidence.total += 1;
+      if (annotated.verified) evidence.verified += 1;
+      else evidence.unverified += 1;
+      if (annotated.recovered) evidence.recovered += 1;
+      return { ...finding, evidence: annotated.evidence };
+    });
+  }
+
+  return {
+    sections: {
+      qualifications,
+      scoring: { ...sections.scoring, items: scoringItems },
+      keyTerms,
+      risks,
+      clarifications,
+    },
+    checklist,
+    quality: {
+      sourceChecked: verifier.enabled,
+      duplicatesRemoved,
+      ...(verifier.enabled ? { evidence } : {}),
+    },
+  };
+}
+
+export function normalizeTenderAnalysis(raw, { task, sourceText } = {}) {
   if (typeof raw === 'string') raw = { status: 'succeeded', summary: raw };
   const source = asObject(raw);
   const failed = text(source.status, 20).toLowerCase() === 'failed';
   const overview = normalizeOverview(source);
-  const qualifications = failed ? [] : normalizeQualifications(source);
-  const scoring = failed ? normalizeScoring({}) : normalizeScoring(source);
-  const keyTerms = failed ? [] : normalizeKeyTerms(source);
-  const risks = failed ? [] : normalizeRisks(source);
-  const clarifications = failed ? [] : normalizeClarifications(source);
-  const checklist = failed ? null : normalizeChecklist(source, task?.input?.checklist);
+  let qualifications = failed ? [] : normalizeQualifications(source);
+  let scoring = failed ? normalizeScoring({}) : normalizeScoring(source);
+  let keyTerms = failed ? [] : normalizeKeyTerms(source);
+  let risks = failed ? [] : normalizeRisks(source);
+  let clarifications = failed ? [] : normalizeClarifications(source);
+  let checklist = failed ? null : normalizeChecklist(source, task?.input?.checklist);
+  let quality = null;
+
+  if (!failed) {
+    const applied = applyQuality(
+      { qualifications, scoring, keyTerms, risks, clarifications },
+      checklist,
+      typeof sourceText === 'string' ? sourceText : '',
+    );
+    ({ qualifications, scoring, keyTerms, risks, clarifications } = applied.sections);
+    checklist = applied.checklist;
+    quality = applied.quality;
+  }
   const generatedBy = asObject(source.generatedBy);
   const meta = asObject(source.meta);
   return {
@@ -317,6 +436,7 @@ export function normalizeTenderAnalysis(raw, { task } = {}) {
     risks,
     clarifications,
     checklist,
+    quality,
     promptVersion: text(source.promptVersion ?? meta.promptVersion, 40),
     generatedBy: {
       runtime: text(generatedBy.runtime ?? meta.runtime, 40),

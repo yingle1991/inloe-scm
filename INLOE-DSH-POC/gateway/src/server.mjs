@@ -16,7 +16,7 @@ import { S, isTerminal } from './stateMachine.mjs';
 import { assertTenant, assertProject, resolveToolAllowlist, assertAgentProfile } from './auth.mjs';
 import { parseApprovalQuery, encodeCursor } from './approvals.mjs';
 import { normalizeTenderAnalysis } from './results/tenderAnalysis.mjs';
-import { LIMITS } from '../../plugins/inloe-demo-plugin/src/sandbox.mjs';
+import { LIMITS, readScopedBuffer } from '../../plugins/inloe-demo-plugin/src/sandbox.mjs';
 import { loadScopeForTask, validateTaskFiles, writeFileOwner, writeScopeForTask } from './scope.mjs';
 import { normalizeChecklistInput } from './checklist.mjs';
 import { GatewayMetrics } from './metrics.mjs';
@@ -682,7 +682,20 @@ export function createGateway({
       return { approvalId, promise };
     },
     async setResult(result) {
-      return store.setResult(task.taskId, normalizeTenderAnalysis(result, { task }));
+      // 用上传原文核验证据引用；文件已删除或读取失败时跳过核验（只去重）
+      let sourceText;
+      const fileId = task.input?.fileIds?.[0];
+      if (fileId) {
+        try {
+          const { buffer } = await readScopedBuffer(storageRoot, fileId, { maxBytes: LIMITS.maxDocumentBytes });
+          sourceText = buffer.toString('utf8');
+        } catch (err) {
+          process.stderr.write(
+            `[gateway] 结果证据核验跳过（原文不可读） taskId=${task.taskId} code=${err.code ?? 'UNKNOWN'}\n`,
+          );
+        }
+      }
+      return store.setResult(task.taskId, normalizeTenderAnalysis(result, { task, sourceText }));
     },
     async setSessionRef(ref) {
       return store.setSessionRef(task.taskId, ref);

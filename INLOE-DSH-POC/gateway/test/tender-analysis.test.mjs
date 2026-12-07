@@ -153,3 +153,79 @@ test('checklist is null when task has no snapshot', () => {
 test('returns null for non-JSON assistant text', () => {
   assert.equal(parseAnalysisJson('无法解析该文件'), null);
 });
+
+const SOURCE = `第二章 投标人资格要求
+2.1 投标人须具备市政公用工程施工总承包一级及以上资质，并具有有效的安全生产许可证。
+2.2 近三年应完成 2 项污水处理工程业绩。
+评标办法：技术标满分 70 分，商务标满分 30 分。`;
+
+test('verifies evidence against source, merges duplicates and penalizes unverified items', () => {
+  const checklist = {
+    profileId: 'ann_default',
+    version: 1,
+    items: [{ itemId: 'ani_1', content: '技术标分值', consequence: '评分错误' }],
+  };
+  const result = normalizeTenderAnalysis(
+    {
+      status: 'succeeded',
+      qualifications: [
+        {
+          requirement: '具备市政公用工程施工总承包一级资质',
+          mandatory: false,
+          confidence: 0.9,
+          evidence: { section: '2.1', quote: '投标人须具备市政公用工程施工总承包一级及以上资质' },
+        },
+        {
+          requirement: '具备市政公用工程施工总承包一级资质',
+          mandatory: true,
+          confidence: 0.7,
+          evidence: { section: '2.1', quote: '安全生产许可证' },
+        },
+        {
+          requirement: '须提供 ISO9001 认证',
+          confidence: 0.8,
+          evidence: { section: '2.3', quote: '投标人须提供 ISO9001 质量管理体系认证' },
+        },
+      ],
+      keyTerms: [{ term: '投标保证金', value: '80 万元', evidence: { quote: '投标保证金 80 万元' } }],
+      risks: [{ description: '技术标满分 70 分', confidence: 0.5, evidence: { section: '评标办法' } }],
+      checklistFindings: [
+        { itemId: 'ani_1', verdict: 'hit', evidence: { quote: '技术标满分 70 分' } },
+      ],
+    },
+    { task: { taskId: 'task_1', input: { checklist } }, sourceText: SOURCE },
+  );
+
+  assert.equal(result.qualifications.length, 2);
+  assert.equal(result.qualifications[0].mandatory, true);
+  assert.equal(result.qualifications[0].confidence, 0.9);
+  assert.equal(result.qualifications[0].evidence.verified, true);
+  assert.equal(result.qualifications[0].evidence.match, 'quote');
+  assert.equal(result.qualifications[1].evidence.verified, false);
+  assert.equal(result.qualifications[1].confidence, 0.4);
+
+  assert.equal(result.risks[0].evidence.verified, true);
+  assert.equal(result.risks[0].evidence.match, 'requirement');
+  assert.equal(result.risks[0].evidence.quote, '技术标满分 70 分');
+
+  assert.equal(result.checklist.findings[0].evidence.verified, true);
+  assert.equal(result.quality.sourceChecked, true);
+  assert.equal(result.quality.duplicatesRemoved.qualifications, 1);
+  assert.deepEqual(result.quality.evidence, { total: 5, verified: 3, unverified: 2, recovered: 1 });
+});
+
+test('deduplicates without evidence fields when source is unavailable', () => {
+  const result = normalizeTenderAnalysis({
+    status: 'succeeded',
+    risks: [
+      { description: '未按格式提交', confidence: 0.6 },
+      { description: '未按格式提交 ', confidence: 0.5 },
+    ],
+  });
+  assert.equal(result.risks.length, 1);
+  assert.equal(result.risks[0].confidence, 0.6);
+  assert.equal(result.risks[0].evidence.verified, undefined);
+  assert.equal(result.quality.sourceChecked, false);
+  assert.equal(result.quality.evidence, undefined);
+  assert.equal(result.quality.duplicatesRemoved.risks, 1);
+});

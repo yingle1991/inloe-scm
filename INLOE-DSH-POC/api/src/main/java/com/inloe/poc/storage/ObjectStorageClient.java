@@ -20,6 +20,9 @@ public interface ObjectStorageClient {
 
     PresignedUrl presignGet(String key);
 
+    /** 服务端写入小对象（导出件等）；大文件仍走预签名直传。 */
+    void put(String key, byte[] content, String contentType);
+
     ObjectStat head(String key);
 
     /** 调用方负责关闭流；返回的流不做范围限制，调用方需按 maxBytes 自行截断。 */

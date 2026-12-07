@@ -26,6 +26,7 @@ public class FileUploadService {
             "application/pdf",
             "application/msword",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             "text/plain",
             "text/markdown");
 
@@ -199,7 +200,7 @@ public class FileUploadService {
         String value = (idx >= 0 ? raw.substring(0, idx) : raw).trim().toLowerCase(Locale.ROOT);
         if (!ALLOWED_CONTENT_TYPES.contains(value)) {
             throw new FileApiException(415, "FILE_TYPE_UNSUPPORTED",
-                    "仅支持 PDF、Word（.doc/.docx）和纯文本（.txt/.md）：" + value);
+                    "仅支持 PDF、Word（.doc/.docx）、Excel（.xlsx）和纯文本（.txt/.md）：" + value);
         }
         return value;
     }

@@ -2,6 +2,8 @@ package com.inloe.poc.web;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.inloe.poc.auth.PilotUserPrincipal;
+import com.inloe.poc.data.DataCredentialException;
+import com.inloe.poc.data.DataCredentialStore;
 import com.inloe.poc.document.DocumentTextExtractor;
 import com.inloe.poc.model.ModelProviderDtos;
 import com.inloe.poc.model.ModelProviderException;
@@ -53,6 +55,7 @@ import org.springframework.web.util.UriUtils;
 @Controller
 public class WorkbenchController {
 
+    private static final ObjectMapper ERROR_MAPPER = new ObjectMapper();
     private static final Set<String> TERMINAL = Set.of("COMPLETED", "FAILED", "CANCELLED", "TIMEOUT");
     private static final int DEFAULT_PAGE_SIZE = 10;
     private static final List<Integer> PAGE_SIZES = List.of(10, 20, 50);
@@ -218,6 +221,23 @@ public class WorkbenchController {
             pre { background: #F8FAFD; border: 1px solid var(--line2); border-radius: 8px; padding: 12px; overflow: auto;
               font-family: var(--mono); font-size: 11.5px; line-height: 1.55; color: #3E5573; white-space: pre-wrap; word-break: break-word; }
             .inline-form { display: inline; }
+            .metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+            .metric { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 13px 15px;
+              box-shadow: var(--shadow); }
+            .metric .k { font-size: 11px; color: var(--ink3); }
+            .metric .v { font-size: 24px; font-weight: 600; letter-spacing: -.4px; margin: 3px 0 1px; }
+            .metric .d { font-size: 11px; color: var(--ink3); }
+            .tabs { display: flex; gap: 4px; flex-wrap: wrap; margin: 0 0 14px; border-bottom: 1px solid var(--line); }
+            .tab { padding: 7px 12px 9px; font-size: 12.5px; color: var(--ink2); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+            .tab:hover { color: var(--ink); }
+            .tab.on { color: var(--brand); border-bottom-color: var(--brand); font-weight: 500; }
+            .matrix-table td, .matrix-table th { text-align: center; }
+            .matrix-table td:first-child, .matrix-table th:first-child { text-align: left; }
+            .matrix-table td.n { font-variant-numeric: tabular-nums; }
+            .matrix-table td.nz { color: var(--brand); font-weight: 600; background: #F7FAFF; }
+            .form-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+            .form-row select, .form-row input[type=text] { width: auto; min-width: 90px; padding: 3px 7px; font-size: 11.5px; }
+            .stack > * + * { margin-top: 14px; }
             .filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px 16px; align-items: end; margin: 0 0 14px; }
             .filters .filter-actions { display: flex; gap: 8px; align-items: center; }
             .pager { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 14px; }
@@ -226,6 +246,7 @@ public class WorkbenchController {
             @media (max-width: 900px) {
               .sb { width: 200px; flex-basis: 200px; }
               .grid { grid-template-columns: 1fr; }
+              .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
               .filters { grid-template-columns: 1fr; }
               th:nth-child(3), td:nth-child(3) { display: none; }
             }
@@ -239,6 +260,7 @@ public class WorkbenchController {
     private final DocumentTextExtractor extractor;
     private final ModelProviderStore modelProviders;
     private final ModelProviderTester modelProviderTester;
+    private final DataCredentialStore dataCredentials;
 
     public WorkbenchController(
             TaskService tasks,
@@ -248,7 +270,8 @@ public class WorkbenchController {
             ObjectMapper mapper,
             DocumentTextExtractor extractor,
             ModelProviderStore modelProviders,
-            ModelProviderTester modelProviderTester) {
+            ModelProviderTester modelProviderTester,
+            DataCredentialStore dataCredentials) {
         this.tasks = tasks;
         this.persistence = persistence;
         this.liveHub = liveHub;
@@ -257,6 +280,7 @@ public class WorkbenchController {
         this.extractor = extractor;
         this.modelProviders = modelProviders;
         this.modelProviderTester = modelProviderTester;
+        this.dataCredentials = dataCredentials;
     }
 
     @GetMapping("/")
@@ -485,6 +509,22 @@ public class WorkbenchController {
                 }
             }
         }
+        Map<String, Object> dataCredential = null;
+        String dataCredentialError = null;
+        try {
+            dataCredential = dataCredentials.view(user.tenantId()).orElse(null);
+        } catch (RuntimeException e) {
+            dataCredentialError = "企业数据配置加载失败：" + message(e);
+        }
+        boolean dataHasToken = dataCredential != null
+                && Boolean.TRUE.equals(dataCredential.get("hasToken"));
+        String dataTokenHint = dataHasToken
+                ? "已保存 " + str(dataCredential.get("tokenSuffix")) + "，留空保持不变"
+                : "首次配置必须填写企业只读令牌";
+        String dataMeta = dataCredential == null ? "当前未单独配置，回退到全局数仓令牌。"
+                : "当前企业：" + str(dataCredential.get("companyName"))
+                        + " · 更新 " + str(dataCredential.get("updatedBy"))
+                        + " · " + str(dataCredential.get("updatedAt"));
         String secretWarning = modelProviders.secretConfigured() ? ""
                 : errorBanner("未配置 INLOE_SECRET_KEY 环境变量：API Key 暂不能加密保存，请先由运维注入后再录入。");
         String html = page(shell(user, csrfToken, "models", "模型设置", """
@@ -563,6 +603,44 @@ public class WorkbenchController {
                       </table>
                     </div>
                   </section>
+                  <section class="card">
+                    <div class="card-h"><h2>企业数据范围</h2><span class="hint">租户 → 数仓企业只读令牌（加密入库）</span></div>
+                    <div class="card-b">
+                      __DATA_CRED_ERROR__
+                      <form method="post" action="/workbench/settings/data-credential">
+                        <input type="hidden" name="__CSRF_PARAM__" value="__CSRF_TOKEN__">
+                        <div class="grid">
+                          <div>
+                            <label for="dataCompanyName">企业名称（数仓采购单位全称）</label>
+                            <input id="dataCompanyName" name="companyName" type="text"
+                              value="__DATA_COMPANY__" placeholder="如 唐山市盾石信息技术有限公司" required>
+                          </div>
+                          <div>
+                            <label for="dataCompanyCode">企业编码（可选）</label>
+                            <input id="dataCompanyCode" name="companyCode" type="text" value="__DATA_CODE__">
+                          </div>
+                          <div>
+                            <label for="dataToken">企业只读令牌</label>
+                            <input id="dataToken" name="token" type="password" value=""
+                              autocomplete="new-password" placeholder="__DATA_TOKEN_HINT__">
+                          </div>
+                          <div>
+                            <label for="dataBaseUrl">数仓 MCP 地址（可选）</label>
+                            <input id="dataBaseUrl" name="baseUrl" type="text" value="__DATA_BASE_URL__"
+                              placeholder="默认使用全局 INLOE_DATA_MCP_URL">
+                          </div>
+                          <div>
+                            <label class="check"><input type="checkbox" name="enabled" __DATA_ENABLED__> 启用该企业的数仓访问</label>
+                            <label class="check"><input type="checkbox" name="clearToken"> 清除已保存的令牌</label>
+                          </div>
+                        </div>
+                        <div class="actions">
+                          <button class="btn primary" type="submit">保存企业数据配置</button>
+                        </div>
+                      </form>
+                      <p class="hint">企业名称须与数仓“采购单位”完全一致；令牌由数仓运营按企业签发（只读 analyst），不要使用平台审计令牌。__DATA_META__</p>
+                    </div>
+                  </section>
                 </div>
                 """),
                 values(
@@ -588,7 +666,17 @@ public class WorkbenchController {
                         "__CANCEL_EDIT__", editing == null ? ""
                                 : "<a class=\"btn secondary small\" href=\"/workbench/settings/models\">取消编辑</a>",
                         "__COUNT__", String.valueOf(items.size()),
-                        "__PROVIDER_ROWS__", modelProviderRows(items)));
+                        "__PROVIDER_ROWS__", modelProviderRows(items),
+                        "__DATA_CRED_ERROR__", dataCredentialError == null ? "" : errorBanner(dataCredentialError),
+                        "__DATA_COMPANY__", esc(dataCredential == null
+                                ? dataCredentials.defaultCompanyName()
+                                : str(dataCredential.get("companyName"))),
+                        "__DATA_CODE__", esc(dataCredential == null ? "" : str(dataCredential.get("companyCode"))),
+                        "__DATA_BASE_URL__", esc(dataCredential == null ? "" : str(dataCredential.get("baseUrl"))),
+                        "__DATA_TOKEN_HINT__", esc(dataTokenHint),
+                        "__DATA_ENABLED__", dataCredential == null
+                                || Boolean.TRUE.equals(dataCredential.get("enabled")) ? "checked" : "",
+                        "__DATA_META__", esc(dataMeta)));
         // 服务商行由 values() 晚于 shell() 注入，行内表单的 CSRF 占位需在此补一次替换
         html = html
                 .replace("__CSRF_PARAM__", esc(csrfToken.getParameterName()))
@@ -629,6 +717,33 @@ public class WorkbenchController {
                 return "redirect:/workbench/settings/models?edit="
                         + UriUtils.encodeQueryParam(form.get("providerId").trim(), StandardCharsets.UTF_8);
             }
+        }
+        return "redirect:/workbench/settings/models";
+    }
+
+    @PostMapping("/workbench/settings/data-credential")
+    public String saveDataCredential(@RequestParam Map<String, String> form,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        if (!"ADMIN".equals(user.role())) {
+            redirect.addFlashAttribute("error", "企业数据配置仅管理员可维护。");
+            return "redirect:/";
+        }
+        try {
+            Map<String, Object> view = dataCredentials.save(user.tenantId(), user.userId(),
+                    new DataCredentialStore.SaveRequest(
+                            form.get("companyName"),
+                            trimToNull(form.get("companyCode")),
+                            trimToNull(form.get("token")),
+                            trimToNull(form.get("baseUrl")),
+                            form.containsKey("clearToken"),
+                            form.containsKey("enabled")));
+            audit(user, "DATA_CREDENTIAL_SAVED", user.tenantId(), Map.of(
+                    "companyName", String.valueOf(view.get("companyName")),
+                    "hasToken", Boolean.TRUE.equals(view.get("hasToken")),
+                    "enabled", Boolean.TRUE.equals(view.get("enabled"))));
+            redirect.addFlashAttribute("notice", "已保存企业数据配置：" + view.get("companyName"));
+        } catch (DataCredentialException e) {
+            redirect.addFlashAttribute("error", e.getMessage());
         }
         return "redirect:/workbench/settings/models";
     }
@@ -800,7 +915,7 @@ public class WorkbenchController {
                     "BID_DOCUMENT_ANALYSIS",
                     "bid-analysis",
                     "web-" + UUID.randomUUID().toString().replace("-", "").substring(0, 20),
-                    new ApiDtos.CreateTaskRequest.Input(List.of(String.valueOf(fileId)), trimToNull(requirements)),
+                    new ApiDtos.CreateTaskRequest.Input(List.of(String.valueOf(fileId)), trimToNull(requirements), null, null),
                     new ApiDtos.CreateTaskRequest.Context("project", approvalRequired != null,
                             null, null, null, null, null, trimToNull(modelProviderId), trimToNull(model)));
             Map<String, Object> response = tasks.create(request, user);
@@ -1254,6 +1369,7 @@ public class WorkbenchController {
     private static String nav(PilotUserPrincipal user, String active) {
         StringBuilder sb = new StringBuilder("<div class=\"grp\">项目与投标</div>");
         sb.append(navItem("/", "◉", "任务看板", "tasks", active));
+        sb.append(navItem("/workbench/bid", "◧", "招采工作台", "bid", active));
         if ("APPROVER".equals(user.role()) || "ADMIN".equals(user.role())) {
             sb.append("<div class=\"grp\">评审与风险</div>");
             sb.append(navItem("/workbench/approvals", "◇", "审批待办", "approvals", active));
@@ -1272,7 +1388,7 @@ public class WorkbenchController {
                 + "<i>" + icon + "</i>" + esc(label) + "</a>";
     }
 
-    private static String shell(
+    static String shell(
             PilotUserPrincipal user, CsrfToken token, String active, String crumb, String body) {
         String html = """
                 <div class="app">
@@ -1316,7 +1432,100 @@ public class WorkbenchController {
                 .replace("__CRUMB__", esc(crumb))
                 .replace("__BODY__", body)
                 .replace("__CSRF_PARAM__", esc(token.getParameterName()))
-                .replace("__CSRF_TOKEN__", esc(token.getToken()));
+                .replace("__CSRF_TOKEN__", esc(token.getToken()))
+                + (canAsk(user) ? askAssistant() : "");
+    }
+
+    private static boolean canAsk(PilotUserPrincipal user) {
+        return "ADMIN".equals(user.role()) || "ANALYST".equals(user.role());
+    }
+
+    /** 全局悬浮问数助手：会话列表、多轮消息与引用/口径展示，所有页面共用。 */
+    private static String askAssistant() {
+        return """
+                <style>
+                .ask-fab{position:fixed;right:24px;bottom:24px;z-index:60;border:0;border-radius:999px;padding:12px 20px;
+                  background:linear-gradient(140deg,#4C86F5,#1238A6);color:#fff;font:inherit;font-weight:600;cursor:pointer;
+                  box-shadow:0 10px 26px rgba(31,90,224,.34);display:flex;align-items:center;gap:8px}
+                .ask-fab:hover{filter:brightness(1.05)}
+                .ask-fab .sp{font-size:15px}
+                .ask-panel{position:fixed;right:24px;bottom:86px;z-index:61;width:400px;height:min(660px,calc(100vh - 120px));
+                  background:#fff;border:1px solid var(--line);border-radius:16px;box-shadow:0 24px 60px rgba(16,32,58,.18);
+                  display:none;flex-direction:column;overflow:hidden}
+                .ask-panel.on{display:flex}
+                .ask-hd{display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid var(--line2);background:#fff}
+                .ask-hd b{font-size:13.5px}
+                .ask-hd .sub{font-size:10.5px;color:var(--ink3)}
+                .ask-hd .grow{flex:1;min-width:0}
+                .ask-hd select{max-width:150px;border:1px solid var(--line);border-radius:7px;padding:4px 6px;font:inherit;font-size:11px;color:var(--ink2);background:#fff}
+                .ask-ic{width:26px;height:26px;border-radius:7px;border:1px solid var(--line);background:#fff;color:var(--ink2);
+                  cursor:pointer;font-size:13px;line-height:1;padding:0}
+                .ask-ic:hover{color:var(--ink);border-color:#C9D6EA}
+                .ask-body{flex:1;overflow-y:auto;padding:14px;background:#F8FAFE;display:flex;flex-direction:column;gap:10px}
+                .ask-empty{color:var(--ink3);font-size:12px;text-align:center;margin:auto;line-height:1.8}
+                .ask-empty b{display:block;color:var(--ink2);font-size:13px;margin-bottom:4px}
+                .ask-msg{display:flex}
+                .ask-msg.user{justify-content:flex-end}
+                .ask-bub{max-width:88%;background:#fff;border:1px solid var(--line2);border-radius:12px;padding:9px 11px;
+                  font-size:12.5px;line-height:1.65;color:var(--ink);word-break:break-word;box-shadow:0 1px 2px rgba(16,32,58,.03)}
+                .ask-msg.user .ask-bub{background:var(--brandsoft);border-color:#D6E2FF;color:#17356E}
+                .ask-bub h3,.ask-bub h4{margin:8px 0 4px;font-size:13px}
+                .ask-bub p{margin:0 0 6px}
+                .ask-bub ul{margin:2px 0 6px;padding-left:18px}
+                .ask-bub li{margin:2px 0}
+                .ask-bub code{font-family:var(--mono);background:#F1F4FA;padding:0 4px;border-radius:4px;font-size:11.5px}
+                .ask-tbl{width:100%;border-collapse:collapse;margin:6px 0;font-size:11.5px}
+                .ask-tbl th,.ask-tbl td{border:1px solid var(--line);padding:4px 6px;text-align:left}
+                .ask-tbl th{background:#F4F7FC;color:var(--ink2);font-weight:600}
+                .ask-cites{margin-top:8px;border-top:1px dashed var(--line);padding-top:6px;display:flex;flex-direction:column;gap:4px}
+                .ask-cite{font-size:11px;color:var(--ink2);line-height:1.5}
+                .ask-cite .k{display:inline-block;background:var(--tealsoft);color:#0B6E62;border-radius:4px;padding:0 4px;margin-right:4px;font-size:10px}
+                .ask-cite .loc{display:block;color:var(--ink3);font-size:10.5px}
+                .ask-cite.unv .k{background:var(--ambersoft);color:var(--amber)}
+                .ask-cite em{color:var(--amber);font-style:normal;font-size:10px}
+                .ask-limits{margin-top:6px;font-size:11px;color:var(--ink2)}
+                .ask-limits summary{cursor:pointer;color:var(--ink3);font-size:10.5px}
+                .ask-limits ul{margin:4px 0 0;padding-left:16px}
+                .ask-meta,.ask-tools{margin-top:5px;font-size:10.5px;color:var(--ink3)}
+                .ask-bub.err{background:var(--redsoft);border-color:#F3D3CF;color:#8A231A}
+                .ask-bub.think{color:var(--ink2);display:flex;align-items:center;gap:7px}
+                .ask-dot{width:7px;height:7px;border-radius:50%;background:var(--brand);animation:askp 1.1s infinite}
+                @keyframes askp{0%,100%{opacity:.25}50%{opacity:1}}
+                .ask-ft{border-top:1px solid var(--line2);padding:10px 12px;background:#fff}
+                .ask-in{display:flex;gap:8px;align-items:flex-end}
+                .ask-in textarea{flex:1;resize:none;height:38px;max-height:110px;border:1px solid var(--line);border-radius:10px;
+                  padding:9px 10px;font:inherit;font-size:12.5px;color:var(--ink);outline:none;background:#FBFCFE}
+                .ask-in textarea:focus{border-color:#B9CDF2;background:#fff}
+                .ask-send{border:0;border-radius:9px;background:var(--brand);color:#fff;font:inherit;font-size:12px;
+                  padding:9px 14px;cursor:pointer;font-weight:600}
+                .ask-send:disabled{opacity:.45;cursor:default}
+                .ask-note{font-size:10px;color:var(--ink3);margin-top:5px;display:flex;justify-content:space-between;gap:8px}
+                .ask-err{color:var(--red);font-size:11px;margin-top:4px;display:none}
+                .ask-err.on{display:block}
+                @media (max-width:640px){.ask-panel{right:8px;left:8px;width:auto;bottom:78px}.ask-fab{right:14px;bottom:14px}}
+                </style>
+                <button class="ask-fab" id="askFab" type="button" aria-label="打开问数助手"><span class="sp">✦</span>问数</button>
+                <section class="ask-panel" id="askPanel" aria-label="招采问数助手">
+                  <div class="ask-hd">
+                    <div class="grow"><b>招采问数</b><div class="sub" id="askScope">本公司口径 · 数仓 T+1 · 只读</div></div>
+                    <select id="askConvSel" aria-label="选择会话"></select>
+                    <button class="ask-ic" id="askNew" type="button" title="新对话">＋</button>
+                    <button class="ask-ic" id="askClose" type="button" title="收起">×</button>
+                  </div>
+                  <div class="ask-body" id="askBody">
+                    <div class="ask-empty"><b>可以直接问我</b>例如：本公司近一年中标金额最高的供应商是谁？<br>某个条款在招标文件里的原文与定位？</div>
+                  </div>
+                  <div class="ask-ft">
+                    <div class="ask-in">
+                      <textarea id="askInput" rows="1" placeholder="问招采数据或本项目文件，Enter 发送，Shift+Enter 换行"></textarea>
+                      <button class="ask-send" id="askSend" type="button">发送</button>
+                    </div>
+                    <div class="ask-note"><span>答案带引用与口径；查不到会如实说明</span><span id="askState">就绪</span></div>
+                    <div class="ask-err" id="askErr"></div>
+                  </div>
+                </section>
+                <script src="/ask-widget.js" defer></script>
+                """;
     }
 
     private static String initial(PilotUserPrincipal user) {
@@ -2056,7 +2265,7 @@ public class WorkbenchController {
         return value == Math.rint(value) ? String.valueOf(value.longValue()) : String.valueOf(value);
     }
 
-    private static String errorPage(String title, String message, PilotUserPrincipal user, CsrfToken token) {
+    static String errorPage(String title, String message, PilotUserPrincipal user, CsrfToken token) {
         String body = """
                 <div class="page-head">
                   <div><h1>__TITLE__</h1><p class="sub">请求未能完成</p></div>
@@ -2070,7 +2279,7 @@ public class WorkbenchController {
                         "__MESSAGE__", esc(message)));
     }
 
-    private static String banners(Model model) {
+    static String banners(Model model) {
         Object error = model.getAttribute("error");
         Object notice = model.getAttribute("notice");
         StringBuilder sb = new StringBuilder();
@@ -2083,7 +2292,7 @@ public class WorkbenchController {
         return sb.toString();
     }
 
-    private static String page(String body, Map<String, String> values) {
+    static String page(String body, Map<String, String> values) {
         String html = """
                 <!doctype html>
                 <html lang="zh-CN">
@@ -2106,7 +2315,7 @@ public class WorkbenchController {
         return html;
     }
 
-    private static Map<String, String> values(String... pairs) {
+    static Map<String, String> values(String... pairs) {
         Map<String, String> map = new LinkedHashMap<>();
         for (int i = 0; i + 1 < pairs.length; i += 2) {
             map.put(pairs[i], pairs[i + 1]);
@@ -2114,11 +2323,11 @@ public class WorkbenchController {
         return map;
     }
 
-    private static ResponseEntity<String> html(String body) {
+    static ResponseEntity<String> html(String body) {
         return ResponseEntity.ok().contentType(new MediaType("text", "html", StandardCharsets.UTF_8)).body(body);
     }
 
-    private static ResponseEntity<String> html(String body, int status) {
+    static ResponseEntity<String> html(String body, int status) {
         return ResponseEntity.status(status)
                 .contentType(new MediaType("text", "html", StandardCharsets.UTF_8))
                 .body(body);
@@ -2133,14 +2342,14 @@ public class WorkbenchController {
         return normalized.substring(normalized.lastIndexOf('/') + 1);
     }
 
-    private String message(Throwable error) {
+    static String message(Throwable error) {
         if (error instanceof AccessDeniedException) {
             return "无权执行该操作";
         }
         if (error instanceof RestClientResponseException response) {
             String body = response.getResponseBodyAsString();
             try {
-                Map<?, ?> parsed = mapper.readValue(body, Map.class);
+                Map<?, ?> parsed = ERROR_MAPPER.readValue(body, Map.class);
                 if (parsed.get("error") instanceof Map<?, ?> detail && detail.get("message") != null) {
                     return String.valueOf(detail.get("message"));
                 }
@@ -2204,7 +2413,7 @@ public class WorkbenchController {
         return trimmed.isEmpty() ? null : trimmed;
     }
 
-    private static String esc(String value) {
+    static String esc(String value) {
         return HtmlUtils.htmlEscape(value == null ? "" : value);
     }
 }

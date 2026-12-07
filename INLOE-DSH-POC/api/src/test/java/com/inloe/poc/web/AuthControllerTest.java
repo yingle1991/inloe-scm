@@ -42,6 +42,9 @@ class AuthControllerTest {
     @MockBean
     private org.springframework.security.authentication.AuthenticationManager authenticationManager;
 
+    @MockBean
+    private com.inloe.poc.data.DataCredentialStore dataCredentialStore;
+
     @Test
     void loginStoresSessionAndReturnsUser() throws Exception {
         Authentication authentication = new UsernamePasswordAuthenticationToken(

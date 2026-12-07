@@ -36,6 +36,8 @@ services:
       - ../db/migrations/20261208_w3_approval_timeout.sql:/docker-entrypoint-initdb.d/08-approval-timeout.sql:ro
       - ../db/migrations/20261209_w3_result_export.sql:/docker-entrypoint-initdb.d/09-result-export.sql:ro
       - ../db/migrations/20261210_w4_annotation.sql:/docker-entrypoint-initdb.d/10-annotation.sql:ro
+      - ../db/migrations/20261211_bid_domain.sql:/docker-entrypoint-initdb.d/11-bid-domain.sql:ro
+      - ../db/migrations/20261212_bid_clause_index.sql:/docker-entrypoint-initdb.d/12-bid-clause-index.sql:ro
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-p${MYSQL_ROOT_PASSWORD:-inloe_poc}"]
       interval: 10s
@@ -96,6 +98,10 @@ services:
       MOCK_STEP_DELAY_MS: "60"
       INLOE_STORAGE_ROOT: /app/gateway/data/files
       INLOE_RESULT_ROOT: /app/gateway/data/results
+      INLOE_INTERNAL_TOKEN_SECRET: ${INLOE_INTERNAL_TOKEN_SECRET:-}
+      INLOE_BID_API_BASE_URL: ${INLOE_BID_API_BASE_URL:-http://api:8080}
+      INLOE_BID_TOOL_TIMEOUT_SECONDS: ${INLOE_BID_TOOL_TIMEOUT_SECONDS:-60}
+      INLOE_BID_TOKEN_TTL_SECONDS: ${INLOE_BID_TOKEN_TTL_SECONDS:-21600}
     volumes:
       - gateway-files:/app/gateway/data/files
       - gateway-results:/app/gateway/data/results
@@ -135,6 +141,10 @@ services:
       INLOE_RESULT_ROOT: /app/gateway/data/results
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       INLOE_SECRET_KEY: ${INLOE_SECRET_KEY:-}
+      INLOE_INTERNAL_TOKEN_SECRET: ${INLOE_INTERNAL_TOKEN_SECRET:-}
+      INLOE_BID_API_BASE_URL: ${INLOE_BID_API_BASE_URL:-http://api:8080}
+      INLOE_BID_TOOL_TIMEOUT_SECONDS: ${INLOE_BID_TOOL_TIMEOUT_SECONDS:-60}
+      INLOE_BID_TOKEN_TTL_SECONDS: ${INLOE_BID_TOKEN_TTL_SECONDS:-21600}
     volumes:
       - gateway-files:/app/gateway/data/files
       - gateway-results:/app/gateway/data/results
@@ -170,6 +180,13 @@ services:
       INLOE_DB_USER: root
       INLOE_DB_PASSWORD: ${MYSQL_ROOT_PASSWORD:-inloe_poc}
       INLOE_SECRET_KEY: ${INLOE_SECRET_KEY:-}
+      INLOE_INTERNAL_TOKEN_SECRET: ${INLOE_INTERNAL_TOKEN_SECRET:-}
+      INLOE_DATA_MCP_URL: ${INLOE_DATA_MCP_URL:-}
+      INLOE_DATA_MCP_TOKEN: ${INLOE_DATA_MCP_TOKEN:-}
+      INLOE_DATA_MCP_TIMEOUT_SECONDS: ${INLOE_DATA_MCP_TIMEOUT_SECONDS:-30}
+      INLOE_BID_ASSIST_ENABLED: ${INLOE_BID_ASSIST_ENABLED:-true}
+      INLOE_BID_ASSIST_TIMEOUT_SECONDS: ${INLOE_BID_ASSIST_TIMEOUT_SECONDS:-20}
+      INLOE_BID_ASSIST_COOLDOWN_SECONDS: ${INLOE_BID_ASSIST_COOLDOWN_SECONDS:-60}
       INLOE_OBJECT_STORAGE_ENABLED: "true"
       INLOE_OBJECT_STORAGE_ENDPOINT: http://minio:9000
       INLOE_OBJECT_STORAGE_PUBLIC_ENDPOINT: http://127.0.0.1:9102

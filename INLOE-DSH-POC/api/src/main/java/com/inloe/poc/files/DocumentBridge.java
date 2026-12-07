@@ -73,7 +73,8 @@ public class DocumentBridge {
                 request.taskType(),
                 request.agentProfile(),
                 request.clientRequestId(),
-                new ApiDtos.CreateTaskRequest.Input(resolvedIds, request.input().requirements()),
+                new ApiDtos.CreateTaskRequest.Input(resolvedIds, request.input().requirements(),
+                        request.input().documentId(), request.input().history()),
                 request.context());
         return new Resolved(mapped, links);
     }

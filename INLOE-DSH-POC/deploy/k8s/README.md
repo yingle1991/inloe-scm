@@ -54,7 +54,8 @@ DOCKERFILE
 kubectl -n inloe create secret generic inloe-gateway-secrets \
   --from-literal=mysql-root-password='***' \
   --from-literal=deepseek-api-key='***' \
-  --from-literal=inloe-secret-key='***'
+  --from-literal=inloe-secret-key='***' \
+  --from-literal=internal-token-secret='***'
 
 kubectl -n inloe create secret generic inloe-minio-secrets \
   --from-literal=root-user='inloe_minio' \
@@ -68,6 +69,11 @@ kubectl -n inloe create secret generic inloe-api-secrets \
 ```
 
 - `inloe-secret-key` 是模型服务商 API Key 的加密密钥，API 与网关必须一致；首次设置后不可更换。
+- `internal-token-secret` 是招采工具内部通道（`/internal/bid/tools`）的 HMAC 密钥，API 与网关必须一致；网关清单已设为必需项，只 Secret 中没有该键会导致网关 Pod 无法启动。已有 Secret 可补键：
+  ```bash
+  kubectl -n inloe patch secret inloe-gateway-secrets \
+    --type merge -p '{"stringData":{"internal-token-secret":"***"}}'
+  ```
 - 模型 Key 也可以在前端「模型服务商」页面录入（加密存库），此时 `deepseek-api-key` 可不配。
 - POC 命名空间需用 `-n inloe-poc` 重复创建同一组 Secret。
 
@@ -86,7 +92,9 @@ kubectl -n inloe create configmap inloe-db-init \
   --from-file=07-w3_approvals.sql=db/migrations/20261207_w3_approvals.sql \
   --from-file=08-w3_approval_timeout.sql=db/migrations/20261208_w3_approval_timeout.sql \
   --from-file=09-w3_result_export.sql=db/migrations/20261209_w3_result_export.sql \
-  --from-file=10-w4_annotation.sql=db/migrations/20261210_w4_annotation.sql
+  --from-file=10-w4_annotation.sql=db/migrations/20261210_w4_annotation.sql \
+  --from-file=11-bid_domain.sql=db/migrations/20261211_bid_domain.sql \
+  --from-file=12-bid_clause_index.sql=db/migrations/20261212_bid_clause_index.sql
 ```
 
 已有数据卷不会重复执行；后续迁移按顺序手工执行或另设迁移 Job。

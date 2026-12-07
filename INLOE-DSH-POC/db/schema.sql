@@ -1,6 +1,8 @@
 -- INLOE DSH POC 数据库初始化（MySQL 8.0）
 -- 与《V2.0 技术架构与实施设计》第 7 章对齐：业务数据与运行数据分离，租户字段全表必带。
 -- POC 范围：只建支撑端到端链路的最小表集，其余表在正式工程按第 7.2 节补齐。
+-- 初始化脚本由 mysql 客户端执行，必须显式声明连接字符集，否则中文种子数据会二次编码。
+SET NAMES utf8mb4;
 
 CREATE DATABASE IF NOT EXISTS inloe
   DEFAULT CHARACTER SET utf8mb4
@@ -28,7 +30,7 @@ CREATE TABLE IF NOT EXISTS sys_user (
   display_name    VARCHAR(128) NOT NULL COMMENT '显示名',
   tenant_id       CHAR(26)     NOT NULL COMMENT '所属租户',
   project_id      CHAR(26)     NULL COMMENT '所属项目；管理员可为空',
-  role            VARCHAR(24)  NOT NULL COMMENT 'SUBMITTER/APPROVER/ADMIN',
+  role            VARCHAR(24)  NOT NULL COMMENT 'SUBMITTER/APPROVER/ADMIN/ANALYST',
   status          VARCHAR(16)  NOT NULL DEFAULT 'ACTIVE' COMMENT 'ACTIVE/DISABLED',
   failed_attempts INT          NOT NULL DEFAULT 0 COMMENT '连续登录失败次数',
   locked_until    DATETIME(3)  NULL COMMENT '锁定截止时间',
@@ -43,9 +45,12 @@ CREATE TABLE IF NOT EXISTS bid_project (
   project_id   CHAR(26)     NOT NULL COMMENT '项目主键',
   tenant_id    CHAR(26)     NOT NULL COMMENT '所属租户',
   name         VARCHAR(255) NOT NULL COMMENT '项目名称',
+  code         VARCHAR(64)  NULL COMMENT '招标编号',
+  buyer        VARCHAR(255) NULL COMMENT '招标人/采购单位',
   bidder_role  VARCHAR(16)  NOT NULL DEFAULT 'BIDDER' COMMENT 'BIDDER/TENDERER',
   deadline     DATETIME(3)  NULL COMMENT '投标截止时间',
-  stage        VARCHAR(24)  NOT NULL DEFAULT 'INTEPRET' COMMENT '解读/资信/技术/报价/评审/归档',
+  stage        VARCHAR(24)  NOT NULL DEFAULT 'tender' COMMENT 'tender 发标/evaluating 评标/awarded 定标/archived 归档',
+  note         VARCHAR(1000) NULL COMMENT '备注',
   created_at   DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   deleted_at   DATETIME(3)  NULL,
   PRIMARY KEY (project_id),
@@ -57,10 +62,13 @@ CREATE TABLE IF NOT EXISTS bid_document (
   tenant_id       CHAR(26)     NOT NULL,
   project_id      CHAR(26)     NOT NULL,
   filename        VARCHAR(255) NOT NULL,
+  kind            VARCHAR(16)  NOT NULL DEFAULT 'tender' COMMENT 'tender/addendum/clarify/bid/boq/other',
+  subject         VARCHAR(255) NULL COMMENT '投标人全称（kind=bid/boq）',
   version         VARCHAR(32)  NOT NULL DEFAULT 'V1.0',
   page_count      INT          NOT NULL DEFAULT 0,
   content_hash    CHAR(64)     NOT NULL COMMENT '内容指纹，用于证据校验',
   status          VARCHAR(24)  NOT NULL DEFAULT 'PARSING' COMMENT 'PARSING/READY/FAILED',
+  parse_status    VARCHAR(16)  NULL COMMENT 'STORED/PARSING/PARSED/FAILED',
   storage_key     VARCHAR(512) NOT NULL COMMENT '对象存储键',
   created_by      CHAR(26)     NULL COMMENT '上传人 sys_user.user_id',
   size_bytes      BIGINT UNSIGNED NULL COMMENT '对象字节数（HEAD 校验）',
@@ -73,6 +81,7 @@ CREATE TABLE IF NOT EXISTS bid_document (
   created_at      DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (document_id),
   KEY idx_document_project (tenant_id, project_id, version),
+  KEY idx_document_kind (tenant_id, project_id, kind),
   KEY idx_document_task (task_id),
   KEY idx_document_status (tenant_id, status, created_at)
 ) COMMENT '项目文件';
@@ -187,6 +196,194 @@ SET @ddl := IF(@has_idx = 0,
 PREPARE stmt FROM @ddl;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
+
+-- 兼容已存在的库：补招投标业务域字段（与 db/migrations/20261211_bid_domain.sql 一致）
+SET @has_col := (
+  SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = 'inloe' AND TABLE_NAME = 'bid_document' AND COLUMN_NAME = 'kind'
+);
+SET @ddl := IF(@has_col = 0,
+  'ALTER TABLE bid_document ADD COLUMN kind VARCHAR(16) NOT NULL DEFAULT ''tender'' COMMENT ''tender/addendum/clarify/bid/boq/other'' AFTER filename',
+  'SELECT 1');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @has_col := (
+  SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = 'inloe' AND TABLE_NAME = 'bid_document' AND COLUMN_NAME = 'subject'
+);
+SET @ddl := IF(@has_col = 0,
+  'ALTER TABLE bid_document ADD COLUMN subject VARCHAR(255) NULL COMMENT ''投标人全称（kind=bid/boq）'' AFTER kind',
+  'SELECT 1');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @has_col := (
+  SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = 'inloe' AND TABLE_NAME = 'bid_document' AND COLUMN_NAME = 'parse_status'
+);
+SET @ddl := IF(@has_col = 0,
+  'ALTER TABLE bid_document ADD COLUMN parse_status VARCHAR(16) NULL COMMENT ''STORED/PARSING/PARSED/FAILED'' AFTER status',
+  'SELECT 1');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @has_idx := (
+  SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = 'inloe' AND TABLE_NAME = 'bid_document' AND INDEX_NAME = 'idx_document_kind'
+);
+SET @ddl := IF(@has_idx = 0,
+  'ALTER TABLE bid_document ADD KEY idx_document_kind (tenant_id, project_id, kind)',
+  'SELECT 1');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- 招投标业务域：文本块 / 条款 / 结论 / 产物（与 db/migrations/20261211_bid_domain.sql 一致）
+CREATE TABLE IF NOT EXISTS bid_block (
+  block_id     CHAR(26)     NOT NULL COMMENT '文本块主键',
+  tenant_id    CHAR(26)     NOT NULL,
+  project_id   CHAR(26)     NOT NULL,
+  document_id  CHAR(26)     NOT NULL,
+  seq          INT          NOT NULL COMMENT '文档流序号，从 0 开始',
+  kind         VARCHAR(16)  NOT NULL COMMENT 'para/heading/table_row',
+  style        VARCHAR(64)  NULL COMMENT '原始样式名',
+  level        TINYINT      NULL COMMENT '标题层级',
+  chapter      VARCHAR(255) NULL COMMENT '章节标题',
+  section      VARCHAR(255) NULL COMMENT '节标题',
+  page         INT          NULL COMMENT '页码；docx 无真实分页时取自目录条目',
+  table_index  INT          NULL COMMENT '表序号（kind=table_row）',
+  row_index    INT          NULL COMMENT '行序号（kind=table_row）',
+  `text`       MEDIUMTEXT   NOT NULL COMMENT '块正文（原文，不加工）',
+  char_count   INT          NOT NULL DEFAULT 0,
+  cells        JSON         NULL COMMENT '表格行单元格',
+  locator      VARCHAR(512) NULL COMMENT '可读定位：文件 § 章 / 节 · 表T行 · 块#序号',
+  source_hash  CHAR(64)     NOT NULL COMMENT '文本指纹（抹空白后 sha256），用于补遗比对与跨文件查重',
+  created_at   DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (block_id),
+  UNIQUE KEY uk_block_doc_seq (document_id, seq),
+  KEY idx_block_project (tenant_id, project_id, chapter),
+  KEY idx_block_hash (source_hash)
+) COMMENT '文档文本块（原文定位最小单元）';
+
+CREATE TABLE IF NOT EXISTS bid_clause (
+  clause_id    CHAR(26)     NOT NULL,
+  tenant_id    CHAR(26)     NOT NULL,
+  project_id   CHAR(26)     NOT NULL,
+  document_id  CHAR(26)     NOT NULL,
+  category     VARCHAR(24)  NOT NULL COMMENT 'qualification/disqualify/mandatory/format/scoring/drafting/technical/other/manual_review/excluded',
+  theme        VARCHAR(24)  NULL COMMENT '内容主题：bond/personnel/performance/license/finance/credit/price/delivery/format_sign/evaluation/tech_param/tech_solution/ip_other/unclassified',
+  code         VARCHAR(64)  NULL COMMENT '条款编号',
+  title        VARCHAR(255) NULL,
+  body         MEDIUMTEXT   NULL COMMENT '条款正文（可能被截断，按 clause_id + source_hash 回查原文）',
+  chapter      VARCHAR(255) NULL,
+  section      VARCHAR(255) NULL,
+  page         INT          NULL,
+  locator      VARCHAR(512) NULL,
+  source_hash  CHAR(64)     NULL,
+  keywords     VARCHAR(512) NULL COMMENT '规则命中的锚点词，逗号分隔',
+  theme_rule   VARCHAR(512) NULL COMMENT '主题命中锚点与交叉线索',
+  enabled      TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '是否纳入审查与导出（项目级启停）',
+  seq          INT          NULL COMMENT '条款在文档内的顺序',
+  method       VARCHAR(16)  NOT NULL DEFAULT 'rule' COMMENT 'rule/llm_assist/manual',
+  rule_ref     VARCHAR(512) NULL COMMENT '命中的规则与锚点说明',
+  indexed_at   DATETIME(3)  NULL COMMENT '主题索引回写时间',
+  created_at   DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at   DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (clause_id),
+  KEY idx_clause_project (tenant_id, project_id, category, enabled),
+  KEY idx_clause_theme (tenant_id, project_id, theme),
+  KEY idx_clause_doc (document_id, category)
+) COMMENT '招标要求条款（十类归口）';
+
+-- 兼容已存在的库：补主题索引字段（与 db/migrations/20261212_bid_clause_index.sql 一致）
+SET @has_col := (
+  SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = 'inloe' AND TABLE_NAME = 'bid_clause' AND COLUMN_NAME = 'theme_rule'
+);
+SET @ddl := IF(@has_col = 0,
+  'ALTER TABLE bid_clause ADD COLUMN theme_rule VARCHAR(512) NULL COMMENT ''主题命中锚点与交叉线索'' AFTER keywords',
+  'SELECT 1');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @has_col := (
+  SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = 'inloe' AND TABLE_NAME = 'bid_clause' AND COLUMN_NAME = 'indexed_at'
+);
+SET @ddl := IF(@has_col = 0,
+  'ALTER TABLE bid_clause ADD COLUMN indexed_at DATETIME(3) NULL COMMENT ''主题索引回写时间'' AFTER rule_ref',
+  'SELECT 1');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+CREATE TABLE IF NOT EXISTS bid_finding (
+  finding_id   CHAR(26)      NOT NULL,
+  tenant_id    CHAR(26)      NOT NULL,
+  project_id   CHAR(26)      NOT NULL,
+  document_id  CHAR(26)      NULL,
+  clause_id    CHAR(26)      NULL,
+  check_code   VARCHAR(32)   NOT NULL COMMENT '检查项编号，如 A05/B01/C05 或围串标 D01..D08',
+  subject      VARCHAR(255)  NULL COMMENT '涉及主体（评标侧填投标人全称）',
+  verdict      VARCHAR(24)   NOT NULL COMMENT 'supported/violated/suspect/insufficient/not_applicable',
+  level        VARCHAR(8)    NULL COMMENT '证据等级 Level-1..Level-4',
+  confidence   DECIMAL(4,3)  NULL COMMENT '置信度 0..1',
+  evidence     MEDIUMTEXT    NULL COMMENT '异常事实与原始出处（不进审计明文）',
+  method       VARCHAR(512)  NULL COMMENT '检测方法',
+  rule_ref     VARCHAR(512)  NULL COMMENT '对应条款/规则依据',
+  limitation   VARCHAR(1024) NULL COMMENT '证据局限（缺日志、扫描件无法验章等）',
+  source_hash  CHAR(64)      NULL,
+  chain_id     VARCHAR(64)   NULL COMMENT '组合证据链 id',
+  reviewer     VARCHAR(100)  NULL,
+  review_note  VARCHAR(2000) NULL,
+  reviewed_at  DATETIME(3)   NULL,
+  status       VARCHAR(16)   NOT NULL DEFAULT 'open' COMMENT 'open/confirmed/rejected/clarified',
+  created_at   DATETIME(3)   NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at   DATETIME(3)   NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (finding_id),
+  KEY idx_finding_project (tenant_id, project_id, check_code, status),
+  KEY idx_finding_clause (clause_id),
+  KEY idx_finding_subject (tenant_id, project_id, subject)
+) COMMENT '审查/核查结论（五档 + 证据四要素）';
+
+CREATE TABLE IF NOT EXISTS bid_artifact (
+  artifact_id  CHAR(26)      NOT NULL,
+  tenant_id    CHAR(26)      NOT NULL,
+  project_id   CHAR(26)      NOT NULL,
+  kind         VARCHAR(16)   NOT NULL COMMENT 'plan/report/other',
+  name         VARCHAR(255)  NOT NULL,
+  storage_key  VARCHAR(512)  NOT NULL COMMENT '对象存储键',
+  sha256       CHAR(64)      NULL,
+  size_bytes   BIGINT UNSIGNED NULL,
+  summary      VARCHAR(512)  NULL,
+  created_by   VARCHAR(64)   NULL,
+  created_at   DATETIME(3)   NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (artifact_id),
+  KEY idx_artifact_project (tenant_id, project_id, kind)
+) COMMENT '导出产物（分派清单/解读报告）';
+
+-- ---------------------------------------------------------------------------
+-- 存量迁移 id 映射（批次 C；与 db/migrations/20261216_bid_migration_map.sql 保持一致）
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS migration_id_map (
+  source_system  VARCHAR(32) NOT NULL COMMENT '来源系统，如 zc-mcp-gateway',
+  source_table   VARCHAR(32) NOT NULL COMMENT '来源表，如 project/document/block/clause/finding/artifact',
+  source_id      VARCHAR(64) NOT NULL COMMENT '来源主键',
+  target_table   VARCHAR(32) NOT NULL COMMENT '目标表，如 bid_project',
+  target_id      CHAR(26)    NOT NULL COMMENT '目标主键（前缀 + 22 hex）',
+  tenant_id      CHAR(26)    NOT NULL,
+  project_id     CHAR(26)    NULL COMMENT '目标项目；项目行与 project_id 相同',
+  created_at     DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (source_system, source_table, source_id),
+  KEY idx_migration_target (target_table, target_id),
+  KEY idx_migration_project (tenant_id, project_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+  COMMENT='存量迁移 id 映射（勿清理，重跑与回查依赖）';
 
 CREATE TABLE IF NOT EXISTS bid_task (
   task_id           CHAR(26)    NOT NULL COMMENT '任务主键',
@@ -591,7 +788,7 @@ CREATE TABLE IF NOT EXISTS gw_task_execution (
 -- ---------------------------------------------------------------------------
 INSERT IGNORE INTO sys_tenant (tenant_id, name) VALUES ('tenant_001', '演示企业（POC）');
 INSERT IGNORE INTO bid_project (project_id, tenant_id, name, deadline, stage)
-VALUES ('project_001', 'tenant_001', '滨江新区污水处理厂提标改造工程施工总承包', '2026-12-11 09:30:00.000', '资信');
+VALUES ('project_001', 'tenant_001', '滨江新区污水处理厂提标改造工程施工总承包', '2026-12-11 09:30:00.000', 'tender');
 -- ---------------------------------------------------------------------------
 -- 模型服务商配置（前端录入，Key 仅存密文；见 db/migrations/20261206_model_settings.sql）
 -- ---------------------------------------------------------------------------
@@ -614,3 +811,63 @@ CREATE TABLE IF NOT EXISTS inloe_model_provider (
   KEY idx_model_provider_default (tenant_id, is_default, enabled)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
   COMMENT='模型服务商配置（Key 加密存储）';
+
+-- ---------------------------------------------------------------------------
+-- 问数会话（M3；与 db/migrations/20261213_ask_conversation.sql 保持一致）
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS ask_conversation (
+  conversation_id VARCHAR(26)  NOT NULL,
+  tenant_id       CHAR(26)     NOT NULL,
+  project_id      CHAR(26)     NOT NULL,
+  user_id         CHAR(26)     NOT NULL,
+  title           VARCHAR(120) NOT NULL DEFAULT '新对话',
+  status          VARCHAR(16)  NOT NULL DEFAULT 'ACTIVE' COMMENT 'ACTIVE/DELETED',
+  last_message_at DATETIME(3)  NULL,
+  created_at      DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at      DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (conversation_id),
+  KEY idx_ask_conv_user (tenant_id, user_id, status, last_message_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+  COMMENT='问数会话';
+
+CREATE TABLE IF NOT EXISTS ask_message (
+  message_id        VARCHAR(26) NOT NULL,
+  conversation_id   VARCHAR(26) NOT NULL,
+  tenant_id         CHAR(26)    NOT NULL,
+  user_id           CHAR(26)    NOT NULL,
+  role              VARCHAR(12) NOT NULL COMMENT 'user/assistant',
+  content           MEDIUMTEXT  NULL,
+  status            VARCHAR(16) NOT NULL DEFAULT 'DONE' COMMENT 'RUNNING/DONE/FAILED',
+  task_id           VARCHAR(32) NULL COMMENT '网关 bid-ask 任务',
+  client_request_id VARCHAR(64) NULL COMMENT '客户端幂等键（仅用户消息）',
+  citations         JSON        NULL,
+  data_meta         JSON        NULL,
+  used_tools        JSON        NULL,
+  limits_json       JSON        NULL,
+  error_code        VARCHAR(48) NULL,
+  created_at        DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at        DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (message_id),
+  UNIQUE KEY uk_ask_msg_request (conversation_id, client_request_id),
+  KEY idx_ask_msg_conv (conversation_id, created_at),
+  KEY idx_ask_msg_task (task_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+  COMMENT='问数消息（用户问题与助手答复）';
+
+-- ---------------------------------------------------------------------------
+-- 租户企业数据凭证（方案二；与 db/migrations/20261214_data_credential.sql 保持一致）
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS inloe_data_credential (
+  tenant_id      VARCHAR(26)  NOT NULL,
+  company_name   VARCHAR(128) NOT NULL COMMENT '数仓采购单位全称，须与 company_name 完全一致',
+  company_code   VARCHAR(64)  NULL COMMENT '企业编码，仅用于展示与核对',
+  token_cipher   VARCHAR(1024) NULL COMMENT 'v1.<iv>.<cipher>，AES-256-GCM',
+  base_url       VARCHAR(255) NULL COMMENT '该租户的数仓 MCP 地址，空则用全局 INLOE_DATA_MCP_URL',
+  enabled        TINYINT(1)   NOT NULL DEFAULT 1,
+  created_by     VARCHAR(64)  NOT NULL,
+  created_at     DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_by     VARCHAR(64)  NOT NULL,
+  updated_at     DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (tenant_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+  COMMENT='租户企业数据凭证（令牌加密存储）';

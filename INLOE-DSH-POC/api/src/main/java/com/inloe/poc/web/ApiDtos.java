@@ -27,7 +27,15 @@ public final class ApiDtos {
 
         public record Input(
                 @Size(max = 64) List<String> fileIds,
-                @Size(max = 20000) String requirements) {
+                @Size(max = 20000) String requirements,
+                @Size(max = 64) String documentId,
+                @Size(max = 16) List<@Valid HistoryTurn> history) {
+
+            /** 问数多轮上下文：只作模型参考，服务端已裁剪长度与轮数。 */
+            public record HistoryTurn(
+                    @NotBlank @Pattern(regexp = "user|assistant") String role,
+                    @NotBlank @Size(max = 4000) String content) {
+            }
         }
 
         public record Context(

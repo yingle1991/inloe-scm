@@ -1,0 +1,596 @@
+{
+  "generatedAt": "2026-12-07T08:54:58.323Z",
+  "source": {
+    "system": "zc-mcp-gateway",
+    "db": "/Users/zhangyingle/zc-mcp-gateway/data/bid/bid.db",
+    "filesDir": "/Users/zhangyingle/zc-mcp-gateway/data/bid/files",
+    "artifactsDir": "/Users/zhangyingle/zc-mcp-gateway/data/bid/artifacts"
+  },
+  "target": {
+    "tenantId": "tenant_001",
+    "database": "root@127.0.0.1:3307/inloe"
+  },
+  "backup": null,
+  "sourceCounts": {
+    "project": 3,
+    "document": 7,
+    "block": 2291,
+    "clause": 1300,
+    "finding": 79,
+    "artifact": 6
+  },
+  "mappings": [
+    {
+      "sourceTable": "project",
+      "sourceId": "2c5c8a1899924add82401a9348ff25f3",
+      "targetTable": "bid_project",
+      "targetId": "prj_2941e1c68e1d2be18cfcc8"
+    },
+    {
+      "sourceTable": "project",
+      "sourceId": "ac24deea382b4a629d151c7d8aa373a9",
+      "targetTable": "bid_project",
+      "targetId": "prj_864a635ee2cbe1d9b35d43"
+    },
+    {
+      "sourceTable": "project",
+      "sourceId": "b56390081b0a466091fb7ab82317b958",
+      "targetTable": "bid_project",
+      "targetId": "prj_65c87e90dff4eb6b264807"
+    }
+  ],
+  "uploads": [
+    {
+      "type": "document",
+      "sourceId": "6a37fa86b8344d6f85a6c98f2c25a0ad",
+      "targetId": "doc_5d78a5d87f762855b5bf9c",
+      "key": "tenant_001/prj_864a635ee2cbe1d9b35d43/_incoming/doc_5d78a5d87f762855b5bf9c.docx",
+      "sizeBytes": 210905,
+      "sha256": "b60d10a657aa651fce02593220583256ac3a216a5ce9cfbbd5a14007eeb04517",
+      "verified": true,
+      "downloadVerified": true
+    },
+    {
+      "type": "document",
+      "sourceId": "14023a7fe8e0496e819653e71a012097",
+      "targetId": "doc_154467cdb44c7093cb8b65",
+      "key": "tenant_001/prj_2941e1c68e1d2be18cfcc8/_incoming/doc_154467cdb44c7093cb8b65.docx",
+      "sizeBytes": 216289,
+      "sha256": "79a9237afa7b1730b2ea5dd52da061752e056485207cba9e0d1f051991d26596",
+      "verified": true,
+      "downloadVerified": true
+    },
+    {
+      "type": "document",
+      "sourceId": "4d33e7f90eb74baca77f97b15b68940e",
+      "targetId": "doc_f73e6a3e1c9440ff7ccb1b",
+      "key": "tenant_001/prj_864a635ee2cbe1d9b35d43/_incoming/doc_f73e6a3e1c9440ff7ccb1b.pdf",
+      "sizeBytes": 15864102,
+      "sha256": "100f4105bf3b4fc56e536e43571a8f4517e72358bb8e7bbb6a4db714334097e5",
+      "verified": true,
+      "downloadVerified": true
+    },
+    {
+      "type": "document",
+      "sourceId": "a1cb2915be0f4f8bb96268c60095d57e",
+      "targetId": "doc_7d056423b5cb5071f358f0",
+      "key": "tenant_001/prj_864a635ee2cbe1d9b35d43/_incoming/doc_7d056423b5cb5071f358f0.pdf",
+      "sizeBytes": 6816940,
+      "sha256": "2af5d5c1adba6a1fb6470aae817c143563fc19d71abb58a288b2a87e97f7879c",
+      "verified": true,
+      "downloadVerified": true
+    },
+    {
+      "type": "document",
+      "sourceId": "85b3124ad83647bd96ec3776dcfcff43",
+      "targetId": "doc_fe00e2eb264f97fd9cfe67",
+      "key": "tenant_001/prj_65c87e90dff4eb6b264807/_incoming/doc_fe00e2eb264f97fd9cfe67.docx",
+      "sizeBytes": 61354,
+      "sha256": "2c4b4c6fd54f65c035deac14c7572c4aea9d422a08ec5dee240dce8945aebc5a",
+      "verified": true,
+      "downloadVerified": true
+    },
+    {
+      "type": "document",
+      "sourceId": "7461e073a45b412a80e46defcb213f70",
+      "targetId": "doc_1da1f5bea05bbe977220c1",
+      "key": "tenant_001/prj_65c87e90dff4eb6b264807/_incoming/doc_1da1f5bea05bbe977220c1.docx",
+      "sizeBytes": 36432,
+      "sha256": "fad5e0e5c1f3bfbf241da5f30ba03776077ba4c556605ffe4c81fcbe9d8e84c0",
+      "verified": true,
+      "downloadVerified": true
+    },
+    {
+      "type": "document",
+      "sourceId": "959fb4b6e4774e68994abf4c5c16745d",
+      "targetId": "doc_57ed738a98f50ffa9e735b",
+      "key": "tenant_001/prj_65c87e90dff4eb6b264807/_incoming/doc_57ed738a98f50ffa9e735b.docx",
+      "sizeBytes": 3671243,
+      "sha256": "dd210c0dafe4ace57b1cf697dd6ecc04f6ff269c5fd583388362852016f711d4",
+      "verified": true,
+      "downloadVerified": true
+    },
+    {
+      "type": "artifact",
+      "sourceId": "07973de857454ab4bc983d95b3c21466",
+      "targetId": "art_a8e4c1a9dcefd651d6e3fb",
+      "key": "tenant_001/prj_864a635ee2cbe1d9b35d43/artifacts/art_a8e4c1a9dcefd651d6e3fb.xlsx",
+      "sizeBytes": 169089,
+      "sha256": "9204c0cda93d7ab287effb17ecf04c6ada760c1f757d8357de56e747210a4246",
+      "verified": true,
+      "downloadVerified": true
+    },
+    {
+      "type": "artifact",
+      "sourceId": "bdf144019aaf4d4ab337448d36cfad0b",
+      "targetId": "art_82cf783770f54ee87b5ad5",
+      "key": "tenant_001/prj_864a635ee2cbe1d9b35d43/artifacts/art_82cf783770f54ee87b5ad5.docx",
+      "sizeBytes": 72080,
+      "sha256": "e48540e96a899b166707d2952e5f357d4d428c9ecc5ebe58a79e713ef76b9f4d",
+      "verified": true,
+      "downloadVerified": true
+    },
+    {
+      "type": "artifact",
+      "sourceId": "891961f7ab124269919468faee01e48e",
+      "targetId": "art_4413783f7612d21347d52f",
+      "key": "tenant_001/prj_2941e1c68e1d2be18cfcc8/artifacts/art_4413783f7612d21347d52f.xlsx",
+      "sizeBytes": 147506,
+      "sha256": "7b7c1ecd611bee58e75b0fc062167e79f7f77d9f0eba831abd8b191e9a0ed7a6",
+      "verified": true,
+      "downloadVerified": true
+    },
+    {
+      "type": "artifact",
+      "sourceId": "e27b1fede67246e2b225848b105c5288",
+      "targetId": "art_885e26cd087864912a409d",
+      "key": "tenant_001/prj_2941e1c68e1d2be18cfcc8/artifacts/art_885e26cd087864912a409d.docx",
+      "sizeBytes": 64280,
+      "sha256": "bdb7ee2a76636313bf9611bb1459084cb15fca10873b35cbaae93467ff031a74",
+      "verified": true,
+      "downloadVerified": true
+    },
+    {
+      "type": "artifact",
+      "sourceId": "a3f95268de3d4837a143dbe7b516654c",
+      "targetId": "art_eaf2ef767f48123667aa16",
+      "key": "tenant_001/prj_864a635ee2cbe1d9b35d43/artifacts/art_eaf2ef767f48123667aa16.docx",
+      "sizeBytes": 72175,
+      "sha256": "5903c825fd1a3a43acef05dddbfef4d93ae4e0a03428514a078be8d104690deb",
+      "verified": true,
+      "downloadVerified": true
+    },
+    {
+      "type": "artifact",
+      "sourceId": "7ba3ff3168be4f95b58d07d4e1317552",
+      "targetId": "art_35469029efda1acd7fce80",
+      "key": "tenant_001/prj_864a635ee2cbe1d9b35d43/artifacts/art_35469029efda1acd7fce80.xlsx",
+      "sizeBytes": 169088,
+      "sha256": "1ca11742df12665a7f681e7861744b4cb97f1999577845a6d8e6b535127ff28f",
+      "verified": true,
+      "downloadVerified": true
+    }
+  ],
+  "database": {
+    "project": {
+      "upserted": 3
+    },
+    "document": {
+      "upserted": 7
+    },
+    "block": {
+      "upserted": 2291
+    },
+    "clause": {
+      "upserted": 1300
+    },
+    "finding": {
+      "upserted": 79
+    },
+    "artifact": {
+      "upserted": 6
+    }
+  },
+  "validation": {
+    "rowCounts": {
+      "source": {
+        "project": 3,
+        "document": 7,
+        "block": 2291,
+        "clause": 1300,
+        "finding": 79,
+        "artifact": 6
+      },
+      "target": {
+        "project": 3,
+        "document": 7,
+        "block": 2291,
+        "clause": 1300,
+        "finding": 79,
+        "artifact": 6
+      },
+      "ok": true
+    },
+    "locatorSamples": [
+      {
+        "sourceBlockId": "3500aa8ba09348598dde3331eed46aa6",
+        "targetBlockId": "blk_785b72a29225d0451dd281",
+        "documentId": "6a37fa86b8344d6f85a6c98f2c25a0ad",
+        "locator": "招标文件（金隅集团AI底座项目）_BBMG-DSXX-2026-0017 260604 § 第二章 投标人须知 § 投标人须知前附表 · 表T0行0 · 块#39",
+        "ok": true
+      },
+      {
+        "sourceBlockId": "72cb648e86f84df0aab2b49abdd8c571",
+        "targetBlockId": "blk_dd238d9ecffd9915f1ab96",
+        "documentId": "6a37fa86b8344d6f85a6c98f2c25a0ad",
+        "locator": "招标文件（金隅集团AI底座项目）_BBMG-DSXX-2026-0017 260604 § 第二章 投标人须知 § 投标人须知前附表 · 表T0行1 · 块#40",
+        "ok": true
+      },
+      {
+        "sourceBlockId": "a3de781f7b9b465781f56aa1a6723b5c",
+        "targetBlockId": "blk_0025cc2eb02f7abac7586d",
+        "documentId": "14023a7fe8e0496e819653e71a012097",
+        "locator": "招标文件（人工智能大模型 Token 算力服务采购项目）_BBMG-JYSK-2026-0014 -1201(7) § 第二章 投标人须知 § 投标人须知前附表 · 表T0行0 · 块#32",
+        "ok": true
+      },
+      {
+        "sourceBlockId": "6b0ea184ca024e11ae8bbb88798488c0",
+        "targetBlockId": "blk_c1d047ecf56af559fe0479",
+        "documentId": "14023a7fe8e0496e819653e71a012097",
+        "locator": "招标文件（人工智能大模型 Token 算力服务采购项目）_BBMG-JYSK-2026-0014 -1201(7) § 第二章 投标人须知 § 投标人须知前附表 · 表T0行1 · 块#33",
+        "ok": true
+      },
+      {
+        "sourceBlockId": "4eef648bbc6d498f84c8ed6ec5fd70ed",
+        "targetBlockId": "blk_d8a504b5b3b3acf5527736",
+        "documentId": "85b3124ad83647bd96ec3776dcfcff43",
+        "locator": "金隅地产集团天津管理中心全民营销服务招标文件 § 第一部分 项目简介 § 1.1招标公告 · 表T0行0 · 块#16",
+        "ok": true
+      },
+      {
+        "sourceBlockId": "de8ee768370b4916b3c25882707a8223",
+        "targetBlockId": "blk_cae6990536c8122f800089",
+        "documentId": "85b3124ad83647bd96ec3776dcfcff43",
+        "locator": "金隅地产集团天津管理中心全民营销服务招标文件 § 第一部分 项目简介 § 1.1招标公告 · 表T0行1 · 块#17",
+        "ok": true
+      },
+      {
+        "sourceBlockId": "2e5d4c1d079047fdaa7758770fdb9fbf",
+        "targetBlockId": "blk_2ab438865fdc26c1eef590",
+        "documentId": "7461e073a45b412a80e46defcb213f70",
+        "locator": "金隅地产集团天津管理中心全民营销服务（商务文件） § 投 标 函 · 表T0行0 · 块#15",
+        "ok": true
+      },
+      {
+        "sourceBlockId": "0ac8269cec154490b4b6f427c7e25f0a",
+        "targetBlockId": "blk_49cdf8cda360c79a132ec2",
+        "documentId": "7461e073a45b412a80e46defcb213f70",
+        "locator": "金隅地产集团天津管理中心全民营销服务（商务文件） § 投 标 函 · 表T0行1 · 块#16",
+        "ok": true
+      },
+      {
+        "sourceBlockId": "4324b76570b944c1b856a16c65a95621",
+        "targetBlockId": "blk_7af83cc4c336a67182450d",
+        "documentId": "959fb4b6e4774e68994abf4c5c16745d",
+        "locator": "金隅地产集团天津管理中心全民营销服务（技术文件） § 流程管理 § 承诺 · 表T0行0 · 块#165",
+        "ok": true
+      },
+      {
+        "sourceBlockId": "11ed05bbf7524ff3b8136c855efd48ba",
+        "targetBlockId": "blk_32f5b6f4109481268d9f79",
+        "documentId": "959fb4b6e4774e68994abf4c5c16745d",
+        "locator": "金隅地产集团天津管理中心全民营销服务（技术文件） § 流程管理 § 承诺 · 表T0行1 · 块#166",
+        "ok": true
+      }
+    ],
+    "locatorOk": 10,
+    "locatorTotal": 10,
+    "fieldSamples": [
+      {
+        "table": "bid_project",
+        "sourceId": "ac24deea382b4a629d151c7d8aa373a9",
+        "targetId": "prj_864a635ee2cbe1d9b35d43",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_project",
+        "sourceId": "2c5c8a1899924add82401a9348ff25f3",
+        "targetId": "prj_2941e1c68e1d2be18cfcc8",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_project",
+        "sourceId": "b56390081b0a466091fb7ab82317b958",
+        "targetId": "prj_65c87e90dff4eb6b264807",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_document",
+        "sourceId": "6a37fa86b8344d6f85a6c98f2c25a0ad",
+        "targetId": "doc_5d78a5d87f762855b5bf9c",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_document",
+        "sourceId": "14023a7fe8e0496e819653e71a012097",
+        "targetId": "doc_154467cdb44c7093cb8b65",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_document",
+        "sourceId": "4d33e7f90eb74baca77f97b15b68940e",
+        "targetId": "doc_f73e6a3e1c9440ff7ccb1b",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_document",
+        "sourceId": "a1cb2915be0f4f8bb96268c60095d57e",
+        "targetId": "doc_7d056423b5cb5071f358f0",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_document",
+        "sourceId": "85b3124ad83647bd96ec3776dcfcff43",
+        "targetId": "doc_fe00e2eb264f97fd9cfe67",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_document",
+        "sourceId": "7461e073a45b412a80e46defcb213f70",
+        "targetId": "doc_1da1f5bea05bbe977220c1",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_document",
+        "sourceId": "959fb4b6e4774e68994abf4c5c16745d",
+        "targetId": "doc_57ed738a98f50ffa9e735b",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_clause",
+        "sourceId": "dd42586758d3423b9763ddcaaa075df8",
+        "targetId": "clc_a6c685d9d8720f1044af31",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_clause",
+        "sourceId": "798ba358b12f4229b055e23195d45228",
+        "targetId": "clc_d47ccadb1e8f6b7c6ef660",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_clause",
+        "sourceId": "4da770a7d5f644bf8fe04b40cff393f1",
+        "targetId": "clc_c6fdd728e1a5da0f1e843a",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_clause",
+        "sourceId": "e9a9eb0cb47e4582bd96d8ba0bbadb07",
+        "targetId": "clc_ecbc51bb0a4cca0b15d3f6",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_clause",
+        "sourceId": "56b80b3db6524288934229ca8f773584",
+        "targetId": "clc_20893e18e878caae8739e7",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_clause",
+        "sourceId": "b9da1a6d0fc94aafbb4cb212f27f0893",
+        "targetId": "clc_6b766fadafe5c2250ff330",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_clause",
+        "sourceId": "43430d65814b471ebc9bbc559b7ed609",
+        "targetId": "clc_339b2e0a88e83020ac2edb",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_clause",
+        "sourceId": "dc32a720b3374de4bf9fa7a7e7d73637",
+        "targetId": "clc_a3eb7192815f3f5f93b617",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_clause",
+        "sourceId": "3f376304ed9347c0a7f3cc4060fdb91b",
+        "targetId": "clc_bd9dcd8f9ce590bb8645c6",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_finding",
+        "sourceId": "030ded233da34bd196a54b1601f776f5",
+        "targetId": "fnd_0a63c891ab48730e86bde8",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_finding",
+        "sourceId": "87cdacc71c6c44a6aadddeb815938ce6",
+        "targetId": "fnd_3549f953199d25949fa60e",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_finding",
+        "sourceId": "ff259d0c616a4c3980d33146dd3740f1",
+        "targetId": "fnd_dbac94d63aad75dc68ada6",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_artifact",
+        "sourceId": "07973de857454ab4bc983d95b3c21466",
+        "targetId": "art_a8e4c1a9dcefd651d6e3fb",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_artifact",
+        "sourceId": "bdf144019aaf4d4ab337448d36cfad0b",
+        "targetId": "art_82cf783770f54ee87b5ad5",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_artifact",
+        "sourceId": "891961f7ab124269919468faee01e48e",
+        "targetId": "art_4413783f7612d21347d52f",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_artifact",
+        "sourceId": "e27b1fede67246e2b225848b105c5288",
+        "targetId": "art_885e26cd087864912a409d",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_artifact",
+        "sourceId": "a3f95268de3d4837a143dbe7b516654c",
+        "targetId": "art_eaf2ef767f48123667aa16",
+        "ok": true,
+        "mismatches": []
+      },
+      {
+        "table": "bid_artifact",
+        "sourceId": "7ba3ff3168be4f95b58d07d4e1317552",
+        "targetId": "art_35469029efda1acd7fce80",
+        "ok": true,
+        "mismatches": []
+      }
+    ],
+    "fieldSamplesOk": true,
+    "artifactDownloads": [
+      {
+        "sourceId": "07973de857454ab4bc983d95b3c21466",
+        "targetId": "art_a8e4c1a9dcefd651d6e3fb",
+        "artifactId": "art_a8e4c1a9dcefd651d6e3fb",
+        "sizeBytes": 169089,
+        "sha256": "9204c0cda93d7ab287effb17ecf04c6ada760c1f757d8357de56e747210a4246",
+        "ok": true
+      },
+      {
+        "sourceId": "bdf144019aaf4d4ab337448d36cfad0b",
+        "targetId": "art_82cf783770f54ee87b5ad5",
+        "artifactId": "art_82cf783770f54ee87b5ad5",
+        "sizeBytes": 72080,
+        "sha256": "e48540e96a899b166707d2952e5f357d4d428c9ecc5ebe58a79e713ef76b9f4d",
+        "ok": true
+      },
+      {
+        "sourceId": "891961f7ab124269919468faee01e48e",
+        "targetId": "art_4413783f7612d21347d52f",
+        "artifactId": "art_4413783f7612d21347d52f",
+        "sizeBytes": 147506,
+        "sha256": "7b7c1ecd611bee58e75b0fc062167e79f7f77d9f0eba831abd8b191e9a0ed7a6",
+        "ok": true
+      },
+      {
+        "sourceId": "e27b1fede67246e2b225848b105c5288",
+        "targetId": "art_885e26cd087864912a409d",
+        "artifactId": "art_885e26cd087864912a409d",
+        "sizeBytes": 64280,
+        "sha256": "bdb7ee2a76636313bf9611bb1459084cb15fca10873b35cbaae93467ff031a74",
+        "ok": true
+      },
+      {
+        "sourceId": "a3f95268de3d4837a143dbe7b516654c",
+        "targetId": "art_eaf2ef767f48123667aa16",
+        "artifactId": "art_eaf2ef767f48123667aa16",
+        "sizeBytes": 72175,
+        "sha256": "5903c825fd1a3a43acef05dddbfef4d93ae4e0a03428514a078be8d104690deb",
+        "ok": true
+      },
+      {
+        "sourceId": "7ba3ff3168be4f95b58d07d4e1317552",
+        "targetId": "art_35469029efda1acd7fce80",
+        "artifactId": "art_35469029efda1acd7fce80",
+        "sizeBytes": 169088,
+        "sha256": "1ca11742df12665a7f681e7861744b4cb97f1999577845a6d8e6b535127ff28f",
+        "ok": true
+      }
+    ],
+    "artifactDownloadsOk": true,
+    "documentDownloads": [
+      {
+        "sourceId": "6a37fa86b8344d6f85a6c98f2c25a0ad",
+        "documentId": "doc_5d78a5d87f762855b5bf9c",
+        "sizeBytes": 210905,
+        "ok": true
+      },
+      {
+        "sourceId": "14023a7fe8e0496e819653e71a012097",
+        "documentId": "doc_154467cdb44c7093cb8b65",
+        "sizeBytes": 216289,
+        "ok": true
+      },
+      {
+        "sourceId": "4d33e7f90eb74baca77f97b15b68940e",
+        "documentId": "doc_f73e6a3e1c9440ff7ccb1b",
+        "sizeBytes": 15864102,
+        "ok": true
+      },
+      {
+        "sourceId": "a1cb2915be0f4f8bb96268c60095d57e",
+        "documentId": "doc_7d056423b5cb5071f358f0",
+        "sizeBytes": 6816940,
+        "ok": true
+      },
+      {
+        "sourceId": "85b3124ad83647bd96ec3776dcfcff43",
+        "documentId": "doc_fe00e2eb264f97fd9cfe67",
+        "sizeBytes": 61354,
+        "ok": true
+      },
+      {
+        "sourceId": "7461e073a45b412a80e46defcb213f70",
+        "documentId": "doc_1da1f5bea05bbe977220c1",
+        "sizeBytes": 36432,
+        "ok": true
+      },
+      {
+        "sourceId": "959fb4b6e4774e68994abf4c5c16745d",
+        "documentId": "doc_57ed738a98f50ffa9e735b",
+        "sizeBytes": 3671243,
+        "ok": true
+      }
+    ],
+    "documentDownloadsOk": true
+  },
+  "warnings": [],
+  "dryRun": false,
+  "mappingCount": 3686,
+  "mappingCounts": {
+    "artifact": 6,
+    "block": 2291,
+    "clause": 1300,
+    "document": 7,
+    "finding": 79,
+    "project": 3
+  },
+  "durationMs": 1718
+}

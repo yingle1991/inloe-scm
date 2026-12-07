@@ -12,7 +12,11 @@ import path from 'node:path';
 import plugin from '../../../plugins/inloe-demo-plugin/src/index.mjs';
 import { LIMITS, readScopedBuffer, tryReadScopedJson } from '../../../plugins/inloe-demo-plugin/src/sandbox.mjs';
 import { PROMPT_VERSION, buildBidReviewPrompt } from '../prompts/bid-review.mjs';
+import { PROMPT_VERSION as BID_DOMAIN_PROMPT_VERSION, buildBidDomainReviewPrompt } from '../prompts/bid-domain-review.mjs';
+import { PROMPT_VERSION as BID_ASK_PROMPT_VERSION, buildBidAskPrompt } from '../prompts/bid-ask.mjs';
+import { bidRoleForAllowlist, mintBidToken } from '../bidToken.mjs';
 import { parseAnalysisJson } from '../results/tenderAnalysis.mjs';
+import { normalizeBidAskResult, parseBidAskAnswer } from '../results/bidAsk.mjs';
 import { salvageSubmittedResult } from '../results/salvage.mjs';
 import { syncModelPatch } from '../modelPatch.mjs';
 import { DshProcess } from './dshProcess.mjs';
@@ -32,7 +36,7 @@ function intEnv(name, fallback) {
 
 // 模型服务商偶发 5xx/限流/链路抖动：DSH 提示可直接发 continue 续跑
 // 网络类（ECONNRESET/TLS 中断等）真实压测中出现过：上游连接在 TLS 握手前被重置，属可重试
-const TRANSIENT_MODEL_ERROR = /(temporarily unavailable|overloaded|rate.?limit|too many requests|\b(429|502|503|504)\b|ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|network socket disconnected|secure TLS connection)/i;
+const TRANSIENT_MODEL_ERROR = /(temporarily unavailable|overloaded|rate.?limit|too many requests|\b(429|502|503|504)\b|ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|network socket disconnected|secure TLS connection|request timed out|connect timeout|UND_ERR_CONNECT_TIMEOUT)/i;
 // tool 参数 JSON 在流中途结束：长结果偶发缺尾部括号，补一次「重新完整提交」有较大概率成功
 const TRUNCATED_TOOL_OUTPUT = /(Unterminated|Unexpected end of (?:JSON|input)|at position \d+)/i;
 const TRUNCATED_RETRY_PROMPT = '上一次提交的结果 JSON 不完整（括号未闭合）。请直接重新调用 inloe_result_submit，一次性提交完整且合法的 JSON 结果对象；不要重复已完成的检索与分析步骤。';
@@ -87,6 +91,8 @@ export class DshRuntime {
     this.startupTimeoutMs =
       startupTimeoutMs ?? startupWaitMs ?? intEnv('INLOE_DSH_STARTUP_TIMEOUT_MS', 8000);
     this.queueTimeoutMs = queueTimeoutMs ?? intEnv('INLOE_DSH_QUEUE_TIMEOUT_MS', 30000);
+    this.bidApiBaseUrl = process.env.INLOE_BID_API_BASE_URL ?? 'http://127.0.0.1:8080';
+    this.bidTokenTtlSeconds = intEnv('INLOE_BID_TOKEN_TTL_SECONDS', 21600);
     this.pool = new DshProcessPool({
       maxProcesses: maxProcesses ?? intEnv('INLOE_DSH_MAX_PROCESSES', 8),
       maxProcessesPerTenant: maxProcessesPerTenant ?? intEnv('INLOE_DSH_MAX_PROCESSES_PER_TENANT', 4),
@@ -126,6 +132,7 @@ export class DshRuntime {
     // 会话 id 由 INLOE 生成并复用：同一任务重试不会新建会话
     const sessionId = `sess_${taskId}`;
     const modelPlan = await this.#resolveModelPlan(ctx.task);
+    const toolEnv = this.#toolEnv(ctx.task);
 
     const lease = await this.pool.acquire({ taskId, tenantId, timeoutMs: this.#queueBudget(ctx.task) });
     let proc = null;
@@ -139,7 +146,7 @@ export class DshRuntime {
         provider: modelPlan?.provider ?? this.provider,
         model: modelPlan?.model ?? this.model,
         startupTimeoutMs: this.startupTimeoutMs,
-        envVars: modelPlan?.env,
+        envVars: { ...(modelPlan?.env ?? {}), ...toolEnv },
         watchdog: this.watchdog,
         ctx,
       });
@@ -224,13 +231,18 @@ export class DshRuntime {
       // 插件树尚未挂载时，退回使用模型最后一条文本回答，避免真实轮次白跑
       let result = (await this.#loadResult(taskId)) ?? proc.salvagedResult;
       if (!result && proc.lastAssistantText) {
-        result = parseAnalysisJson(proc.lastAssistantText) ?? {
-          taskId,
-          agentProfile: ctx.task.agentProfile,
-          status: 'succeeded',
-          summary: proc.lastAssistantText,
-          generatedBy: { runtime: 'dsh', model: proc.model, source: 'assistant-text' },
-        };
+        const askAnswer = ctx.task.taskType === 'bid-ask' ? parseBidAskAnswer(proc.lastAssistantText) : null;
+        if (askAnswer) {
+          result = normalizeBidAskResult({ ...askAnswer, taskId }, { task: ctx.task });
+        } else {
+          result = parseAnalysisJson(proc.lastAssistantText) ?? {
+            taskId,
+            agentProfile: ctx.task.agentProfile,
+            status: 'succeeded',
+            summary: proc.lastAssistantText,
+            generatedBy: { runtime: 'dsh', model: proc.model, source: 'assistant-text' },
+          };
+        }
       }
       if (!result) {
         throw Object.assign(
@@ -238,7 +250,12 @@ export class DshRuntime {
           { code: 'GW_RESULT_NOT_SUBMITTED' },
         );
       }
-      result.promptVersion = result.promptVersion ?? PROMPT_VERSION;
+      result.promptVersion = result.promptVersion
+        ?? (ctx.task.taskType === 'bid-domain-review'
+          ? BID_DOMAIN_PROMPT_VERSION
+          : ctx.task.taskType === 'bid-ask'
+            ? BID_ASK_PROMPT_VERSION
+            : PROMPT_VERSION);
       // 工具提交的结果通常不带运行时元信息，由网关补齐，契约里 generatedBy/model 不依赖模型自觉
       const meta = result.generatedBy && typeof result.generatedBy === 'object' ? result.generatedBy : {};
       result.generatedBy = {
@@ -308,7 +325,53 @@ export class DshRuntime {
     return plan;
   }
 
+  /** 工具白名单与内部令牌只注入本任务子进程；令牌不落库、不进日志。 */
+  #toolEnv(task) {
+    const allowlist = Array.isArray(task.toolAllowlist) && task.toolAllowlist.length > 0
+      ? task.toolAllowlist
+      : null;
+    if (!allowlist) return {};
+    const env = { INLOE_TASK_ALLOWLIST: JSON.stringify(allowlist) };
+    const role = bidRoleForAllowlist(allowlist);
+    if (!role) return env;
+    const secret = process.env.INLOE_INTERNAL_TOKEN_SECRET;
+    if (!secret) {
+      const err = new Error('INLOE_INTERNAL_TOKEN_SECRET 未配置，无法签发招采工具内部令牌');
+      err.code = 'GW_INTERNAL_TOKEN_MISSING';
+      throw err;
+    }
+    env.INLOE_BID_API_BASE_URL = this.bidApiBaseUrl;
+    env.INLOE_BID_TOKEN = mintBidToken({
+      tenantId: task.tenantId ?? 'default',
+      projectId: task.projectId,
+      taskId: task.taskId,
+      role,
+      secret,
+      ttlSeconds: this.bidTokenTtlSeconds,
+    });
+    return env;
+  }
+
   async #buildPrompt(task) {
+    if (task.taskType === 'bid-ask') {
+      return buildBidAskPrompt({
+        task,
+        requirements: task.input?.requirements,
+        documentId: task.input?.documentId ?? task.input?.documentIds?.[0],
+        history: task.input?.history,
+      });
+    }
+    if (task.taskType === 'bid-domain-review') {
+      return buildBidDomainReviewPrompt({
+        task,
+        fileIds: task.input?.fileIds ?? [],
+        documentId: task.input?.documentId ?? task.input?.documentIds?.[0],
+        subject: task.input?.subject,
+        kind: task.input?.kind,
+        assist: task.input?.assist,
+        requirements: task.input?.requirements,
+      });
+    }
     const requirements =
       task.input?.requirements ?? '完整解析招标文件：项目概况、资格条件（含否决项）、评分办法与分值、废标/合规风险、需澄清问题，并给出原文定位';
     const fileId = task.input?.fileIds?.[0];

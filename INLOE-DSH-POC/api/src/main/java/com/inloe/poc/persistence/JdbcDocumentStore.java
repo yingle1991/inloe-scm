@@ -68,6 +68,7 @@ public class JdbcDocumentStore implements DocumentStore {
                 """
                 UPDATE bid_document
                 SET status = 'READY', etag = ?, size_bytes = ?, content_type = ?,
+                    parse_status = COALESCE(parse_status, 'STORED'),
                     failure_reason = NULL, uploaded_at = CURRENT_TIMESTAMP(3)
                 WHERE document_id = ? AND status = 'PARSING'
                 """,

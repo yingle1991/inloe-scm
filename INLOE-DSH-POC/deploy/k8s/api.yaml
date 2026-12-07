@@ -93,6 +93,13 @@ spec:
                   name: inloe-gateway-secrets
                   key: inloe-secret-key
                   optional: true
+            # 招采工具内部通道 HMAC 密钥；与网关共享，未配置时 API 使用单次启动随机密钥
+            - name: INLOE_INTERNAL_TOKEN_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: inloe-gateway-secrets
+                  key: internal-token-secret
+                  optional: true
             - name: INLOE_OBJECT_STORAGE_ACCESS_KEY
               valueFrom:
                 secretKeyRef:

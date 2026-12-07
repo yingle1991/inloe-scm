@@ -5,7 +5,8 @@
 #      kubectl -n inloe create secret generic inloe-gateway-secrets \
 #        --from-literal=mysql-root-password='***' \
 #        --from-literal=deepseek-api-key='***' \
-#        --from-literal=inloe-secret-key='***'   # api 与 gateway 必须使用同一值（模型 Key 加密）
+#        --from-literal=inloe-secret-key='***' \
+#        --from-literal=internal-token-secret='***'   # api 与 gateway 必须使用同一值（招采内部令牌）
 #   3) data 卷需 ReadWriteMany（NFS/CephFS 等），否则两副本看不到彼此的输入文件和结果文件。
 apiVersion: v1
 kind: ConfigMap
@@ -18,6 +19,8 @@ data:
   PORT: "8090"
   NODE_ENV: production
   INLOE_RUNTIME: dsh
+  # 招采工具内部通道：网关签发令牌后调用 Java API，Pod 内须走 Service 名
+  INLOE_BID_API_BASE_URL: http://api:8080
   INLOE_STATE_STORE: mysql
   INLOE_DB_HOST: mysql.inloe.svc.cluster.local
   INLOE_DB_PORT: "3306"
@@ -117,6 +120,12 @@ spec:
                   name: inloe-gateway-secrets
                   key: inloe-secret-key
                   optional: true
+            # 招采工具内部通道 HMAC 密钥；必须与 api 使用同一值，缺失则招采工具不可用
+            - name: INLOE_INTERNAL_TOKEN_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: inloe-gateway-secrets
+                  key: internal-token-secret
           readinessProbe:
             httpGet:
               path: /readyz

@@ -43,15 +43,22 @@ public class FileController {
     public Map<String, Object> presign(
             @Valid @RequestBody ApiDtos.PresignRequest request,
             @AuthenticationPrincipal PilotUserPrincipal user) {
-        Map<String, Object> response = files.presign(user, request);
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("projectId", request.projectId());
         detail.put("filename", request.filename());
         detail.put("sizeBytes", request.sizeBytes());
         detail.put("contentType", request.contentType());
-        detail.put("result", "SUCCESS");
-        audit(user, "FILE_PRESIGNED", String.valueOf(response.get("fileId")), detail);
-        return response;
+        try {
+            Map<String, Object> response = files.presign(user, request);
+            detail.put("result", "SUCCESS");
+            audit(user, "FILE_PRESIGNED", String.valueOf(response.get("fileId")), detail);
+            return response;
+        } catch (FileApiException e) {
+            detail.put("code", e.code());
+            detail.put("result", "FAILED");
+            audit(user, "FILE_PRESIGNED", String.valueOf(request.filename()), detail);
+            throw e;
+        }
     }
 
     @PostMapping("/{fileId}/complete")

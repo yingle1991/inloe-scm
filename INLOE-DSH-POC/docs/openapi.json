@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "INLOE × DSH POC API",
-    "version": "1.2.0",
-    "description": "INLOE 招采数字员工可行性 POC 的接口契约。\n\n包含两层：\n1. `/internal/**`：DSH 集成网关内部 API（Node，默认 8090），供 Java 业务侧调用。\n2. `/api/tasks/**`：Java 业务 API（默认 8080），供前端/业务系统调用，负责权限、落库、审批审计与事件投影。\n\n统一约定：\n- 任务状态为九态封闭状态机：CREATED → AUTHORIZED → QUEUED → RUNNING ⇄ WAITING_APPROVAL → COMPLETED，另有 FAILED / CANCELLED / TIMEOUT 终态；终态不可迁出，迟到结果被丢弃。\n- 建任务 `clientRequestId` 幂等；审批 `approvalId` 幂等；重复请求返回 `replayed: true`。\n- 错误统一为 `{\"error\":{\"code\",\"message\"}}`，HTTP 状态码随错误语义返回。\n- 事件流 `seq` 单调连续，支持 `Last-Event-ID` 续传；事件体不含模型思维链。\n- 任务超时：建任务可传 `context.deadlineAt`（ISO 8601，须晚于当前且不超过 24h），否则按 `INLOE_TASK_TIMEOUT_MS`（默认 300s）；到期转 `TIMEOUT` 并在途审批自动拒绝。每任务独立 DSH 子进程，超时/取消先拒绝未决审批并落终态，再 `SIGTERM` 终止所属进程，3s 未退出升级 `SIGKILL`；迟到事件、审批帧与结果文件全部丢弃，`gw_task_execution.cancel_requested_at/process_exited_at/exit_code` 记录真实取消时延。审批超时：`INLOE_APPROVAL_TIMEOUT_MINUTES`（默认 0 关闭）开启后，进入待审批按 min(timeoutAt, requestedAt+N) 计时；到期自动拒绝未决审批（reviewer=SYSTEM、reason=APPROVAL_TIMEOUT），任务转 TIMEOUT（GW_APPROVAL_TIMEOUT）并写 SYSTEM 审计。网关重启时扫描未终结任务：QUEUED 未过期则重新入队、过期转 TIMEOUT；RUNNING 转 FAILED（GW_RECOVERED_ORPHAN），不自动重跑；待审批任务在审批超时开启时沿用落库时间继续等待，否则按原行为转 FAILED。\n- 进程池：`INLOE_DSH_MAX_PROCESSES`（默认 8）、`INLOE_DSH_MAX_PROCESSES_PER_TENANT`（默认 4）限制并发，超出 FIFO 排队；`INLOE_DSH_QUEUE_TIMEOUT_MS`（默认 30s）排队超时任务失败并标记 `GW_QUEUE_TIMEOUT`（进程池内部 `GW_DSH_QUEUE_TIMEOUT` 统一映射）；启动失败/握手超时/异常退出映射 GW_DSH_SPAWN_FAILED / GW_DSH_STARTUP_TIMEOUT / GW_DSH_HANDSHAKE_FAILED / GW_DSH_PROCESS_EXITED。\n- 配额：租户活跃任务超限返回 429 `GW_QUOTA_EXCEEDED`（按 `gw_task` 非终态计数，多副本口径一致）；单任务工具调用超限报 `GW_TOOL_QUOTA_EXCEEDED`。\n- 状态外置故障：`INLOE_STATE_STORE=mysql` 时数据库不可用返回 503 `GW_DB_UNAVAILABLE`（不静默成功）；Redis 仅做实时通知，不可用时降级为按 `seq` 从 MySQL 回放，事件不丢。\n\nPOC 已知边界（生产需补）：文件归属仅绑定租户，尚未绑定项目；除建任务与审批待办外的内部读取接口依赖内网可信，未逐请求校验租户。\n\n主要错误码：GW_BAD_REQUEST / GW_BAD_JSON / GW_INVALID_FILENAME / GW_FILE_TOO_LARGE / GW_FILE_FORBIDDEN / GW_FILE_OWNER_WRITE_FAILED / GW_PAYLOAD_TOO_LARGE / GW_TENANT_MISMATCH / GW_PROJECT_FORBIDDEN / GW_TOOL_NOT_ALLOWED / GW_AGENT_PROFILE_UNKNOWN / GW_INVALID_DEADLINE / GW_QUOTA_EXCEEDED / GW_TOOL_QUOTA_EXCEEDED / GW_TASK_NOT_FOUND / GW_STATE_CONFLICT / GW_TASK_TERMINAL / GW_APPROVAL_NOT_FOUND / GW_SESSION_NOT_FOUND / GW_TASK_TIMEOUT / GW_APPROVAL_TIMEOUT / GW_QUEUE_TIMEOUT / GW_RECOVERED_ORPHAN / GW_DB_UNAVAILABLE / GW_DSH_QUEUE_TIMEOUT / GW_DSH_STARTUP_TIMEOUT / GW_DSH_SPAWN_FAILED / GW_DSH_HANDSHAKE_FAILED / GW_DSH_PROCESS_EXITED / GW_UPSTREAM_ERROR / GW_UNREACHABLE / SANDBOX_INVALID_FILE_ID / SANDBOX_FILE_NOT_FOUND。业务侧错误码：AUTH_REQUIRED / FORBIDDEN / BAD_REQUEST / TASK_NOT_FOUND / GW_UNREACHABLE / PROJECT_REQUIRED / FILE_NAME_INVALID / FILE_TOO_LARGE / FILE_TYPE_UNSUPPORTED / DOCUMENT_NOT_FOUND / DOCUMENT_STATE_CONFLICT / OBJECT_KEY_INVALID / OBJECT_NOT_FOUND / OBJECT_TOO_LARGE / OBJECT_SIZE_MISMATCH / OBJECT_CONTENT_TYPE_MISMATCH / OBJECT_HASH_MISMATCH / SCOPE_DENIED。契约冻结：v1.0.0（2026-12-05），此后接口、枚举与错误码变更须同步本文件并通过 npm run openapi:check。"
+    "version": "1.3.0",
+    "description": "INLOE 招采数字员工可行性 POC 的接口契约。\n\n包含两层：\n1. `/internal/**`：DSH 集成网关内部 API（Node，默认 8090），供 Java 业务侧调用。\n2. `/api/tasks/**`：Java 业务 API（默认 8080），供前端/业务系统调用，负责权限、落库、审批审计与事件投影。\n\n统一约定：\n- 任务状态为九态封闭状态机：CREATED → AUTHORIZED → QUEUED → RUNNING ⇄ WAITING_APPROVAL → COMPLETED，另有 FAILED / CANCELLED / TIMEOUT 终态；终态不可迁出，迟到结果被丢弃。\n- 建任务 `clientRequestId` 幂等；审批 `approvalId` 幂等；重复请求返回 `replayed: true`。\n- 错误统一为 `{\"error\":{\"code\",\"message\"}}`，HTTP 状态码随错误语义返回。\n- 事件流 `seq` 单调连续，支持 `Last-Event-ID` 续传；事件体不含模型思维链。\n- 任务超时：建任务可传 `context.deadlineAt`（ISO 8601，须晚于当前且不超过 24h），否则按 `INLOE_TASK_TIMEOUT_MS`（默认 300s）；到期转 `TIMEOUT` 并在途审批自动拒绝。每任务独立 DSH 子进程，超时/取消先拒绝未决审批并落终态，再 `SIGTERM` 终止所属进程，3s 未退出升级 `SIGKILL`；迟到事件、审批帧与结果文件全部丢弃，`gw_task_execution.cancel_requested_at/process_exited_at/exit_code` 记录真实取消时延。审批超时：`INLOE_APPROVAL_TIMEOUT_MINUTES`（默认 0 关闭）开启后，进入待审批按 min(timeoutAt, requestedAt+N) 计时；到期自动拒绝未决审批（reviewer=SYSTEM、reason=APPROVAL_TIMEOUT），任务转 TIMEOUT（GW_APPROVAL_TIMEOUT）并写 SYSTEM 审计。网关重启时扫描未终结任务：QUEUED 未过期则重新入队、过期转 TIMEOUT；RUNNING 转 FAILED（GW_RECOVERED_ORPHAN），不自动重跑；待审批任务在审批超时开启时沿用落库时间继续等待，否则按原行为转 FAILED。\n- 进程池：`INLOE_DSH_MAX_PROCESSES`（默认 8）、`INLOE_DSH_MAX_PROCESSES_PER_TENANT`（默认 4）限制并发，超出 FIFO 排队；`INLOE_DSH_QUEUE_TIMEOUT_MS`（默认 30s）排队超时任务失败并标记 `GW_QUEUE_TIMEOUT`（进程池内部 `GW_DSH_QUEUE_TIMEOUT` 统一映射）；启动失败/握手超时/异常退出映射 GW_DSH_SPAWN_FAILED / GW_DSH_STARTUP_TIMEOUT / GW_DSH_HANDSHAKE_FAILED / GW_DSH_PROCESS_EXITED。\n- 配额：租户活跃任务超限返回 429 `GW_QUOTA_EXCEEDED`（按 `gw_task` 非终态计数，多副本口径一致）；单任务工具调用超限报 `GW_TOOL_QUOTA_EXCEEDED`。\n- 状态外置故障：`INLOE_STATE_STORE=mysql` 时数据库不可用返回 503 `GW_DB_UNAVAILABLE`（不静默成功）；Redis 仅做实时通知，不可用时降级为按 `seq` 从 MySQL 回放，事件不丢。\n\nPOC 已知边界（生产需补）：文件归属仅绑定租户，尚未绑定项目；除建任务与审批待办外的内部读取接口依赖内网可信，未逐请求校验租户。\n\n主要错误码：GW_BAD_REQUEST / GW_BAD_JSON / GW_INVALID_FILENAME / GW_FILE_TOO_LARGE / GW_FILE_FORBIDDEN / GW_FILE_OWNER_WRITE_FAILED / GW_PAYLOAD_TOO_LARGE / GW_TENANT_MISMATCH / GW_PROJECT_FORBIDDEN / GW_TOOL_NOT_ALLOWED / GW_AGENT_PROFILE_UNKNOWN / GW_INVALID_DEADLINE / GW_QUOTA_EXCEEDED / GW_TOOL_QUOTA_EXCEEDED / GW_TASK_NOT_FOUND / GW_STATE_CONFLICT / GW_TASK_TERMINAL / GW_APPROVAL_NOT_FOUND / GW_SESSION_NOT_FOUND / GW_TASK_TIMEOUT / GW_APPROVAL_TIMEOUT / GW_QUEUE_TIMEOUT / GW_RECOVERED_ORPHAN / GW_DB_UNAVAILABLE / GW_DSH_QUEUE_TIMEOUT / GW_DSH_STARTUP_TIMEOUT / GW_DSH_SPAWN_FAILED / GW_DSH_HANDSHAKE_FAILED / GW_DSH_PROCESS_EXITED / GW_UPSTREAM_ERROR / GW_UNREACHABLE / SANDBOX_INVALID_FILE_ID / SANDBOX_FILE_NOT_FOUND。业务侧错误码：AUTH_REQUIRED / FORBIDDEN / BAD_REQUEST / TASK_NOT_FOUND / GW_UNREACHABLE / PROJECT_REQUIRED / FILE_NAME_INVALID / FILE_TOO_LARGE / FILE_TYPE_UNSUPPORTED / DOCUMENT_NOT_FOUND / DOCUMENT_STATE_CONFLICT / OBJECT_KEY_INVALID / OBJECT_NOT_FOUND / OBJECT_TOO_LARGE / OBJECT_SIZE_MISMATCH / OBJECT_CONTENT_TYPE_MISMATCH / OBJECT_HASH_MISMATCH / SCOPE_DENIED。招采工具内部通道错误码：BID_TOOL_NOT_FOUND / BID_TOOL_PARAM_INVALID / BID_TOOL_PARAM_UNKNOWN / BID_TOOL_FORBIDDEN / BID_TOOL_EXEC_FAILED / INTERNAL_TOKEN_MISSING / INTERNAL_TOKEN_INVALID / INTERNAL_TOKEN_EXPIRED；解析登记类：BID_DOCUMENT_NOT_FOUND / BID_DOCUMENT_NOT_READY / BID_PARSE_UNSUPPORTED / BID_PARSE_EMPTY / BID_PARSE_FAILED / BID_STORAGE_UNAVAILABLE；归口索引类：BID_CLAUSE_NOT_FOUND；评标结论类：BID_FINDING_NOT_FOUND；导出产物类：BID_ARTIFACT_NOT_FOUND。契约冻结：v1.0.0（2026-12-05），此后接口、枚举与错误码变更须同步本文件并通过 npm run openapi:check。"
   },
   "servers": [
     {
@@ -67,6 +67,18 @@
     {
       "name": "model-settings",
       "description": "模型服务商配置（ADMIN）"
+    },
+    {
+      "name": "internal-bid-tools",
+      "description": "Java 招采工具内部通道：供 DSH 网关以任务级 HMAC 令牌调用；租户/项目身份取自令牌，不读租户头与请求体。"
+    },
+    {
+      "name": "business-bid",
+      "description": "招采业务：导出产物下载（分派清单/解读报告）"
+    },
+    {
+      "name": "business-ask",
+      "description": "问数：会话与消息；问题转 bid-ask 任务异步执行，引用与数据口径随消息返回。"
     }
   ],
   "paths": {
@@ -3431,6 +3443,565 @@
           }
         }
       }
+    },
+    "/internal/bid/tools/schema": {
+      "get": {
+        "tags": [
+          "internal-bid-tools"
+        ],
+        "operationId": "getBidToolSchema",
+        "summary": "招采工具清单（内部）",
+        "description": "返回已注册工具的声明（名称、层级、最小角色、参数白名单）与 schemaVersion（bid-tools/v1）。须携带任务级 HMAC 令牌；令牌缺失/无效/过期分别返回 401 INTERNAL_TOKEN_MISSING / INTERNAL_TOKEN_INVALID / INTERNAL_TOKEN_EXPIRED。",
+        "security": [
+          {
+            "internalToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "工具清单",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "schemaVersion",
+                    "toolCount",
+                    "tools"
+                  ],
+                  "properties": {
+                    "schemaVersion": {
+                      "type": "string",
+                      "example": "bid-tools/v1"
+                    },
+                    "toolCount": {
+                      "type": "integer"
+                    },
+                    "tools": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "name",
+                          "title",
+                          "level",
+                          "minRole",
+                          "params"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "description": {
+                            "type": "string"
+                          },
+                          "level": {
+                            "type": "string",
+                            "enum": [
+                              "T1",
+                              "T2",
+                              "T3",
+                              "T4"
+                            ]
+                          },
+                          "levelLabel": {
+                            "type": "string"
+                          },
+                          "minRole": {
+                            "type": "string",
+                            "enum": [
+                              "viewer",
+                              "analyst",
+                              "admin"
+                            ]
+                          },
+                          "params": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "name",
+                                "type",
+                                "required",
+                                "description"
+                              ],
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "type": {
+                                  "type": "string",
+                                  "enum": [
+                                    "string",
+                                    "integer",
+                                    "number",
+                                    "boolean",
+                                    "enum"
+                                  ]
+                                },
+                                "required": {
+                                  "type": "boolean"
+                                },
+                                "description": {
+                                  "type": "string"
+                                },
+                                "enum": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/internal/bid/tools/{toolName}": {
+      "post": {
+        "tags": [
+          "internal-bid-tools"
+        ],
+        "operationId": "invokeBidTool",
+        "summary": "调用招采工具（内部）",
+        "description": "按工具声明校验参数白名单后执行，租户/项目身份取自令牌。错误码：未知工具 404 BID_TOOL_NOT_FOUND；未知参数 400 BID_TOOL_PARAM_UNKNOWN；缺失/类型/枚举不符 400 BID_TOOL_PARAM_INVALID；角色不足 403 BID_TOOL_FORBIDDEN；执行异常 500 BID_TOOL_EXEC_FAILED；令牌问题 401 INTERNAL_TOKEN_MISSING / INTERNAL_TOKEN_INVALID / INTERNAL_TOKEN_EXPIRED。解析登记类：文档不存在 404 BID_DOCUMENT_NOT_FOUND；上传未完成 409 BID_DOCUMENT_NOT_READY；类型不支持 400 BID_PARSE_UNSUPPORTED；无可提取文本 422 BID_PARSE_EMPTY；解析失败 500 BID_PARSE_FAILED；对象存储不可用 503 BID_STORAGE_UNAVAILABLE；条款不存在 404 BID_CLAUSE_NOT_FOUND；结论不存在 404 BID_FINDING_NOT_FOUND。每次调用无论成败都写 sys_audit_log（action=BID_TOOL_INVOKED，actor_type=AGENT，参数只记键名）。",
+        "security": [
+          {
+            "internalToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "toolName",
+            "in": "path",
+            "required": true,
+            "description": "工具名，如 inloe_bid_status、inloe_bid_document_parse",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{2,63}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BidToolInvokeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "工具执行结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "schemaVersion",
+                    "tool",
+                    "elapsedMs",
+                    "result"
+                  ],
+                  "properties": {
+                    "schemaVersion": {
+                      "type": "string",
+                      "example": "bid-tools/v1"
+                    },
+                    "tool": {
+                      "type": "string"
+                    },
+                    "elapsedMs": {
+                      "type": "integer"
+                    },
+                    "result": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/api/bid/artifacts/{artifactId}": {
+      "get": {
+        "tags": [
+          "business-bid"
+        ],
+        "summary": "下载导出产物",
+        "description": "登录用户下载本项目已导出的分派清单/解读报告。项目默认取登录用户的 projectId，ADMIN 可显式指定；只按 tenant+project 命中的 artifactId 返回字节流，不暴露存储键。产物由 inloe_bid_export_plan / inloe_bid_export_report 生成，列表走 inloe_bid_artifact_list。",
+        "operationId": "downloadBidArtifact",
+        "parameters": [
+          {
+            "name": "artifactId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "example": "art_1f0f3c0a9d8e4b7f8c2d6a"
+            }
+          },
+          {
+            "name": "projectId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "仅 ADMIN 可指定；普通用户必须与登录项目一致"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "文件字节流（xlsx/docx）",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      },
+      "servers": [
+        {
+          "description": "Java 业务 API",
+          "url": "http://127.0.0.1:8080"
+        }
+      ]
+    },
+    "/api/ask/conversations": {
+      "get": {
+        "tags": [
+          "business-ask"
+        ],
+        "operationId": "listAskConversations",
+        "summary": "问数会话列表",
+        "description": "仅返回当前登录用户在当前租户/项目下的未删除会话，按最近消息时间倒序。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "会话列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AskConversation"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "business-ask"
+        ],
+        "operationId": "createAskConversation",
+        "summary": "新建问数会话",
+        "description": "标题可省略，默认“新对话”；账号未绑定项目且无默认项目时返回 409。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AskConversationCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "新建的会话与空消息列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AskConversationDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/ask/conversations/{conversationId}": {
+      "get": {
+        "tags": [
+          "business-ask"
+        ],
+        "operationId": "getAskConversation",
+        "summary": "问数会话详情",
+        "description": "返回会话与最近消息；进行中的助手消息会顺带轮询网关任务并收敛状态。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "conversationId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "example": "ask_1f0f3c0a9d8e4b7f8c2d6a"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "会话详情",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AskConversationDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "business-ask"
+        ],
+        "operationId": "deleteAskConversation",
+        "summary": "删除问数会话",
+        "description": "软删除；仅会话所有者可删除。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "conversationId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "example": "ask_1f0f3c0a9d8e4b7f8c2d6a"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "已删除"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/ask/conversations/{conversationId}/messages": {
+      "post": {
+        "tags": [
+          "business-ask"
+        ],
+        "operationId": "askQuestion",
+        "summary": "发起问数",
+        "description": "问题写入会话后转 bid-ask 任务异步执行并返回 202；clientRequestId 用于幂等重放。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "conversationId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "example": "ask_1f0f3c0a9d8e4b7f8c2d6a"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AskQuestion"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "已受理，异步执行",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AskAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3446,6 +4017,11 @@
         "in": "cookie",
         "name": "INLOE_SESSION",
         "description": "试点表单登录后的服务端会话（HttpOnly / SameSite=Lax）。写操作另需 CSRF 令牌；页面登录入口为 `/login`。"
+      },
+      "internalToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "任务级内部令牌，格式 v1.<b64url(payload)>.<b64url(hmacSHA256)>，载荷含 tenantId/projectId/taskId/role/exp；与 Java 侧 inloe.internal.token-secret 共享密钥。仅限内网服务间调用，不适用于浏览器。"
       }
     },
     "parameters": {
@@ -3785,6 +4361,16 @@
           }
         }
       },
+      "BidToolInvokeRequest": {
+        "type": "object",
+        "properties": {
+          "params": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "工具参数；键必须在工具声明的白名单内，否则 400 BID_TOOL_PARAM_UNKNOWN"
+          }
+        }
+      },
       "ErrorResponse": {
         "type": "object",
         "required": [
@@ -4031,6 +4617,25 @@
             "type": "string",
             "description": "业务侧补充要求，注入提示词",
             "example": "重点识别资格条件和评分标准"
+          },
+          "documentId": {
+            "type": "string",
+            "description": "招采域任务：已登记文档主键；不传时按 fileIds/runtimeFileId 登记"
+          },
+          "subject": {
+            "type": "string",
+            "description": "招采域任务：投标人全称；给出时才做投标对照评判"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["tender", "addendum", "clarify", "bid", "boq", "other"],
+            "description": "招采域任务：文件类型，缺省 tender"
+          },
+          "assist": {
+            "type": "string",
+            "enum": ["off", "auto"],
+            "default": "auto",
+            "description": "招采域任务：规则未命中块是否走模型消歧"
           }
         }
       },
@@ -4054,13 +4659,25 @@
           },
           "toolAllowlist": {
             "type": "array",
-            "description": "工具白名单，缺省为全部 INLOE 工具；出现白名单外工具直接 400",
+            "description": "工具白名单，缺省为数字员工默认集；只允许本员工可用工具，出现白名单外工具直接 400",
             "items": {
               "type": "string",
               "enum": [
                 "inloe_project_query",
                 "inloe_document_parse",
-                "inloe_result_submit"
+                "inloe_result_submit",
+                "inloe_bid_document_register",
+                "inloe_bid_document_parse",
+                "inloe_bid_document_list",
+                "inloe_bid_clause_extract",
+                "inloe_bid_clause_list",
+                "inloe_bid_index_build",
+                "inloe_bid_index_matrix",
+                "inloe_bid_bidder_detect",
+                "inloe_bid_response_check",
+                "inloe_bid_finding_list",
+                "inloe_bid_export_plan",
+                "inloe_bid_export_report"
               ]
             }
           },
@@ -4091,7 +4708,7 @@
           "taskType": {
             "type": "string",
             "example": "BID_DOCUMENT_ANALYSIS",
-            "description": "任务类型（POC 仅 BID_DOCUMENT_ANALYSIS 有落地提示词）"
+            "description": "任务类型：BID_DOCUMENT_ANALYSIS 走解析员工；bid-domain-review 走招采域编排（必须配 bid-domain-review 数字员工）"
           },
           "agentProfile": {
             "type": "string",
@@ -4099,7 +4716,8 @@
               "bid-analysis",
               "credit-match",
               "tech-plan",
-              "price-analysis"
+              "price-analysis",
+              "bid-domain-review"
             ],
             "description": "数字员工档案"
           },
@@ -4143,7 +4761,8 @@
               "bid-analysis",
               "credit-match",
               "tech-plan",
-              "price-analysis"
+              "price-analysis",
+              "bid-domain-review"
             ]
           },
           "clientRequestId": {
@@ -4175,7 +4794,19 @@
                   "enum": [
                     "inloe_project_query",
                     "inloe_document_parse",
-                    "inloe_result_submit"
+                    "inloe_result_submit",
+                    "inloe_bid_document_register",
+                    "inloe_bid_document_parse",
+                    "inloe_bid_document_list",
+                    "inloe_bid_clause_extract",
+                    "inloe_bid_clause_list",
+                    "inloe_bid_index_build",
+                    "inloe_bid_index_matrix",
+                    "inloe_bid_bidder_detect",
+                    "inloe_bid_response_check",
+                    "inloe_bid_finding_list",
+                    "inloe_bid_export_plan",
+                    "inloe_bid_export_report"
                   ]
                 }
               },
@@ -4622,11 +5253,26 @@
               "clarifications"
             ],
             "properties": {
-              "qualifications": { "type": "integer", "minimum": 0 },
-              "scoring": { "type": "integer", "minimum": 0 },
-              "keyTerms": { "type": "integer", "minimum": 0 },
-              "risks": { "type": "integer", "minimum": 0 },
-              "clarifications": { "type": "integer", "minimum": 0 }
+              "qualifications": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "scoring": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "keyTerms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "risks": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "clarifications": {
+                "type": "integer",
+                "minimum": 0
+              }
             }
           },
           "evidence": {
@@ -4639,10 +5285,23 @@
               "recovered"
             ],
             "properties": {
-              "total": { "type": "integer", "minimum": 0 },
-              "verified": { "type": "integer", "minimum": 0 },
-              "unverified": { "type": "integer", "minimum": 0 },
-              "recovered": { "type": "integer", "minimum": 0, "description": "经条目正文回退而非原引用命中的数量" }
+              "total": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "verified": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "unverified": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "recovered": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "经条目正文回退而非原引用命中的数量"
+              }
             }
           }
         }
@@ -6428,6 +7087,228 @@
           "model": {
             "type": "string",
             "maxLength": 64
+          }
+        }
+      },
+      "AskConversation": {
+        "type": "object",
+        "required": [
+          "conversationId",
+          "title",
+          "createdAt",
+          "messageCount"
+        ],
+        "properties": {
+          "conversationId": {
+            "type": "string",
+            "example": "ask_1f0f3c0a9d8e4b7f8c2d6a"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "lastMessageAt": {
+            "type": "string",
+            "nullable": true,
+            "description": "最近消息时间（ISO-8601）；无消息时为 null"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "messageCount": {
+            "type": "integer"
+          }
+        }
+      },
+      "AskMessage": {
+        "type": "object",
+        "required": [
+          "messageId",
+          "role",
+          "status",
+          "createdAt"
+        ],
+        "properties": {
+          "messageId": {
+            "type": "string",
+            "example": "asm_1f0f3c0a9d8e4b7f8c2d6a"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "user",
+              "assistant"
+            ]
+          },
+          "content": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "RUNNING",
+              "DONE",
+              "FAILED"
+            ]
+          },
+          "taskId": {
+            "type": "string",
+            "nullable": true
+          },
+          "citations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AskCitation"
+            }
+          },
+          "dataMeta": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AskDataMeta"
+            }
+          },
+          "usedTools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "limits": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "errorCode": {
+            "type": "string",
+            "nullable": true
+          },
+          "createdAt": {
+            "type": "string"
+          }
+        }
+      },
+      "AskCitation": {
+        "type": "object",
+        "required": [
+          "kind",
+          "id"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "clause",
+              "finding",
+              "document",
+              "data"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "locator": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "quote": {
+            "type": "string",
+            "maxLength": 200
+          }
+        }
+      },
+      "AskDataMeta": {
+        "type": "object",
+        "properties": {
+          "trace_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "data_as_of": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "mask_level": {
+            "type": "string",
+            "maxLength": 20
+          },
+          "scope": {
+            "type": "string",
+            "maxLength": 80
+          }
+        }
+      },
+      "AskConversationDetail": {
+        "type": "object",
+        "required": [
+          "conversation",
+          "messages"
+        ],
+        "properties": {
+          "conversation": {
+            "$ref": "#/components/schemas/AskConversation"
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AskMessage"
+            }
+          }
+        }
+      },
+      "AskConversationCreate": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 120
+          }
+        }
+      },
+      "AskQuestion": {
+        "type": "object",
+        "required": [
+          "question"
+        ],
+        "properties": {
+          "question": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "clientRequestId": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "幂等键；重复请求返回既有任务"
+          }
+        }
+      },
+      "AskAccepted": {
+        "type": "object",
+        "required": [
+          "conversationId",
+          "messageId",
+          "taskId",
+          "state"
+        ],
+        "properties": {
+          "conversationId": {
+            "type": "string"
+          },
+          "messageId": {
+            "type": "string"
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
           }
         }
       }

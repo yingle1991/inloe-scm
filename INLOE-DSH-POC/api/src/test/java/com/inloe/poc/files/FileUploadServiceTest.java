@@ -55,6 +55,19 @@ class FileUploadServiceTest {
     }
 
     @Test
+    void presignAcceptsXlsxForBidBoq() {
+        byte[] content = "xlsx".getBytes(StandardCharsets.UTF_8);
+        String xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+        Map<String, Object> response = service.presign(submitter("project_001"),
+                new ApiDtos.PresignRequest("project_001", "报价清单.xlsx", xlsx,
+                        (long) content.length, sha256(content)));
+
+        assertThat(response.get("headers")).isEqualTo(Map.of("Content-Type", xlsx));
+        assertThat(documents.byId.get(String.valueOf(response.get("fileId"))).contentType()).isEqualTo(xlsx);
+    }
+
+    @Test
     void presignRejectsApproverAndForeignProject() {
         assertThatThrownBy(() -> service.presign(approver(), request("abcd".getBytes(StandardCharsets.UTF_8), "a.pdf")))
                 .isInstanceOf(AccessDeniedException.class);
@@ -199,6 +212,12 @@ class FileUploadServiceTest {
         @Override
         public PresignedUrl presignGet(String key) {
             return presignPut(key, types.get(key));
+        }
+
+        @Override
+        public void put(String key, byte[] content, String contentType) {
+            objects.put(key, content);
+            types.put(key, contentType);
         }
 
         @Override

@@ -39,7 +39,9 @@ process.on('message', (msg) => {
 
 process.on('disconnect', reap);
 
-// IPC 正常时 ppid 保持为网关；网关消失后变为 1（或容器 subreaper）。兜底轮询。
+// IPC 正常时 ppid 保持为网关；网关消失后 ppid 变化（或容器内变为其它 subreaper）。
+// 注意：容器里网关自身是 PID 1，此时 ppid===parentPid===1 是正常状态，
+// 不能把 ppid===1 当作父进程已死——那种情况一律由 IPC disconnect 兜底。
 setInterval(() => {
-  if (process.ppid !== parentPid || process.ppid === 1) reap();
+  if (process.ppid !== parentPid) reap();
 }, 1000).unref?.();

@@ -34,6 +34,11 @@ public class ObjectStorageService {
         return client.presignGet(key);
     }
 
+    public void put(String tenantId, String projectId, String key, byte[] content, String contentType) {
+        ObjectKeys.requireScoped(tenantId, projectId, key);
+        client.put(key, content, contentType);
+    }
+
     public ObjectStorageClient.ObjectStat head(String tenantId, String projectId, String key) {
         ObjectKeys.requireScoped(tenantId, projectId, key);
         return client.head(key);

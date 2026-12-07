@@ -59,6 +59,16 @@ public class S3ObjectStorageClient implements ObjectStorageClient {
     }
 
     @Override
+    public void put(String key, byte[] content, String contentType) {
+        HttpResponse<byte[]> res = execute("PUT", objectUri(key, endpoint),
+                Map.of("content-type", contentType == null ? "application/octet-stream" : contentType),
+                content == null ? new byte[0] : content);
+        if (res.statusCode() != 200 && res.statusCode() != 201) {
+            throw failure("写入对象失败", res);
+        }
+    }
+
+    @Override
     public ObjectStat head(String key) {
         HttpResponse<byte[]> res = execute("HEAD", objectUri(key, endpoint), Map.of(), null);
         if (res.statusCode() == 404) {

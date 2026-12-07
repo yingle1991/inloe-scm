@@ -77,6 +77,11 @@ class ObjectStorageSigV4Test {
             }
 
             @Override
+            public void put(String key, byte[] content, String contentType) {
+                throw new AssertionError("不应访问存储");
+            }
+
+            @Override
             public ObjectStat head(String key) {
                 throw new AssertionError("不应访问存储");
             }

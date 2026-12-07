@@ -49,6 +49,11 @@ services:
       INLOE_RESULT_ROOT: /app/data/results
       DSH_BIN: /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js
       DSH_HOME: /opt/dsh/.dsh-home
+      # 招采域工具代理：与 api 共享 HMAC 密钥；api 服务地址在容器网络内
+      INLOE_INTERNAL_TOKEN_SECRET: ${INLOE_INTERNAL_TOKEN_SECRET:-}
+      INLOE_BID_API_BASE_URL: ${INLOE_BID_API_BASE_URL:-http://api:8080}
+      INLOE_BID_TOOL_TIMEOUT_SECONDS: ${INLOE_BID_TOOL_TIMEOUT_SECONDS:-60}
+      INLOE_BID_TOKEN_TTL_SECONDS: ${INLOE_BID_TOKEN_TTL_SECONDS:-21600}
     volumes:
       - gateway-files:/app/data/files
       - gateway-results:/app/data/results
@@ -89,6 +94,10 @@ services:
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       # 模型服务商 Key 的加密密钥；与 api 服务必须一致
       INLOE_SECRET_KEY: ${INLOE_SECRET_KEY:-}
+      INLOE_INTERNAL_TOKEN_SECRET: ${INLOE_INTERNAL_TOKEN_SECRET:-}
+      INLOE_BID_API_BASE_URL: ${INLOE_BID_API_BASE_URL:-http://api:8080}
+      INLOE_BID_TOOL_TIMEOUT_SECONDS: ${INLOE_BID_TOOL_TIMEOUT_SECONDS:-60}
+      INLOE_BID_TOKEN_TTL_SECONDS: ${INLOE_BID_TOKEN_TTL_SECONDS:-21600}
     volumes:
       - gateway-files:/app/gateway/data/files
       - gateway-results:/app/gateway/data/results
@@ -124,6 +133,11 @@ services:
       INLOE_DB_PASSWORD: ${MYSQL_ROOT_PASSWORD:-inloe_poc}
       # 模型服务商 API Key 加密密钥；与 gateway-dsh 必须一致
       INLOE_SECRET_KEY: ${INLOE_SECRET_KEY:-}
+      # 与 DSH 网关共享的内部 HMAC 密钥（招采域工具代理）
+      INLOE_INTERNAL_TOKEN_SECRET: ${INLOE_INTERNAL_TOKEN_SECRET:-}
+      INLOE_BID_ASSIST_ENABLED: ${INLOE_BID_ASSIST_ENABLED:-true}
+      INLOE_BID_ASSIST_TIMEOUT_SECONDS: ${INLOE_BID_ASSIST_TIMEOUT_SECONDS:-20}
+      INLOE_BID_ASSIST_COOLDOWN_SECONDS: ${INLOE_BID_ASSIST_COOLDOWN_SECONDS:-60}
     ports:
       - "8080:8080"
     depends_on:

@@ -61,6 +61,12 @@ test('isTransientModelError 能识别上游 5xx/限流，忽略业务错误', ()
     true,
   );
   assert.equal(isTransientModelError('socket hang up'), true);
+  assert.equal(
+    isTransientModelError(
+      'Request timed out.: Connect Timeout Error (attempted address: api.88api.ai:443, timeout: 10000ms) (UND_ERR_CONNECT_TIMEOUT)',
+    ),
+    true,
+  );
   assert.equal(isTransientModelError('文件格式不支持'), false);
   assert.equal(isTransientModelError(null), false);
 });

@@ -13,9 +13,11 @@ import { createTaskRepository } from './store/index.mjs';
 import { TaskEventBus } from './events.mjs';
 import { RedisBroadcaster } from './broadcast/redis.mjs';
 import { S, isTerminal } from './stateMachine.mjs';
-import { assertTenant, assertProject, resolveToolAllowlist, assertAgentProfile } from './auth.mjs';
+import { assertTenant, assertProject, resolveToolAllowlist, assertAgentProfile, assertTaskProfile } from './auth.mjs';
+import { BID_TOOL_LEVELS } from '../../plugins/inloe-demo-plugin/src/bid-catalog.mjs';
 import { parseApprovalQuery, encodeCursor } from './approvals.mjs';
 import { normalizeTenderAnalysis } from './results/tenderAnalysis.mjs';
+import { normalizeBidAskResult } from './results/bidAsk.mjs';
 import { LIMITS, readScopedBuffer } from '../../plugins/inloe-demo-plugin/src/sandbox.mjs';
 import { loadScopeForTask, validateTaskFiles, writeFileOwner, writeScopeForTask } from './scope.mjs';
 import { normalizeChecklistInput } from './checklist.mjs';
@@ -682,6 +684,14 @@ export function createGateway({
       return { approvalId, promise };
     },
     async setResult(result) {
+      if (task.taskType === 'bid-domain-review') {
+        // 招采域任务返回自己的结果结构（文档/条款/索引/结论/产物），不走 tender-analysis 归一化
+        return store.setResult(task.taskId, result);
+      }
+      if (task.taskType === 'bid-ask') {
+        // 问数结果（答案/引用/数据口径）结构独立，同样跳过 tender-analysis 归一化
+        return store.setResult(task.taskId, normalizeBidAskResult(result, { task }));
+      }
       // 用上传原文核验证据引用；文件已删除或读取失败时跳过核验（只去重）
       let sourceText;
       const fileId = task.input?.fileIds?.[0];
@@ -1146,12 +1156,13 @@ export function createGateway({
         assertTenant(callerTenant, body.tenantId);
         assertProject(body.tenantId, body.projectId);
         assertAgentProfile(body.agentProfile);
+        assertTaskProfile(body.taskType, body.agentProfile);
         const creatorRaw = req.headers['x-inloe-creator'];
         const createdBy = typeof creatorRaw === 'string' && creatorRaw.trim() ? creatorRaw.trim() : null;
         if (createdBy && (createdBy.length > 64 || !/^[A-Za-z0-9_.@-]+$/.test(createdBy))) {
           throw new GatewayError('GW_BAD_REQUEST', 400, 'x-inloe-creator 格式非法');
         }
-        const allowlist = resolveToolAllowlist(body.context?.toolAllowlist);
+        const allowlist = resolveToolAllowlist(body.context?.toolAllowlist, body.agentProfile);
 
         // 幂等重放不再校验文件与截止时间（可能已被清理/时间已过）；新任务在入队前完成校验
         const existing = body.clientRequestId
@@ -1504,6 +1515,7 @@ const LEVELS = {
   inloe_project_query: 'T1',
   inloe_document_parse: 'T1',
   inloe_result_submit: 'T3',
+  ...BID_TOOL_LEVELS,
 };
 
 function levelOf(name) {

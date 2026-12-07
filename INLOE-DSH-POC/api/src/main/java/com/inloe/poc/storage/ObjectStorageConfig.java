@@ -1,5 +1,7 @@
 package com.inloe.poc.storage;
 
+import com.inloe.poc.bid.parse.BidDocumentSource;
+import com.inloe.poc.bid.parse.ObjectStorageDocumentSource;
 import com.inloe.poc.document.DocumentTextExtractor;
 import com.inloe.poc.files.DocumentBridge;
 import com.inloe.poc.files.FileUploadService;
@@ -30,6 +32,11 @@ public class ObjectStorageConfig {
     public FileUploadService fileUploadService(
             ObjectStorageService storage, ObjectStorageProperties props, DocumentStore documents) {
         return new FileUploadService(storage, props, documents);
+    }
+
+    @Bean
+    public BidDocumentSource bidDocumentSource(ObjectStorageService storage, ObjectStorageProperties props) {
+        return new ObjectStorageDocumentSource(storage, props);
     }
 
     @Bean

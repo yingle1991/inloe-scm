@@ -42,6 +42,29 @@ inloe:
     path-style: ${INLOE_OBJECT_STORAGE_PATH_STYLE:true}
     presign-ttl-seconds: ${INLOE_OBJECT_STORAGE_PRESIGN_TTL_SECONDS:600}
     max-object-bytes: ${INLOE_OBJECT_STORAGE_MAX_BYTES:20971520}
+  bid-assist:
+    enabled: ${INLOE_BID_ASSIST_ENABLED:true}
+    timeout-seconds: ${INLOE_BID_ASSIST_TIMEOUT_SECONDS:20}
+    cooldown-seconds: ${INLOE_BID_ASSIST_COOLDOWN_SECONDS:60}
+    max-blocks: ${INLOE_BID_ASSIST_MAX_BLOCKS:240}
+    batch-items: ${INLOE_BID_ASSIST_BATCH_ITEMS:12}
+    batch-chars: ${INLOE_BID_ASSIST_BATCH_CHARS:4500}
+    min-confidence: ${INLOE_BID_ASSIST_MIN_CONFIDENCE:0.6}
+  data-mcp:
+    # 招采数仓 zc-mcp-gateway（Streamable HTTP）；未配置时数仓工具直接报 DATA_MCP_UNAVAILABLE
+    url: ${INLOE_DATA_MCP_URL:}
+    token: ${INLOE_DATA_MCP_TOKEN:}
+    timeout-seconds: ${INLOE_DATA_MCP_TIMEOUT_SECONDS:30}
+    # 未单独配置企业凭证的租户在界面上展示的口径名称（POC 默认租户）
+    company-name: ${INLOE_DATA_COMPANY_NAME:唐山市盾石信息技术有限公司}
+  ask:
+    # 问数按用户滑动窗口限流；多轮上下文只带最近 N 条已完成消息
+    questions-per-10-minutes: ${INLOE_ASK_QUESTIONS_PER_10MIN:20}
+    history-messages: ${INLOE_ASK_HISTORY_MESSAGES:8}
+  internal:
+    # 与 DSH 网关共享的 HMAC 密钥；未配置时启动使用随机密钥，仅单进程可用
+    token-secret: ${INLOE_INTERNAL_TOKEN_SECRET:}
+    clock-skew-seconds: ${INLOE_INTERNAL_CLOCK_SKEW_SECONDS:60}
   auth:
     max-failed-attempts: ${INLOE_AUTH_MAX_FAILED_ATTEMPTS:5}
     lock-minutes: ${INLOE_AUTH_LOCK_MINUTES:15}

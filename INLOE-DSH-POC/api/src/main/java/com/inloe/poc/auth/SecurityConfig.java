@@ -10,7 +10,6 @@ import org.springframework.http.MediaType;
 import org.springframework.security.authentication.DisabledException;
 import org.springframework.security.authentication.LockedException;
 import org.springframework.security.authentication.AuthenticationManager;
-import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
@@ -44,7 +43,7 @@ public class SecurityConfig {
         AbsoluteSessionTimeoutFilter absoluteTimeout =
                 new AbsoluteSessionTimeoutFilter(Duration.ofHours(props.absoluteSessionHours()));
         http
-                .csrf(Customizer.withDefaults())
+                .csrf(csrf -> csrf.ignoringRequestMatchers("/internal/**"))
                 .headers(headers -> headers
                         .frameOptions(frame -> frame.deny())
                         .contentSecurityPolicy(csp -> csp.policyDirectives(
@@ -52,7 +51,7 @@ public class SecurityConfig {
                                         + "form-action 'self'; frame-ancestors 'none'; base-uri 'self'")))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/login", "/actuator/health", "/error",
-                                "/api/auth/csrf", "/api/auth/login").permitAll()
+                                "/api/auth/csrf", "/api/auth/login", "/internal/**").permitAll()
                         .anyRequest().authenticated())
                 .formLogin(form -> form
                         .loginPage("/login")

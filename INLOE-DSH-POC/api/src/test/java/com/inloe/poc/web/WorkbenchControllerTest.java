@@ -78,6 +78,9 @@ class WorkbenchControllerTest {
     @MockBean
     private com.inloe.poc.model.ModelProviderTester modelProviderTester;
 
+    @MockBean
+    private com.inloe.poc.data.DataCredentialStore dataCredentialStore;
+
     @Test
     void boardPassesFiltersAndKeepsThemInPagerLinks() throws Exception {
         when(taskService.list(any(), any()))
@@ -179,7 +182,8 @@ class WorkbenchControllerTest {
                 .andExpect(content().string(containsString("from=2026-12-01")))
                 .andExpect(content().string(containsString("page=2")))
                 .andExpect(content().string(containsString("name=\"_csrf\"")))
-                .andExpect(content().string(not(containsString("<script"))));
+                .andExpect(content().string(containsString("src=\"/ask-widget.js\"")))
+                .andExpect(content().string(not(containsString("\"><script"))));
     }
 
     @Test

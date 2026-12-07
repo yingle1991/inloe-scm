@@ -13,6 +13,7 @@
 import { spawn } from 'node:child_process';
 import { ownerEnv } from './orphanReaper.mjs';
 import { extractTokenUsage } from '../metrics.mjs';
+import { bidToolLevel } from '../../../plugins/inloe-demo-plugin/src/bid-catalog.mjs';
 
 const EVENT_MAP = {
   'agent/inbox/spliced': null,
@@ -32,7 +33,7 @@ const TERM_GRACE_MS = 3000;
 const THINKING_HEARTBEAT_MS = 15000;
 
 function toolLevel(name) {
-  return TOOL_LEVELS[name] ?? 'T2';
+  return TOOL_LEVELS[name] ?? bidToolLevel(name) ?? 'T2';
 }
 
 function cancelCode(reason) {

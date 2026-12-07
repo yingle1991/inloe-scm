@@ -25,6 +25,8 @@ const EXPECTED_OPERATIONS = [
   'get /internal/agent/tasks/{taskId}/thinking',
   'get /internal/agent/sessions/{sessionId}',
   'get /internal/agent/approvals',
+  'get /internal/bid/tools/schema',
+  'post /internal/bid/tools/{toolName}',
   'get /api/auth/me',
   'get /api/auth/csrf',
   'post /api/auth/login',
@@ -63,6 +65,12 @@ const EXPECTED_OPERATIONS = [
   'delete /api/model-providers/{providerId}',
   'post /api/model-providers/{providerId}/default',
   'post /api/model-providers/test',
+  'get /api/ask/conversations',
+  'post /api/ask/conversations',
+  'get /api/ask/conversations/{conversationId}',
+  'delete /api/ask/conversations/{conversationId}',
+  'post /api/ask/conversations/{conversationId}/messages',
+  'get /api/bid/artifacts/{artifactId}',
 ];
 
 const EVENT_TYPES = [
@@ -124,7 +132,8 @@ async function javaRoutes() {
     const base = source.match(/@RequestMapping\("([^"]*)"\)/)?.[1] ?? '';
     for (const m of source.matchAll(/@(Get|Post|Put|Delete|Patch)Mapping(?:\(\s*(?:value\s*=\s*)?"([^"]*)"\s*\))?/g)) {
       const path = `${base}${m[2] ?? ''}`.replace(/\/+/g, '/') || '/';
-      if (path.startsWith('/api')) routes.add(routeKey(m[1], path));
+      // 网关内部路由与 Java 招采工具内部通道是不同进程实现，二者都需与契约对齐
+      if (path.startsWith('/api') || path.startsWith('/internal/bid')) routes.add(routeKey(m[1], path));
     }
   }
   return routes;

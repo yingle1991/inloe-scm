@@ -2,6 +2,7 @@ package com.inloe.poc.web;
 
 import com.inloe.poc.auth.AbsoluteSessionTimeoutFilter;
 import com.inloe.poc.auth.PilotUserPrincipal;
+import com.inloe.poc.data.DataCredentialStore;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -32,9 +33,11 @@ import org.springframework.web.bind.annotation.RestController;
 public class AuthController {
 
     private final AuthenticationManager authenticationManager;
+    private final DataCredentialStore dataCredentials;
 
-    public AuthController(AuthenticationManager authenticationManager) {
+    public AuthController(AuthenticationManager authenticationManager, DataCredentialStore dataCredentials) {
         this.authenticationManager = authenticationManager;
+        this.dataCredentials = dataCredentials;
     }
 
     public record LoginRequest(
@@ -51,7 +54,17 @@ public class AuthController {
         body.put("tenantId", user.tenantId());
         body.put("projectId", user.projectId());
         body.put("role", user.role());
+        body.put("companyName", companyName(user.tenantId()));
         return body;
+    }
+
+    /** 问数口径展示：优先租户配置的企业全称，未配置时用默认口径。 */
+    private String companyName(String tenantId) {
+        try {
+            return dataCredentials.companyName(tenantId).orElseGet(dataCredentials::defaultCompanyName);
+        } catch (RuntimeException e) {
+            return dataCredentials.defaultCompanyName();
+        }
     }
 
     @GetMapping("/csrf")

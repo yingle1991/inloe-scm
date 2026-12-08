@@ -29,7 +29,7 @@ INLOE-DSH-POC/
 ├── dsh-runtime/              官方 @deepseek-ai/dsh 安装目录（已安装 0.2.2-rc.5）
 ├── db/schema.sql             POC 表集（MySQL 8.0）
 ├── db/migrations/            增量迁移（运行态表、任务归属）
-├── deploy/                   Docker Compose、Dockerfile 与 k8s/ 双副本骨架
+├── deploy/                   Docker Compose（含隔离测试栈 docker-compose.test.yml）、Dockerfile 与 k8s/ 双副本骨架
 ├── docs/openapi.json         OpenAPI 3.0.3 契约（网关内部 API + Java 对外 API）
 └── docs/POC-验证报告.md       实测记录与验收对照
 ```
@@ -51,7 +51,7 @@ INLOE-DSH-POC/
 cd gateway
 npm install       # mysql2（默认内存模式不加载）
 npm test          # 全量测试；MySQL/Redis 集成用例默认跳过
-npm run openapi:check  # 契约回归（v1 冻结检查），合并前必跑
+npm run openapi:check  # 契约回归（v1.1 冻结检查），合并前必跑
 # MySQL/事件用例（可选）：INLOE_TEST_MYSQL=1 INLOE_DB_PASSWORD=... node --test test/persistence.test.mjs test/event-replay.test.mjs
 # 再加 Redis 跨副本：INLOE_TEST_REDIS_URL=redis://127.0.0.1:6379 ...
 npm run e2e       # 端到端链路（UDS）：上传 → 建任务 → SSE → 审批 → 结果
@@ -60,6 +60,33 @@ npm start         # 启动网关，默认 8090
 ```
 
 E2E 默认使用 Unix Domain Socket，兼容 TCP 回环被隔离的环境；`npm run e2e:tcp` 走 TCP 回环，两条链路都经过真实 http.Server 与 SSE。
+
+### 3.1 本地隔离测试栈（Docker Compose）
+
+`deploy/docker-compose.test.yml` 用独立 compose 项目名与端口起一套全栈环境，不影响本机 8080 开发实例：
+
+| 入口 | 地址 | 说明 |
+| --- | --- | --- |
+| Web 管理端 | http://127.0.0.1:8082 | inloe-web 构建产物 + nginx 反代 `/api`、`/workbench` |
+| Java API / SSR 工作台 | http://127.0.0.1:8081 | 也可直接访问 `/workbench/tasks` |
+| 网关（mock） | http://127.0.0.1:8092 | 确定性模拟运行时，默认启用 |
+| 网关（真实 DSH） | http://127.0.0.1:8093 | 需追加 `--profile dsh` |
+| MySQL / Redis | 3307 / 6380 | 首次启动自动执行 `db/schema.sql` 与全部迁移 |
+| MinIO | 9102（S3）/ 9103（Console） | 桶 `inloe-staging`，用于对象存储直传 |
+
+账号口令与密钥放 `deploy/.env.test`（已 gitignore，不入库）。启动前先构建 jar：
+
+```bash
+cd api && mvn -o -q -DskipTests package && cd ..   # 任意 Maven 3.9+；测试栈镜像直接取 api/target 的 jar
+docker compose -f deploy/docker-compose.test.yml --env-file deploy/.env.test up -d --build
+# 真实模型：追加 --profile dsh，仅起 gateway-dsh
+docker compose -f deploy/docker-compose.test.yml --env-file deploy/.env.test --profile dsh up -d --no-deps gateway-dsh
+```
+
+两个容易踩的坑：
+
+- `api` 服务用 `deploy/Dockerfile.api.prebuilt` 直接拷贝 `api/target` 里的 jar。改完 Java 代码必须先重新 `mvn package` 再 `--build`，否则容器跑的还是旧 jar。
+- `web` 服务挂载仓库外的 `../../inloe-web/dist`，改前端需先在该目录 `npm run build`；只改 SSR 工作台可直接访问 8081，不依赖前端构建。
 
 ## 4. 切到真实 DSH 运行时
 
@@ -229,10 +256,12 @@ export INLOE_DRAIN_TIMEOUT_MS=30000      # SIGTERM 后等待在途任务的上�
 
 ### 4.14 工作台视图（W3-H1）
 
-- 任务看板 `/` 复用 `GET /api/tasks` 查询链路，支持 `page`、`size`、`state`、`projectId`（仅管理员）筛选；空态、越权与分页参数在刷新后保持。
+- 任务看板 `/`（与 `/workbench/tasks` 同页）复用 `GET /api/tasks` 查询链路，支持 `page`、`size`、`state`、`projectId`（仅管理员）筛选。状态筛选按组映射：`ACTIVE` = CREATED/AUTHORIZED/QUEUED/RUNNING/WAITING_APPROVAL，`DONE` = COMPLETED，`ERROR` = FAILED/TIMEOUT；也可直接传单个状态值。
+- 分页为数字页码：总页数按总条数计算，`hasMore` 时至少保留下一页；页码窗口超出时折叠为省略号，首尾页始终可点；筛选条件在翻页与页签切换后保持。
+- 看板视觉按 `inloe_task_board.html` 原型升级（v0.2）：252px 渐变侧栏 + 54px 透明顶栏、`#F4F7FD` 页底、18px 圆角卡片、`#2864F0` 品牌色、胶囊状态标签与分段式状态页签；顶部为任务看板 hero，建任务表单为三列栅格，低频选项（模型服务商 / 模型名称）收进原生 `<details>` 展开器。登录页与其余工作台页面同一套视觉。
 - `/workbench/approvals`：审批人/管理员待办列表（直读网关，游标翻页），行内进入任务详情审批；提交人访问返回 403 页内提示；网关不可达显示降级提示。
 - `/workbench/audit`：仅管理员，按 `actor/action/from/to` 筛选并分页，只读；其他角色返回 403 页内提示。
-- 三个视图均为服务端渲染、无内联脚本；写操作仍为表单 + CSRF，无前端构建链。界面按 `INLOE_AI招投标数字员工平台_界面原型_V0.1.html` 的蓝色设计系统改造：238px 侧栏 + 52px 顶栏、卡片/标签/表格/KPI 组件与统一色板；登录页同一套视觉。验证截图见 [docs/screenshots/w3-h1](docs/screenshots/w3-h1)。
+- 所有视图均为服务端渲染、无内联脚本（CSP `default-src 'self'`）；写操作仍为表单 + CSRF，无前端构建链。历史截图见 [docs/screenshots/w3-h1](docs/screenshots/w3-h1)。
 
 ### 4.15 监控指标（平台观测）
 
@@ -324,7 +353,7 @@ cd deploy && docker compose up -d        # 容器编排；HTTPS 部署时设 INL
 
 浏览器访问 `http://127.0.0.1:8080/login` 使用试点账号登录；账号默认 `admin` / `submitter1` / `approver1`（可用 `INLOE_*_USERNAME` 覆盖）。未登录访问 `/api/**` 返回 401，页面请求跳登录页。角色为提交人、审批人、管理员；提交人只能操作本项目任务，审批人不能审批自己创建的任务，管理员可跨项目但不跨租户。登录失败 5 次锁定 15 分钟，闲置会话 30 分钟、绝对会话 8 小时。登录态用 `GET /api/auth/me` 查询；写操作需带 CSRF 令牌（`GET /api/auth/csrf`）。Java 侧只做业务：权限、任务落库、审批流、审计。不持有提示词、不直连 DSH。
 
-登录后 `/` 是服务端渲染的业务工作台：提交人上传 PDF / Word（.doc/.docx）/ 纯文本招标文件（≤10MB）并建任务，审批人在任务详情页通过/拒绝，创建人或管理员可取消；任务看板按角色收敛（提交人只看自己、审批人看本项目、管理员看本租户），支持分页与状态/项目筛选；审批人/管理员还可用 `/workbench/approvals` 查看待办、管理员用 `/workbench/audit` 查审计。写操作全部走表单 + CSRF；详情页把 `tender-analysis/v1` 结果渲染为项目概况、资格条件、评分办法、关键条款、风险与澄清分区，每条附原文定位与置信度，非结构化结果回退为 JSON。工作台只是 JSON API 的另一种入口，未新增对外契约。
+登录后 `/` 是服务端渲染的业务工作台：提交人上传 PDF / Word（.doc/.docx）/ 纯文本招标文件（≤10MB）并建任务，审批人在任务详情页通过/拒绝，创建人或管理员可取消；任务看板按角色收敛（提交人只看自己、审批人看本项目、管理员看本租户），支持数字分页、项目筛选与“全部 / 进行中 / 已完成 / 异常”状态页签；审批人/管理员还可用 `/workbench/approvals` 查看待办、管理员用 `/workbench/audit` 查审计。写操作全部走表单 + CSRF；详情页把 `tender-analysis/v1` 结果渲染为项目概况、资格条件、评分办法、关键条款、风险与澄清分区，每条附原文定位与置信度，非结构化结果回退为 JSON。工作台只是 JSON API 的另一种入口，未新增对外契约。
 
 企业标注清单（W4）：`/api/annotations` 支持清单 CRUD、草稿条目维护、Markdown/CSV 导入导出、版本发布与集团审核、历史版本恢复；ADMIN 可写、ADMIN/APPROVER 可读，动作写审计。建任务时 Java 按“显式 `checklistProfileId/version` > 租户默认清单”解析已发布快照写入 `context.checklist`，客户端传入的清单会被覆盖；`bid_task` 记录 `checklist_profile_id/checklist_version`，结果按快照计算覆盖率（阈值 0.9，未达标置 `needsManualReview`，不阻断）。设计与接口见 [docs/PRD-企业标注维护.md](docs/PRD-企业标注维护.md)。
 
@@ -341,20 +370,36 @@ cd deploy && docker compose up -d        # 容器编排；HTTPS 部署时设 INL
 | 7 数据库 | db/schema.sql |
 | 12.3 POC 链路 | gateway/scripts/e2e.mjs |
 
-## 9. 已知限制
+## 9. 测试与验收
+
+```bash
+# Java 业务侧（Spring Boot + JUnit 5 / MockMvc）
+cd api && mvn test                # 当前 352 个用例：0 失败、4 跳过（MinIO/外部依赖门控）
+mvn -o -q -DskipTests package     # 产出可部署 jar（测试栈与镜像使用）
+
+# 网关（零依赖 node:test）
+cd ../gateway
+npm test                          # 契约、状态机、超时/配额、多副本、事件回放、OpenAPI 漂移
+npm run openapi:check             # 契约回归，合并前必跑
+npm run e2e                       # UDS 端到端；npm run e2e:tcp 走 TCP 回环
+```
+
+- 工作台回归：`WorkbenchControllerTest` 覆盖看板无状态筛选（回归 NPE）、筛选参数进入分页链接、页签分组、待办/审计页权限等；看板 v0.2 改版另用 Playwright 在 8082 测试栈实测登录 → 看板 → 状态页签 → 建任务表单，校验表头、页签、分页与行内“查看”链接，页面无报错。
+- 容器化链路：已用 docker compose 起 MySQL/Redis/网关/Java 四容器，建表、健康检查、跨容器 SSE 与审批链路实测通过；`deploy/Dockerfile.gateway-dsh` 构建为 `inloe-gateway-dsh:test` 后通过 `gateway/scripts/e2e-remote.mjs` 跑完真实 DSH 的 COMPLETED 全链路。
+- Session 恢复：同一 sessionId 跨进程复用已实测，新进程 `session/resume` 后可复述前序对话（`gateway/scripts/probe-resume.mjs`）。
+- 压测与演练记录见 [docs/W2-压测报告.md](docs/W2-压测报告.md)、[docs/W2-C3-演练报告.md](docs/W2-C3-演练报告.md) 与 [docs/POC-验证报告.md](docs/POC-验证报告.md)。
+
+## 10. 已知限制
 
 - **状态与事件外置**：`INLOE_STATE_STORE=mysql` 已落任务、审批、结果和事件；SSE 断线重连按 `Last-Event-ID`/`afterSeq` 从 `gw_task_event` 补拉，终态后仍可回放。多副本需配 `INLOE_REDIS_URL`，Redis 只做实时通知、不存事实；未配 Redis 时单副本仍可正常回放，跨副本实时推送不可用。
 - **重启恢复**：默认在启动时收敛未终结任务（见 4.2）。`RUNNING` 任务不自动续跑，转 `FAILED`（`GW_RECOVERED_ORPHAN`）；待审批任务在 `INLOE_APPROVAL_TIMEOUT_MINUTES` 关闭时同样转 `FAILED`，开启时沿用落库审批超时时间继续等待并在到期时转 `TIMEOUT/GW_APPROVAL_TIMEOUT`；`QUEUED` 会重新入队并沿用原截止时间。每任务独立 DSH 进程，正常结束/失败/取消都会退出；网关被强杀时子进程可能成为孤儿，需按执行记录中的 pid 人工清理（进程组级回收留待后续）；多副本滚动发布须只让一个副本开启恢复扫描（`INLOE_RECOVER_ON_START=0` 关闭其余副本）。
-- **模型凭据**：有效 `sk-` key 下真实轮次已端到端跑通（审批→COMPLETED 约 15~30s）；最新复验直接上传 PDF/Word，经 Java/Tika 抽取后注入，模型仅依据注入的原文作答。无 key 时轮次以 `no API key` 失败、任务转 FAILED（不再悬挂）。`DEEPSEEK_API_KEY` 只通过网关进程环境变量注入；本机 key 位于 DSH Desktop 的 `~/.dsh/.credentials.yaml`，POC 的 `DSH_HOME` 不复用该目录，启动网关时需从该文件取值导出（不复制文件、不写入仓库）。`tender-analysis/v1` + `bid-review/v2` 已完成真实模型复验，长文档建议 `deepseek-v4-pro`（`deepseek-flash` 在长结构化输出时可能返回畸形工具参数 JSON，见 5.1）。
+- **模型凭据**：有效 `sk-` key 下真实轮次已端到端跑通（审批→COMPLETED 约 15~30s）；最新复验直接上传 PDF/Word，经 Java/Tika 抽取后注入，模型仅依据注入的原文作答。无 key 时轮次以 `no API key` 失败、任务转 FAILED（不再悬挂）。`DEEPSEEK_API_KEY` 只通过网关进程环境变量注入；本机 key 位于 DSH Desktop 的 `~/.dsh/.credentials.yaml`，POC 的 `DSH_HOME` 不复用该目录，启动网关时需从该文件取值导出（不复制文件、不写入仓库）。`tender-analysis` 结果契约与 `bid-review` 提示词已完成真实模型复验，长文档建议 `deepseek-v4-pro`（`deepseek-flash` 在长结构化输出时可能返回畸形工具参数 JSON，见 5.1）。
 - **解析质量**：mock 运行时用启发式规则生成结构，只用于打通链路与校验渲染，条款/分值抽取精度不代表真实模型水平；真实模型已跑通两份真实文件，人工标注基线与召回率/准确率统计仍待补。
 - **插件树挂载**：已把 `plugins/inloe-dsh-plugin` 注册进 sdk profile（patch 层 insert 本地路径），真实轮次由模型直接调用 `inloe_project_query` / `inloe_result_submit`；T3 工具经 `approval/request` 回到客户端，`allowed-once` 后结果落盘 `INLOE_RESULT_ROOT/<taskId>.json`。
 - **真实工具事件**：DSH `tool/call`、`tool/result` 已映射为 `TOOL_CALL_STARTED/ENDED` 并累加任务 `toolCallCount`；配额仍由插件树按 `INLOE_MAX_TOOL_CALLS_PER_TASK` 拒绝超限调用。
-- **agent profile**：已用 profile patch 关闭 bash/pwsh/fs/web 等通用工具（`deploy/cordis.patch.sdk.yml`），仅保留业务白名单与只读 `working_directory`；提示词已版本化（`gateway/src/prompts/bid-review.mjs`，`bid-review/v2` 输出 `tender-analysis/v1`，结果携带 `promptVersion`）。
+- **agent profile**：已用 profile patch 关闭 bash/pwsh/fs/web 等通用工具（`deploy/cordis.patch.sdk.yml`），仅保留业务白名单与只读 `working_directory`；提示词已版本化（`gateway/src/prompts/bid-review.mjs`，当前 `bid-review/v5` 输出 `tender-analysis/v1.1`，结果携带 `promptVersion`）。
 - **文件沙箱**：DSH 自身 `sandbox-policy` 默认 `read-only`（纵深防御）；INLOE 工具走独立围栏——建任务时校验并落 `INLOE_SCOPE_ROOT/<taskId>.json` 白名单，工具按 `sess_<taskId>` 读取 scope，只允许存储根下的直接子文件，拒绝绝对路径/`..`/子目录/符号链接，读限 10MB、写限 1MB，结果原子写。相关环境变量：`INLOE_SCOPE_ROOT`、`INLOE_MAX_DOCUMENT_BYTES`、`INLOE_MAX_RESULT_BYTES`。
 - **超时后轮次终止**：DSH 0.2.2-rc.5 没有 `session/cancel`。W2-B1 起每任务独立进程，中止时直接关闭该任务的子进程（`SIGTERM`，3s 未退出 `SIGKILL`），真正停止模型轮次，不影响其他任务。
 - **上传归属**：上传必须携带 `x-inloe-tenant`，归属元数据落 `INLOE_FILE_OWNER_ROOT`（默认 `data/file-owners`）；建任务时校验 fileId 归属租户与任务租户一致，跨租户引用或缺失归属元数据一律 403 `GW_FILE_FORBIDDEN`。文件尚未绑定项目，生产建议改对象存储直传并在 ACL 中绑定租户+项目。
 - **工作台上传**：POC 工作台接收 PDF、Word（.doc/.docx）和 UTF-8 文本（≤10MB），由 Java 用 Apache Tika 抽取纯文本后转交网关 `/internal/files`；扫描件不内置 OCR，抽取为空时提示改用含可复制文本的文件。模型提示词只注入原文前 256KB（`INLOE_PROMPT_DOC_BYTES`），超出部分显式标注截断。生产按 W4 改对象存储直传，并补病毒扫描、OCR 与内容合规。
 - **Java 侧**：已验证 `mvn package`、启动、`/actuator/health` 与经 Java 的完整审批链路；MySQL 落库已启用（任务/事件/审批/审计，终态后补拉 `RESULT_READY`）。工作台链路（登录 → 上传 → 建任务 → 审批 → 结果）已用 mock 网关实测通过。
-- **容器编排**：已用 docker compose 起 MySQL/Redis/网关/Java 四容器，建表、健康检查、跨容器 SSE 与审批链路均实测通过（验证时 api 镜像用本机 JDK17 基座装载已构建 jar，仓库 Dockerfile 未改）。
-- **Session 恢复**：同一 sessionId 跨进程复用已实测；新进程 `session/resume` 后可复述前序对话（`gateway/scripts/probe-resume.mjs`）。
-- **镜像构建**：`deploy/Dockerfile.gateway-dsh`（node:24-slim + 官方 DSH + profile patch）已构建为 `inloe-gateway-dsh:test` 并通过容器化 E2E（`gateway/scripts/e2e-remote.mjs`：COMPLETED、2 条条款、`promptVersion=bid-review/v1`）。

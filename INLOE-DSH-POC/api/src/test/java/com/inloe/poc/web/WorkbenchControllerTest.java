@@ -106,6 +106,21 @@ class WorkbenchControllerTest {
     }
 
     @Test
+    void boardWithoutStateFilterRendersAllTasks() throws Exception {
+        when(taskService.list(any(), any()))
+                .thenReturn(new TaskPage(List.of(), 1, 10, 0, false));
+
+        mvc.perform(get("/")
+                        .with(user(principal("SUBMITTER", "project_001"))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("任务列表")));
+
+        ArgumentCaptor<TaskListRequest> captor = ArgumentCaptor.forClass(TaskListRequest.class);
+        verify(taskService).list(captor.capture(), any());
+        org.junit.jupiter.api.Assertions.assertTrue(captor.getValue().states().isEmpty());
+    }
+
+    @Test
     void boardRejectsUnknownStateWithoutCallingService() throws Exception {
         mvc.perform(get("/").param("state", "BOGUS")
                         .with(user(principal("SUBMITTER", "project_001"))))

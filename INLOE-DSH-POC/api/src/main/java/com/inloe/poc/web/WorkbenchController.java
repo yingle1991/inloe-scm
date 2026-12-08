@@ -59,21 +59,20 @@ public class WorkbenchController {
     private static final Set<String> TERMINAL = Set.of("COMPLETED", "FAILED", "CANCELLED", "TIMEOUT");
     private static final int DEFAULT_PAGE_SIZE = 10;
     private static final List<Integer> PAGE_SIZES = List.of(10, 20, 50);
-    private static final List<String> STATE_ORDER = List.of(
-            "CREATED", "AUTHORIZED", "QUEUED", "RUNNING", "WAITING_APPROVAL",
-            "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT");
+    private static final List<String> ACTIVE_STATES = List.of(
+            "CREATED", "AUTHORIZED", "QUEUED", "RUNNING", "WAITING_APPROVAL");
 
     private static final String STYLE = """
             :root { color-scheme: light;
-              --bg:#FFFFFF; --card:#FFFFFF; --line:#E8EAEE; --line2:#F0F1F4;
-              --ink:#17181A; --ink2:#4E5259; --ink3:#8A8F98;
-              --brand:#3562F0; --brand-strong:#244FD8; --brandsoft:#F0F3FF;
+              --bg:#F4F7FD; --card:#FFFFFF; --line:#E8EDF6; --line2:#EFF3F9;
+              --ink:#17233F; --ink2:#4B5A77; --ink3:#8792A8;
+              --brand:#2864F0; --brand-strong:#1E5BED; --brandsoft:#E5EFFF;
               --teal:#0C8A6E; --tealsoft:#E9F7F1;
-              --amber:#96690F; --ambersoft:#FBF4E4;
-              --red:#C1352B; --redsoft:#FBEDEB;
-              --grays:#F4F4F6; --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
-              --shadow:none;
-              --ring:0 0 0 3px rgba(53,98,240,.12);
+              --amber:#B26A00; --ambersoft:#FDF3E2;
+              --red:#C1352B; --redsoft:#FCEBE9;
+              --grays:#F2F5FA; --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+              --shadow:0 8px 28px rgba(42,78,145,.07);
+              --ring:0 0 0 3px rgba(40,100,240,.12);
             }
             * { box-sizing: border-box; }
             body { margin: 0; background: var(--bg); color: var(--ink);
@@ -91,89 +90,139 @@ public class WorkbenchController {
             ::-webkit-scrollbar { width: 9px; height: 9px; }
             ::-webkit-scrollbar-thumb { background: #CBD4E2; border-radius: 9px; }
             .app { display: flex; height: 100vh; overflow: hidden; }
-            .sb { width: 252px; flex: 0 0 252px; background: #F7F7F9; border-right: 0;
-              display: flex; flex-direction: column; overflow: hidden; }
-            .sb-brand { display: flex; gap: 10px; align-items: center; height: 56px; padding: 0 18px; }
-            .logo { width: 30px; height: 30px; border-radius: 8px; flex: 0 0 30px;
-              background: var(--brand); color: #fff; display: flex; align-items: center;
-              justify-content: center; font-weight: 700; font-size: 12px; letter-spacing: .5px; }
-            .sb-brand b { color: var(--ink); font-size: 13.5px; letter-spacing: .5px; display: block; line-height: 1.2; }
-            .sb-brand span { font-size: 10.5px; color: #9BA0A8; display: block; margin-top: 2px; }
-            .sb-proj { padding: 0 12px 6px; }
-            .sb-proj .lbl { font-size: 10.5px; color: #A0A5AD; margin: 0 0 6px; padding-left: 8px; letter-spacing: .2px; }
-            .proj-btn { width: 100%; text-align: left; background: #fff; border: 1px solid #E9EAEE; color: var(--ink);
-              border-radius: 10px; padding: 9px 11px; font-size: 12px; font-weight: 600; line-height: 1.4;
+            .sb { width: 252px; flex: 0 0 252px; border-right: 0; padding: 22px 12px 0;
+              background: linear-gradient(165deg,#EAF1FF 0%,#F3F7FF 55%,#E8F0FF 100%);
+              display: flex; flex-direction: column; overflow: hidden; position: relative; }
+            .sb:after { content: ""; position: absolute; width: 300px; height: 300px; border-radius: 50%;
+              background: rgba(255,255,255,.36); right: -180px; top: 90px; pointer-events: none; }
+            .sb-brand { position: relative; z-index: 1; display: flex; gap: 12px; align-items: center;
+              margin: 0 8px 28px; }
+            .logo { width: 48px; height: 48px; border-radius: 14px; flex: 0 0 48px;
+              background: linear-gradient(145deg,#4D83FF,#174FE0); color: #fff; display: flex; align-items: center;
+              justify-content: center; font-weight: 800; font-size: 15px; letter-spacing: .4px;
+              box-shadow: 0 7px 16px rgba(40,100,240,.27); }
+            .sb-brand b { color: #17233F; font-size: 21px; font-weight: 800; letter-spacing: .5px; display: block; line-height: 1.15; }
+            .sb-brand span { font-size: 11px; color: #8492AD; display: block; margin-top: 2px; letter-spacing: .3px; }
+            .new-task { position: relative; z-index: 1; display: flex; align-items: center; justify-content: center; gap: 7px;
+              margin: 0 10px 24px; height: 46px; border-radius: 14px;
+              background: linear-gradient(100deg,#3477FF,#1E5BED); color: #fff;
+              font-size: 15px; font-weight: 700; box-shadow: 0 8px 18px rgba(40,100,240,.2);
+              transition: transform .18s ease, box-shadow .18s ease; }
+            .new-task:hover { transform: translateY(-1px); box-shadow: 0 10px 22px rgba(40,100,240,.27); }
+            .new-task b { font-size: 17px; font-weight: 500; line-height: 1; margin-top: -1px; }
+            .sb-proj { position: relative; z-index: 1; padding: 0 6px 10px; }
+            .sb-proj .lbl { font-size: 11px; color: #9AA6BB; margin: 0 0 8px; padding-left: 8px; letter-spacing: .3px; }
+            .proj-btn { width: 100%; text-align: left; background: rgba(255,255,255,.8); border: 1px solid #DFE8F6; color: #182338;
+              border-radius: 12px; padding: 9px 12px; font-size: 12.5px; font-weight: 600; line-height: 1.4;
               display: block; word-break: break-all; }
-            .role { font-size: 10.5px; color: #9BA0A8; margin-top: 7px; padding-left: 8px; }
-            .sb nav { flex: 1; overflow-y: auto; padding: 2px 12px 16px; }
-            .grp { font-size: 10.5px; color: #A2A7AF; letter-spacing: .3px; padding: 16px 8px 6px; }
-            .grp:first-child { padding-top: 8px; }
-            .nav-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 9px;
-              font-size: 12.5px; color: #50555D; margin-bottom: 2px; position: relative;
-              transition: background-color .16s ease, color .16s ease; }
-            .nav-item:hover { background: #EFEFF2; color: var(--ink); }
-            .nav-item.on { background: #E9EAEF; color: var(--ink); font-weight: 600; }
-            .nav-item .ni { width: 17px; height: 17px; flex: 0 0 17px; opacity: .62; }
-            .nav-item.on .ni { opacity: .95; }
-            .sb-foot { border-top: 1px solid #ECECEF; padding: 12px 20px; font-size: 10.5px; color: #9BA0A8;
+            .role { font-size: 11px; color: #8A94A6; margin-top: 8px; padding-left: 8px; }
+            .nav-label { position: relative; z-index: 1; font-size: 11px; color: #9AA6BB; padding: 0 12px;
+              margin: 0 0 8px; letter-spacing: 1px; }
+            .sb nav { position: relative; z-index: 1; flex: 1; overflow-y: auto; padding: 0 0 10px; }
+            .nav-item { display: flex; align-items: center; gap: 13px; padding: 11px 14px; border-radius: 12px;
+              font-size: 13.5px; color: #4D5B77; margin-bottom: 4px; position: relative; font-weight: 600;
+              transition: background-color .18s ease, color .18s ease; }
+            .nav-item:hover { background: rgba(255,255,255,.66); color: #2864F0; }
+            .nav-item.on { background: #DCE8FF; color: #2864F0; box-shadow: inset 3px 0 var(--brand); }
+            .nav-item .ni { width: 20px; height: 20px; flex: 0 0 20px; opacity: .62; }
+            .nav-item.on .ni { opacity: 1; }
+            .sb-bottom { margin-top: auto; position: relative; z-index: 1; padding-bottom: 14px; }
+            .cityline { height: 86px; opacity: .5;
+              background: linear-gradient(180deg,transparent,#CBDCFF);
+              clip-path: polygon(0 100%,0 70%,8% 70%,13% 46%,18% 70%,24% 60%,30% 100%,36% 100%,42% 30%,48% 100%,55% 70%,62% 100%,70% 48%,76% 100%,84% 66%,90% 100%,100% 55%,100% 100%); }
+            .sb-foot { border-top: 1px solid #DCE5F4; padding: 14px 8px 0; font-size: 11px; color: #9AA6BB;
               display: flex; justify-content: space-between; }
             .main { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
-            .topbar { height: 56px; flex: 0 0 56px; background: #fff; border-bottom: 0;
-              display: flex; align-items: center; gap: 14px; padding: 0 26px; }
-            .crumb { font-size: 12px; color: var(--ink3); display: flex; align-items: center; gap: 7px; }
-            .crumb b { color: var(--ink); font-weight: 600; font-size: 13px; }
-            .crumb .sep { color: #C6CEDD; }
-            .tb-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
-            .pillbtn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid #E6E7EB; background: #fff;
+            .topbar { height: 54px; flex: 0 0 54px; background: transparent; border-bottom: 0;
+              display: flex; align-items: center; gap: 14px; padding: 0 30px; }
+            .crumb { font-size: 13px; color: var(--ink3); display: flex; align-items: center; gap: 10px; }
+            .crumb b { color: #26334F; font-weight: 700; font-size: 13px; }
+            .crumb .sep { color: #B9C3D4; }
+            .tb-right { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+            .tb-user { display: flex; align-items: center; gap: 9px; padding-left: 4px; }
+            .tb-user b { font-size: 13px; font-weight: 700; color: #46536D; }
+            .pillbtn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid #E2E9F4; background: #fff;
               border-radius: 999px; padding: 5px 12px; font-size: 12px; color: var(--ink2); font-family: inherit; cursor: pointer;
               transition: border-color .16s ease, color .16s ease, background-color .16s ease; }
-            .pillbtn:hover { border-color: #D5D7DD; color: var(--ink); background: #F8F8FA; }
+            .pillbtn:hover { border-color: #CFDCEE; color: var(--ink); background: #F8FAFE; }
             .pillbtn .dot { width: 6px; height: 6px; border-radius: 50%; background: #17A673;
               box-shadow: 0 0 0 3px rgba(23,166,115,.14); }
-            .avatar { width: 28px; height: 28px; border-radius: 50%; background: #F1F2F5; color: #555B64;
-              display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600;
-              border: 0; }
+            .avatar { width: 34px; height: 34px; border-radius: 50%; background: linear-gradient(135deg,#DCE8FA,#C7D9F6); color: #274C96;
+              display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700;
+              border: 2px solid #fff; box-shadow: 0 0 0 1px #E3EBF7; }
             .topbar form { margin: 0; }
-            .viewport { flex: 1; overflow-y: auto; padding: 22px 30px 48px; }
-            .page-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 22px; }
-            .page-head h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.3px; }
+            .viewport { flex: 1; overflow-y: auto; padding: 18px 30px 48px; }
+            .page-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 18px; }
+            .page-head h1 { margin: 0; font-size: 22px; font-weight: 800; letter-spacing: -.3px; color: #17233F; }
             .page-head .sub { margin: 6px 0 0; color: var(--ink3); font-size: 12px; max-width: 860px; line-height: 1.7; }
             .page-head .right { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-            .stack { display: flex; flex-direction: column; gap: 12px; }
-            .card { background: transparent; border: 0; border-radius: 0; box-shadow: none; }
-            .card-h { display: flex; align-items: center; gap: 8px; padding: 0 0 10px; border-bottom: 1px solid var(--line2); flex-wrap: wrap; }
-            .card-h h2 { margin: 0; font-size: 13.5px; font-weight: 600; }
-            .card-h .hint { font-size: 11px; color: var(--ink3); font-weight: 400; margin: 0; }
-            .card-h .acts { margin-left: auto; display: flex; gap: 6px; align-items: center; }
-            .card-b { padding: 14px 0 4px; }
+            .hero { position: relative; overflow: hidden; border-radius: 18px; border: 0;
+              background: linear-gradient(105deg,#E5EFFF 0%,#D9E8FF 55%,#BCD5FF 100%);
+              min-height: 164px; display: flex; align-items: center; padding: 26px 30px; margin-bottom: 18px;
+              box-shadow: var(--shadow); }
+            .hero:before { content: ""; position: absolute; inset: 0; pointer-events: none;
+              background: radial-gradient(circle at 80% 30%,rgba(255,255,255,.6) 0 3px,transparent 4px),
+                radial-gradient(circle at 72% 72%,rgba(255,255,255,.55) 0 5px,transparent 6px),
+                linear-gradient(90deg,transparent 40%,rgba(255,255,255,.14)); }
+            .hero h1 { margin: 0; font-size: 32px; font-weight: 800; letter-spacing: .5px; color: #101B31; }
+            .hero .sub { margin: 8px 0 0; color: #61759B; font-size: 15px; max-width: 640px; line-height: 1.7; }
+            .hero-body { position: relative; z-index: 1; }
+            .hero-art { position: absolute; right: 5%; top: 14px; width: 230px; height: 140px;
+              display: flex; align-items: center; justify-content: center; pointer-events: none; }
+            .hero-art .orbit { position: absolute; width: 200px; height: 82px; border: 2px solid rgba(255,255,255,.6);
+              border-radius: 50%; transform: rotate(-18deg); }
+            .hero-art .clipboard { width: 96px; height: 116px; background: linear-gradient(145deg,#fff,#E8F1FF);
+              border: 5px solid #A8C8FF; border-radius: 13px; transform: rotate(8deg); position: relative;
+              padding: 25px 12px; box-shadow: 12px 15px 24px rgba(89,136,217,.2); }
+            .hero-art .clipboard:before { content: ""; position: absolute; top: -8px; left: 28px; width: 34px; height: 14px;
+              border-radius: 6px; background: var(--brand); box-shadow: 0 3px 6px rgba(40,100,240,.33); }
+            .hero-art .clip-line { height: 7px; background: #D8E4F8; border-radius: 6px; margin: 9px 0; position: relative; }
+            .hero-art .clip-line:before { content: "✓"; position: absolute; left: -15px; top: -5px;
+              color: var(--brand); font-weight: 900; font-size: 11px; }
+            .hero-art .cube { position: absolute; width: 30px; height: 30px; right: 25px; bottom: 23px;
+              background: linear-gradient(135deg,#69BAFF,#2165ED); transform: rotate(25deg);
+              box-shadow: 8px 9px 16px rgba(40,100,240,.33); }
+            .hero-body { position: relative; z-index: 1; }
+            .stack { display: flex; flex-direction: column; gap: 18px; }
+            .card { background: var(--card); border: 1px solid #EDF1F8; border-radius: 18px; box-shadow: var(--shadow); }
+            .card-h { display: flex; align-items: center; gap: 8px; padding: 20px 22px 14px; border-bottom: 0; flex-wrap: wrap; }
+            .card-h h2 { margin: 0; font-size: 17px; font-weight: 800; color: #182338; display: flex; align-items: center; gap: 11px; }
+            .card-h h2:before { content: ""; width: 4px; height: 20px; border-radius: 4px; background: var(--brand); }
+            .card-h .hint { font-size: 12px; color: var(--ink3); font-weight: 400; margin: 0; }
+            .card-h .acts { margin-left: auto; display: flex; gap: 10px; align-items: center; }
+            .card-b { padding: 4px 22px 20px; }
             .card-b.tight { padding: 0; }
             .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 20px; }
-            label { display: block; font-size: 12px; color: var(--ink2); margin-bottom: 5px; }
-            input[type=text], input[type=password], input[type=file], input[type=date], input[type=url], select, textarea { width: 100%; border: 1px solid #E2E3E8;
-              border-radius: 10px; padding: 7px 11px; font-size: 12.5px; color: var(--ink); background: #fff; outline: none; font-family: inherit;
-              transition: border-color .16s ease, box-shadow .16s ease; }
-            input[type=text]:focus, input[type=password]:focus, input[type=date]:focus, select:focus, textarea:focus { border-color: #B9C6F4;
-              box-shadow: var(--ring); }
-            input:disabled { background: #F8F8FA; color: var(--ink2); }
+            .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px 24px; }
+            label { display: block; font-size: 13px; color: #35425F; font-weight: 700; margin-bottom: 7px; }
+            input[type=text], input[type=password], input[type=file], input[type=date], input[type=url], select, textarea { width: 100%; border: 1px solid #DFE6F1;
+              border-radius: 11px; padding: 10px 13px; font-size: 13px; color: #34425F; background: #F9FBFF; outline: none; font-family: inherit;
+              transition: border-color .16s ease, box-shadow .16s ease, background-color .16s ease; }
+            input[type=text], input[type=password], input[type=date], input[type=url], select { height: 42px; }
+            input[type=text]:hover, input[type=password]:hover, input[type=date]:hover, select:hover, textarea:hover { border-color: #CEDBEF; }
+            input[type=text]:focus, input[type=password]:focus, input[type=date]:focus, input[type=url]:focus, select:focus, textarea:focus { border-color: #8EB1FF;
+              background: #fff; box-shadow: var(--ring); }
+            input:disabled { background: #F4F7FC; color: var(--ink2); }
             textarea { min-height: 70px; resize: vertical; }
-            .check { display: flex; align-items: center; gap: 8px; margin-top: 23px; font-size: 12.5px; color: var(--ink2); }
-            .grid > .check { margin-top: 0; }
+            .check { display: flex; align-items: center; gap: 8px; margin-top: 0; font-size: 13px; color: #53617B; }
+            .checkline { height: 42px; display: flex; align-items: center; gap: 9px; font-size: 13px; color: #53617B; }
             .grid > div:has(.check) .check + .check { margin-top: 8px; }
-            .check input { width: 15px; height: 15px; accent-color: var(--brand); }
-            .btn { display: inline-flex; align-items: center; gap: 5px; border: 1px solid #E6E7EB; background: #fff;
-              border-radius: 999px; padding: 5px 13px; font-size: 12px; color: var(--ink2); cursor: pointer;
+            .check input, .checkline input { width: 17px; height: 17px; accent-color: var(--brand); }
+            .btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; border: 1px solid #E0E7F2; background: #fff;
+              border-radius: 12px; padding: 8px 16px; font-size: 12.5px; font-weight: 700; color: #53617B; cursor: pointer;
               font-family: inherit; white-space: nowrap; transition: border-color .16s ease, color .16s ease, background-color .16s ease, box-shadow .16s ease; }
-            .btn:hover { border-color: #D5D7DD; color: var(--ink); background: #F8F8FA; }
-            .btn.primary { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 500; }
-            .btn.primary:hover { background: var(--brand-strong); border-color: var(--brand-strong); color: #fff; }
+            .btn:hover { border-color: #C9D7EC; color: var(--ink); background: #F8FAFE; }
+            .btn.primary { background: linear-gradient(100deg,#3477FF,#1E5BED); border-color: transparent; color: #fff; font-weight: 700;
+              box-shadow: 0 6px 14px rgba(40,100,240,.17); }
+            .btn.primary:hover { background: linear-gradient(100deg,#2D6DF5,#1A53DD); border-color: transparent; color: #fff; }
             .btn.ghost { background: transparent; border-color: transparent; color: var(--brand); }
             .btn.ghost:hover { background: var(--brandsoft); }
-            .btn.danger { color: var(--red); border-color: #EED3CF; }
+            .btn.danger { color: var(--red); border-color: #F0D2CE; }
             .btn.danger:hover { background: var(--redsoft); }
-            .btn.sm, .btn.small { padding: 3px 9px; font-size: 11.5px; }
+            .btn.sm, .btn.small { padding: 4px 11px; font-size: 11.5px; border-radius: 9px; }
             .btn.secondary { background: #fff; color: var(--ink2); }
             .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; align-items: center; }
-            .msg { padding: 9px 12px; border-radius: 10px; font-size: 12px; line-height: 1.5; border: 0; margin: 0 0 12px; }
+            .msg { padding: 10px 13px; border-radius: 10px; font-size: 12px; line-height: 1.5; border: 0; margin: 0 0 12px; }
             .msg.error { background: var(--redsoft); color: #8F2A20; }
             .msg.ok { background: var(--tealsoft); color: #0A6B5E; }
             .msg.warn { background: var(--ambersoft); color: #7A4E08; }
@@ -184,25 +233,27 @@ public class WorkbenchController {
             .banner.warn { background: var(--ambersoft); color: #7A4E08; }
             .banner.info { background: var(--brandsoft); color: #1B3F98; }
             .banner b { font-weight: 600; }
-            table { width: 100%; border-collapse: collapse; font-size: 12px; }
-            th { text-align: left; font-weight: 500; color: var(--ink3); font-size: 11px; letter-spacing: .3px;
-              padding: 8px 12px; background: transparent; border-bottom: 1px solid var(--line); white-space: nowrap; }
-            td { padding: 10px 12px; border-bottom: 1px solid var(--line2); vertical-align: middle; }
+            table { width: 100%; border-collapse: collapse; font-size: 13px; }
+            th { text-align: left; font-weight: 700; color: #687590; font-size: 12px; letter-spacing: .2px;
+              padding: 12px 14px; background: #F4F6FB; border-bottom: 0; white-space: nowrap; }
+            th:first-child { border-radius: 9px 0 0 9px; }
+            th:last-child { border-radius: 0 9px 9px 0; }
+            td { padding: 13px 14px; border-bottom: 1px solid #EDF1F7; vertical-align: middle; color: #36435F; }
             tbody tr:last-child td { border-bottom: 0; }
-            tbody tr:hover { background: #FAFAFB; }
+            tbody tr:hover { background: #FAFCFF; }
             th:last-child, td:last-child { white-space: nowrap; }
             td:first-child { white-space: nowrap; }
-            td a { color: var(--ink); font-weight: 500; }
+            td a { color: #22314E; font-weight: 500; }
             td a:hover { color: var(--brand); text-decoration: underline; }
             .empty { color: var(--ink3); text-align: center; padding: 26px 0; }
-            .badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; border-radius: 999px;
-              padding: 1px 8px; line-height: 18px; white-space: nowrap; border: 0;
+            .badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; border-radius: 999px;
+              padding: 4px 10px; line-height: 1.2; white-space: nowrap; border: 0; font-weight: 700;
               font-variant-numeric: tabular-nums; }
-            .badge.ok { background: #E7F6EF; color: #0B7A56; }
-            .badge.warn { background: var(--ambersoft); color: var(--amber); }
-            .badge.bad { background: var(--redsoft); color: var(--red); }
-            .badge.run { background: var(--brandsoft); color: #2447B8; }
-            .badge.muted { background: var(--grays); color: #5F646C; }
+            .badge.ok { background: #E4F7F0; color: #15966B; }
+            .badge.warn { background: #FFF4E6; color: #B26A00; }
+            .badge.bad { background: #FFF0F0; color: #DC6262; }
+            .badge.run { background: #EAF0FF; color: #2A55C9; }
+            .badge.muted { background: var(--grays); color: #61708A; }
             dl { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 8px 16px; margin: 0; font-size: 12px; }
             dt { color: var(--ink3); }
             dd { margin: 0; font-weight: 500; word-break: break-all; }
@@ -211,14 +262,14 @@ public class WorkbenchController {
             }
             .tid { font-family: var(--mono); letter-spacing: 0; font-weight: 600; }
             .page-head h1 .tid { font-size: 16.5px; }
-            input[type=file] { padding: 8px 10px; border: 1px dashed #DCDEE4; background: #FAFAFB; }
-            input[type=file]:hover { border-color: #C6C9D2; background: #F7F7F9; }
-            input[type=file]::file-selector-button { margin-right: 10px; border: 1px solid #E6E7EB;
-              background: #fff; color: var(--ink2); border-radius: 999px; padding: 5px 12px; font-size: 12px;
+            input[type=file] { padding: 8px 10px; border: 1px dashed #CFDDF2; background: #FAFCFF; }
+            input[type=file]:hover { border-color: #AEC6EA; background: #F6FAFF; }
+            input[type=file]::file-selector-button { margin-right: 10px; border: 1px solid #DDE5F1;
+              background: #fff; color: #2F4E86; border-radius: 8px; padding: 5px 12px; font-size: 12px; font-weight: 500;
               font-family: inherit; cursor: pointer; transition: border-color .16s ease, color .16s ease; }
-            input[type=file]::file-selector-button:hover { border-color: #D5D7DD; color: var(--ink); }
-            input[type=file]::-webkit-file-upload-button { margin-right: 10px; border: 1px solid #E6E7EB;
-              background: #fff; color: var(--ink2); border-radius: 999px; padding: 5px 12px; font-size: 12px;
+            input[type=file]::file-selector-button:hover { border-color: #BFD2EE; color: var(--brand); }
+            input[type=file]::-webkit-file-upload-button { margin-right: 10px; border: 1px solid #DDE5F1;
+              background: #fff; color: #2F4E86; border-radius: 8px; padding: 5px 12px; font-size: 12px;
               font-family: inherit; cursor: pointer; }
             .hint { color: var(--ink3); font-size: 11.5px; line-height: 1.7; margin: 10px 0 0; }
             .card-b > .hint:first-child { margin-top: 0; }
@@ -227,20 +278,52 @@ public class WorkbenchController {
             .event .event-detail { margin: 2px 0 0 36px; color: var(--ink2); }
             .event .thinking-btn { margin: 6px 0 0 36px; }
             .event .thinking-text { margin: 6px 0 0 36px; max-height: 320px; overflow: auto; }
-            .approval { border: 0; border-radius: 12px; padding: 13px 14px; margin-top: 10px; background: #FAFAFB; }
+            .approval { border: 1px solid #ECF1F9; border-radius: 12px; padding: 13px 14px; margin-top: 10px; background: #FAFCFF; }
             .card-b > .approval:first-child { margin-top: 0; }
             .approval p { margin: 6px 0; font-size: 12px; }
             .approval > :last-child { margin-bottom: 0; }
             .approval-state { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-            .tag { display: inline-block; background: var(--grays); color: #5F646C; border: 0;
-              border-radius: 999px; padding: 0 8px; font-size: 11px; line-height: 18px; white-space: nowrap; }
+            .tag { display: inline-block; background: var(--grays); color: #5B6A85; border: 0;
+              border-radius: 6px; padding: 0 8px; font-size: 11px; line-height: 18px; white-space: nowrap; }
             .tag + .hint, td b + .hint { display: block; }
             .analysis { display: grid; gap: 16px; }
             .analysis-summary { margin: 0; padding: 12px 14px; border-left: 3px solid var(--brand); border-radius: 0 10px 10px 0;
-              background: #F7F8FA; font-size: 12.5px; line-height: 1.7; }
+              background: #F5F9FF; font-size: 12.5px; line-height: 1.7; }
             .analysis h3 { margin: 0 0 9px; font-size: 13px; color: var(--ink); }
             .analysis-kv { grid-template-columns: 150px minmax(0, 1fr); }
             .table-wrap { overflow-x: auto; }
+            .card .table-wrap { padding: 0 22px; }
+            .task-id, .seq { font-family: var(--mono); font-weight: 700; color: #263652; letter-spacing: 0; }
+            .count { font-size: 13px; color: #8A96AA; font-weight: 500; }
+            .link-btn { display: inline-flex; align-items: center; border: 0; background: none; color: var(--brand);
+              font: inherit; font-size: 12.5px; font-weight: 700; padding: 4px 0; cursor: pointer; }
+            .link-btn:hover { color: var(--brand-strong); text-decoration: underline; }
+            .table-bottom { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+              color: #8A96AA; font-size: 12px; padding: 4px 0 2px; flex-wrap: wrap; }
+            .pagination { display: flex; gap: 7px; align-items: center; }
+            .page { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; height: 32px;
+              padding: 0 6px; border: 1px solid #E3E9F3; background: #fff; color: #73809A; border-radius: 8px;
+              font-size: 12px; font-weight: 600; }
+            .page:hover { border-color: #C9D7EC; color: var(--brand); }
+            .page.on { background: var(--brand); border-color: var(--brand); color: #fff; }
+            .page.off { opacity: .45; pointer-events: none; }
+            .page.gap { border: 0; background: none; min-width: 18px; color: #A6B0C2; }
+            .form3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px 24px; }
+            .form-note { margin: 0; max-width: 620px; }
+            label .hint { font-weight: 400; }
+            .checkline label { margin: 0; font-weight: 400; color: inherit; font-size: 13px; cursor: pointer; }
+            .form-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 18px; flex-wrap: wrap; }
+            .form-foot .actions { margin-top: 0; }
+            details.more { margin-top: 16px; padding-top: 4px; border-top: 1px dashed #E8EDF6; }
+            details.more > summary { list-style: none; display: inline-flex; align-items: center; gap: 6px;
+              color: var(--brand); font-size: 12.5px; font-weight: 700; padding: 9px 0; cursor: pointer; }
+            details.more > summary::-webkit-details-marker { display: none; }
+            details.more > summary:after { content: "⌄"; font-size: 12px; transition: transform .16s ease; }
+            details.more[open] > summary:after { transform: rotate(180deg); }
+            details.more > summary .lbl-close { display: none; }
+            details.more[open] > summary .lbl-close { display: inline; }
+            details.more[open] > summary .lbl-open { display: none; }
+            details.more .form3 { margin: 4px 0 2px; }
             .analysis table td { vertical-align: top; }
             .analysis table th:last-child, .analysis table td:last-child { white-space: normal; }
             .evidence { margin-top: 5px; color: var(--ink3); font-size: 11.5px; line-height: 1.6; }
@@ -251,8 +334,8 @@ public class WorkbenchController {
             .score-line .btn { margin-left: auto; }
             .coverage-bar { height: 6px; background: var(--grays); border-radius: 3px; overflow: hidden; margin: 0 0 12px; }
             .coverage-bar span { display: block; height: 100%; background: var(--brand); }
-            pre { background: #F8F8FA; border: 0; border-radius: 10px; padding: 12px; overflow: auto;
-              font-family: var(--mono); font-size: 11.5px; line-height: 1.55; color: #3E4652; white-space: pre-wrap; word-break: break-word; }
+            pre { background: #F7FAFE; border: 1px solid #EDF2F9; border-radius: 10px; padding: 12px; overflow: auto;
+              font-family: var(--mono); font-size: 11.5px; line-height: 1.55; color: #3E4A5E; white-space: pre-wrap; word-break: break-word; }
             .inline-form { display: inline; }
             .metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 24px; margin-bottom: 20px; }
             .metric { background: transparent; border: 0; border-radius: 0; padding: 0;
@@ -261,11 +344,14 @@ public class WorkbenchController {
             .metric .v { font-size: 26px; font-weight: 650; letter-spacing: -.6px; margin: 3px 0 1px;
               font-variant-numeric: tabular-nums; }
             .metric .d { font-size: 11px; color: var(--ink3); }
-            .tabs { display: flex; gap: 4px; flex-wrap: wrap; margin: 0 0 16px; border-bottom: 1px solid var(--line); }
-            .tab { padding: 8px 13px 10px; font-size: 12.5px; color: var(--ink2); border-bottom: 2px solid transparent; margin-bottom: -1px;
-              transition: color .16s ease, border-color .16s ease; }
-            .tab:hover { color: var(--ink); }
-            .tab.on { color: var(--brand); border-bottom-color: var(--brand); font-weight: 500; }
+            .tabs { display: inline-flex; gap: 4px; flex-wrap: wrap; margin: 0 0 16px; padding: 4px;
+              background: #F0F3F9; border: 0; border-radius: 999px; box-shadow: none; }
+            .card-h .tabs { margin: 0; }
+            .tab { display: inline-flex; align-items: center; padding: 7px 15px; font-size: 12px; font-weight: 700;
+              color: #697894; border-radius: 999px; border-bottom: 0; margin-bottom: 0;
+              transition: color .16s ease, background-color .16s ease; }
+            .tab:hover { color: #26334F; background: #E6ECF6; }
+            .tab.on { color: #fff; background: var(--brand); font-weight: 700; box-shadow: 0 3px 8px rgba(40,100,240,.27); }
             .matrix-table td, .matrix-table th { text-align: center; }
             .matrix-table td:first-child, .matrix-table th:first-child { text-align: left; }
             .matrix-table td.n { font-variant-numeric: tabular-nums; }
@@ -280,42 +366,58 @@ public class WorkbenchController {
             .audit-detail { margin: 0; max-height: 160px; }
             .audit-actor { display: inline-block; max-width: 180px; overflow: hidden; text-overflow: ellipsis;
               white-space: nowrap; vertical-align: bottom; color: var(--ink2); font-variant-numeric: tabular-nums; }
+            @media (max-height: 780px) {
+              .sb-bottom .cityline { display: none; }
+            }
             @media (max-width: 1080px) {
               .grid { grid-template-columns: minmax(0, 1fr); }
+              .form3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
               .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
               .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
             }
             @media (max-width: 920px) {
               .app { flex-direction: column; height: auto; min-height: 100vh; overflow: visible; }
-              .sb { width: 100%; flex: 0 0 auto; flex-direction: row; align-items: center;
+              .sb { width: 100%; flex: 0 0 auto; flex-direction: row; align-items: center; padding: 0;
                 border-right: 0; border-bottom: 1px solid var(--line); overflow: hidden; }
-              .sb-brand { padding: 8px 12px; gap: 8px; height: auto; }
+              .sb:after { display: none; }
+              .sb-brand { padding: 8px 12px; gap: 8px; margin: 0; }
               .sb-brand span { display: none; }
-              .logo { width: 28px; height: 28px; flex-basis: 28px; border-radius: 8px; }
-              .sb-proj, .sb-foot { display: none; }
+              .logo { width: 34px; height: 34px; flex-basis: 34px; border-radius: 10px; font-size: 12px; }
+              .sb-brand b { font-size: 17px; }
+              .new-task, .sb-proj, .sb-bottom, .nav-label { display: none; }
               .sb nav { display: flex; align-items: center; gap: 2px; padding: 0 8px; overflow-x: auto; }
-              .grp { display: none; }
               .nav-item { white-space: nowrap; padding: 7px 10px; margin: 0; }
               .main { overflow: visible; min-height: 0; }
-              .topbar { position: sticky; top: 0; z-index: 30; height: 50px; flex: 0 0 50px; padding: 0 12px; }
+              .topbar { position: sticky; top: 0; z-index: 30; height: 50px; flex: 0 0 50px; padding: 0 12px;
+                background: var(--bg); }
               .viewport { overflow: visible; padding: 14px 14px 84px; }
               .page-head { flex-direction: column; }
               .page-head .right { margin-left: 0; }
+              .hero { min-height: 140px; padding: 20px; }
+              .hero h1 { font-size: 25px; }
+              .hero .sub { font-size: 13px; max-width: 66%; }
+              .hero-art { transform: scale(.72); transform-origin: right center; right: -10px; }
               .ask-panel { left: 8px; right: 8px; width: auto; bottom: 74px; height: min(620px, calc(100dvh - 110px)); }
               .ask-fab { right: 14px; bottom: 14px; padding: 10px 16px; }
-              .table-wrap > table { min-width: 640px; }
+              .table-wrap > table { min-width: 760px; }
             }
             @media (max-width: 640px) {
               .filters { grid-template-columns: 1fr; }
+              .form3 { grid-template-columns: 1fr; }
               .tb-right > .pillbtn:first-child { display: none; }
               .crumb { font-size: 11.5px; }
               .page-head h1 { font-size: 17px; }
               .viewport { padding: 12px 10px 84px; }
-              .card-h { padding-left: 12px; padding-right: 12px; }
-              .card-b { padding: 12px; }
+              .card-h { padding-left: 14px; padding-right: 14px; }
+              .card-b { padding: 12px 14px; }
+              .card .table-wrap { padding: 0 8px; }
               .metric .v { font-size: 22px; }
               table { font-size: 11.5px; }
               th, td { padding: 8px 10px; }
+              .hero-art { opacity: .5; }
+              .form-foot { align-items: flex-start; flex-direction: column; }
+              .form-foot .actions { width: 100%; }
+              .form-foot .actions .btn { flex: 1; }
             }
             """;
 
@@ -367,7 +469,7 @@ public class WorkbenchController {
             TaskListRequest request = TaskQueryParser.parse(
                     pageNo,
                     pageSize,
-                    stateFilter == null ? List.of() : List.of(stateFilter),
+                    stateGroup(stateFilter),
                     projectFilter,
                     null,
                     null,
@@ -381,23 +483,34 @@ public class WorkbenchController {
             taskPage = new TaskPage(List.of(), 1, clampSize(pageSize), 0, false);
         }
         String html = page(shell(user, csrfToken, "tasks", "任务看板", """
-                <div class="page-head">
-                  <div>
+                <section class="hero">
+                  <div class="hero-body">
                     <h1>任务看板</h1>
-                    <p class="sub">提交招标文件并跟踪智能分析进度。提交人仅看到自己创建的任务；审批人看到本项目任务；管理员看到本租户任务。</p>
+                    <p class="sub">把复杂的工作，变成清晰的任务，让团队协作更高效。</p>
                   </div>
-                  <div class="right"><a class="btn" href="/workbench/tasks">刷新列表</a></div>
-                </div>
+                  <div class="hero-art" aria-hidden="true">
+                    <div class="orbit"></div>
+                    <div class="clipboard">
+                      <div class="clip-line"></div>
+                      <div class="clip-line"></div>
+                      <div class="clip-line"></div>
+                    </div>
+                    <div class="cube"></div>
+                  </div>
+                </section>
                 __BANNERS__
                 __QUERY_ERROR__
                 <div class="stack">
                   __SUBMIT_CARD__
                   <section class="card">
-                    <div class="card-h"><h2>任务列表</h2><span class="hint">共 __TOTAL__ 条</span></div>
+                    <div class="card-h">
+                      <h2>任务列表</h2><span class="hint count">共 __TOTAL__ 条</span>
+                      <div class="acts">__TABS__<a class="link-btn" href="__REFRESH__">刷新</a></div>
+                    </div>
                     <div class="card-b">__FILTERS__</div>
                     <div class="table-wrap">
                       <table>
-                        <thead><tr><th>任务</th><th>状态</th><th>类型</th><th>项目</th><th>创建人</th><th>创建时间</th></tr></thead>
+                        <thead><tr><th>任务名称</th><th>项目编号</th><th>类型</th><th>状态</th><th>创建人</th><th>创建时间</th><th>操作</th></tr></thead>
                         <tbody>__TASK_ROWS__</tbody>
                       </table>
                     </div>
@@ -410,7 +523,9 @@ public class WorkbenchController {
                         "__QUERY_ERROR__", errorBanner(queryError),
                         "__SUBMIT_CARD__", submitCard(user, csrfToken),
                         "__TOTAL__", String.valueOf(taskPage.total()),
-                        "__FILTERS__", taskFilters(user, stateFilter, taskPage.size(), projectFilter),
+                        "__TABS__", taskTabs(stateFilter, taskPage.size(), projectFilter),
+                        "__REFRESH__", boardUrl(taskPage.page(), taskPage.size(), stateFilter, projectFilter),
+                        "__FILTERS__", taskFilters(user, taskPage.size(), projectFilter),
                         "__TASK_ROWS__", taskRows(taskPage.items()),
                         "__PAGER__", taskPager(taskPage, stateFilter, projectFilter)));
         return html(html);
@@ -1195,23 +1310,59 @@ public class WorkbenchController {
         return "redirect:/workbench/tasks";
     }
 
-    private static String taskFilters(
-            PilotUserPrincipal user, String state, int size, String projectId) {
+    private static List<String> stateGroup(String state) {
+        if (state == null) {
+            return List.of();
+        }
+        return switch (state) {
+            case "ACTIVE" -> ACTIVE_STATES;
+            case "DONE" -> List.of("COMPLETED");
+            case "ERROR" -> List.of("FAILED", "TIMEOUT");
+            default -> List.of(state);
+        };
+    }
+
+    private static String tabKey(String state) {
+        if (state == null) {
+            return "all";
+        }
+        if (ACTIVE_STATES.contains(state) || "ACTIVE".equals(state)) {
+            return "active";
+        }
+        if ("COMPLETED".equals(state) || "DONE".equals(state)) {
+            return "done";
+        }
+        if ("FAILED".equals(state) || "TIMEOUT".equals(state) || "ERROR".equals(state)) {
+            return "error";
+        }
+        return "all";
+    }
+
+    private static String taskTabs(String state, int size, String projectId) {
+        String active = tabKey(state);
+        StringBuilder sb = new StringBuilder("<div class=\"tabs\">");
+        sb.append(tabLink("全部", null, "all".equals(active), size, projectId));
+        sb.append(tabLink("进行中", "ACTIVE", "active".equals(active), size, projectId));
+        sb.append(tabLink("已完成", "DONE", "done".equals(active), size, projectId));
+        sb.append(tabLink("异常", "ERROR", "error".equals(active), size, projectId));
+        sb.append("</div>");
+        return sb.toString();
+    }
+
+    private static String tabLink(String label, String state, boolean on, int size, String projectId) {
+        return "<a class=\"tab" + (on ? " on" : "") + "\" href=\""
+                + esc(boardUrl(1, size, state, projectId)) + "\""
+                + (on ? " aria-current=\"page\"" : "") + ">" + esc(label) + "</a>";
+    }
+
+    private static String taskFilters(PilotUserPrincipal user, int size, String projectId) {
         StringBuilder sb = new StringBuilder(
                 "<form class=\"filters\" method=\"get\" action=\"/workbench/tasks\">");
-        sb.append("<div><label for=\"state\">状态</label><select id=\"state\" name=\"state\">")
-                .append("<option value=\"\">全部状态</option>");
-        for (String candidate : STATE_ORDER) {
-            sb.append("<option value=\"").append(candidate).append("\"")
-                    .append(candidate.equals(state) ? " selected" : "")
-                    .append(">").append(esc(stateLabel(candidate))).append("</option>");
-        }
-        sb.append("</select></div>");
         if ("ADMIN".equals(user.role())) {
             sb.append("<div><label for=\"projectId\">项目编号</label>")
                     .append("<input id=\"projectId\" name=\"projectId\" type=\"text\" value=\"")
                     .append(esc(projectId == null ? "" : projectId))
-                    .append("\" placeholder=\"如 project_001\"></div>");
+                    .append("\" placeholder=\"留空看全部项目\"></div>");
         } else {
             sb.append("<div><label>项目</label><input type=\"text\" value=\"")
                     .append(esc(projectLabel(user)))
@@ -1235,21 +1386,71 @@ public class WorkbenchController {
             return "";
         }
         long totalPages = Math.max(1, (page.total() + page.size() - 1) / page.size());
-        StringBuilder sb = new StringBuilder("<div class=\"pager\"><span class=\"hint\">共 ")
+        if (page.hasMore()) {
+            totalPages = Math.max(totalPages, page.page() + 1L);
+        }
+        StringBuilder sb = new StringBuilder("<div class=\"table-bottom\"><span>共 ")
                 .append(page.total())
                 .append(" 条 · 第 ")
                 .append(page.page())
                 .append(" / ")
                 .append(totalPages)
-                .append(" 页</span>");
-        if (page.page() > 1) {
-            sb.append(pagerLink("上一页", boardUrl(page.page() - 1, page.size(), state, projectId)));
+                .append(" 页</span><div class=\"pagination\">");
+        sb.append(pageLink("‹", page.page() > 1 ? page.page() - 1 : 0, page.size(), state, projectId, false));
+        long previous = 0;
+        for (long candidate : pageWindow(page.page(), totalPages)) {
+            if (candidate == 0) {
+                sb.append("<span class=\"page gap\">…</span>");
+                continue;
+            }
+            if (previous > 0 && candidate > previous + 1) {
+                sb.append("<span class=\"page gap\">…</span>");
+            }
+            sb.append(pageLink(String.valueOf(candidate), candidate, page.size(), state, projectId,
+                    candidate == page.page()));
+            previous = candidate;
         }
-        if (page.hasMore()) {
-            sb.append(pagerLink("下一页", boardUrl(page.page() + 1, page.size(), state, projectId)));
-        }
-        sb.append("</div>");
+        sb.append(pageLink("›", page.page() < totalPages ? page.page() + 1 : 0, page.size(), state, projectId,
+                false));
+        sb.append("</div></div>");
         return sb.toString();
+    }
+
+    /** 返回要展示的页码窗口；0 表示省略号。 */
+    private static List<Long> pageWindow(int current, long totalPages) {
+        List<Long> pages = new ArrayList<>();
+        if (totalPages <= 7) {
+            for (long i = 1; i <= totalPages; i++) {
+                pages.add(i);
+            }
+            return pages;
+        }
+        pages.add(1L);
+        long start = Math.max(2, current - 1);
+        long end = Math.min(totalPages - 1, current + 1);
+        if (start > 2) {
+            pages.add(0L);
+        }
+        for (long i = start; i <= end; i++) {
+            pages.add(i);
+        }
+        if (end < totalPages - 1) {
+            pages.add(0L);
+        }
+        pages.add(totalPages);
+        return pages;
+    }
+
+    private static String pageLink(
+            String label, long page, int size, String state, String projectId, boolean current) {
+        if (page <= 0) {
+            return "<span class=\"page off\">" + esc(label) + "</span>";
+        }
+        if (current) {
+            return "<span class=\"page on\" aria-current=\"page\">" + esc(label) + "</span>";
+        }
+        return "<a class=\"page\" href=\""
+                + esc(boardUrl((int) page, size, state, projectId)) + "\">" + esc(label) + "</a>";
     }
 
     private static String boardUrl(int page, int size, String state, String projectId) {
@@ -1473,15 +1674,13 @@ public class WorkbenchController {
     }
 
     private static String nav(PilotUserPrincipal user, String active) {
-        StringBuilder sb = new StringBuilder("<div class=\"grp\">项目与投标</div>");
+        StringBuilder sb = new StringBuilder();
         sb.append(navItem("/workbench/tasks", "tasks", "任务看板", active));
         sb.append(navItem("/workbench/bid", "bid", "招采工作台", active));
         if ("APPROVER".equals(user.role()) || "ADMIN".equals(user.role())) {
-            sb.append("<div class=\"grp\">评审与风险</div>");
             sb.append(navItem("/workbench/approvals", "approvals", "审批待办", active));
         }
         if ("ADMIN".equals(user.role())) {
-            sb.append("<div class=\"grp\">平台治理</div>");
             sb.append(navItem("/workbench/audit", "audit", "审计日志", active));
             sb.append(navItem("/workbench/settings/models", "models", "模型设置", active));
         }
@@ -1521,23 +1720,28 @@ public class WorkbenchController {
                 <div class="app">
                   <aside class="sb">
                     <div class="sb-brand">
-                      <div class="logo">IN</div>
-                      <div><b>INLOE</b><span>AI 招投标数字员工平台</span></div>
+                      <div class="logo">INL</div>
+                      <div><b>INLOE</b><span>知识 · 连接 · 成长</span></div>
                     </div>
+                    <a class="new-task" href="/workbench/tasks#submit"><b>+</b>新建任务</a>
                     <div class="sb-proj">
                       <div class="lbl">当前项目</div>
                       <div class="proj-btn">__PROJECT__</div>
                       <div class="role">__DISPLAY__ · __ROLE__</div>
                     </div>
+                    <div class="nav-label">工作空间</div>
                     <nav>__NAV__</nav>
-                    <div class="sb-foot"><span>DSH 试点环境</span><span>v1.0</span></div>
+                    <div class="sb-bottom">
+                      <div class="cityline" aria-hidden="true"></div>
+                      <div class="sb-foot"><span>DSH 试点环境</span><span>v1.0</span></div>
+                    </div>
                   </aside>
                   <div class="main">
                     <div class="topbar">
-                      <div class="crumb">工作台 <span class="sep">/</span> <b>__CRUMB__</b></div>
+                      <div class="crumb">工作台 <span class="sep">›</span> <b>__CRUMB__</b></div>
                       <div class="tb-right">
                         <span class="pillbtn"><span class="dot"></span>试点环境</span>
-                        <span class="avatar" title="__DISPLAY__">__INITIAL__</span>
+                        <span class="tb-user"><span class="avatar" title="__DISPLAY__">__INITIAL__</span><b>__DISPLAY__</b></span>
                         <form method="post" action="/logout">
                           <input type="hidden" name="__CSRF_PARAM__" value="__CSRF_TOKEN__">
                           <button class="pillbtn" type="submit">退出登录</button>
@@ -1695,35 +1899,48 @@ public class WorkbenchController {
                   </div>
                   """.replace("__PROJECT__", esc(projectLabel(user)));
         return """
-                <section class="card">
-                  <div class="card-h"><h2>提交招标文件</h2><span class="hint">PDF / Word / 文本，单文件 ≤ 10MB</span></div>
+                <section class="card" id="submit">
+                  <div class="card-h"><h2>创建分析任务</h2><span class="hint">PDF / Word / 文本 · 单文件 ≤ 10MB</span></div>
                   <div class="card-b">
                     <form method="post" action="/workbench/tasks" enctype="multipart/form-data">
                       <input type="hidden" name="__CSRF_PARAM__" value="__CSRF_TOKEN__">
-                      <div class="grid">
+                      <div class="form3">
                         <div>
-                          <label for="file">招标文件（PDF / Word / 文本，≤ 10MB）</label>
+                          <label for="file">提交/接收文件 <span class="hint">PDF / Word / 文本</span></label>
                           <input id="file" name="file" type="file"
                             accept=".pdf,.doc,.docx,.txt,.md,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" required>
                         </div>
                         __PROJECT_FIELD__
                         <div>
-                          <label for="requirements">分析要求（可选）</label>
+                          <label for="requirements">分析要求 <span class="hint">可选</span></label>
                           <input id="requirements" name="requirements" type="text" placeholder="如：重点识别资格条件和评分标准">
                         </div>
-                        <div>
-                          <label for="modelProviderId">模型服务商（可选）</label>
-                          <select id="modelProviderId" name="modelProviderId">__MODEL_OPTIONS__</select>
+                        <div class="checkline">
+                          <input type="checkbox" id="approvalRequired" name="approvalRequired" checked>
+                          <label for="approvalRequired">结果写入前需要审批</label>
                         </div>
-                        <div>
-                          <label for="model">模型名（可选，覆盖服务商默认）</label>
-                          <input id="model" name="model" type="text" placeholder="如：deepseek-chat">
-                        </div>
-                        <label class="check"><input type="checkbox" name="approvalRequired" checked> 结果写入前需要审批</label>
                       </div>
-                      <div class="actions"><button class="btn primary" type="submit">提交分析任务</button></div>
+                      <details class="more">
+                        <summary><span class="lbl-open">展开更多选项</span><span class="lbl-close">收起更多选项</span></summary>
+                        <div class="form3">
+                          <div>
+                            <label for="modelProviderId">模型服务商 <span class="hint">可选</span></label>
+                            <select id="modelProviderId" name="modelProviderId">__MODEL_OPTIONS__</select>
+                          </div>
+                          <div>
+                            <label for="model">模型名称 <span class="hint">可选，覆盖服务商默认</span></label>
+                            <input id="model" name="model" type="text" placeholder="如：deepseek-chat">
+                          </div>
+                        </div>
+                      </details>
+                      <div class="form-foot">
+                        <p class="hint form-note">支持 .pdf / .doc / .docx / .txt / .md；扫描件需先 OCR，生产将改为对象存储直传与病毒扫描。</p>
+                        <div class="actions">
+                          <a class="btn secondary" href="/workbench/tasks#submit">重置</a>
+                          <button class="btn primary" type="submit">提交分析任务</button>
+                        </div>
+                      </div>
                     </form>
-                    <p class="hint">支持 PDF、Word（.doc/.docx）和纯文本（.txt/.md），单文件上限 10MB；扫描件需先 OCR。生产将改为对象存储直传与病毒扫描。</p>
                   </div>
                 </section>
                 """
@@ -1755,27 +1972,30 @@ public class WorkbenchController {
 
     private static String taskRows(List<TaskSummary> rows) {
         if (rows.isEmpty()) {
-            return "<tr><td colspan=\"6\" class=\"empty\">暂无任务</td></tr>";
+            return "<tr><td colspan=\"7\" class=\"empty\">暂无任务</td></tr>";
         }
         StringBuilder sb = new StringBuilder();
         for (TaskSummary row : rows) {
-            sb.append("<tr><td><a class=\"tid\" href=\"/workbench/tasks/")
-                    .append(esc(safeTaskId(row.taskId())))
+            String href = "/workbench/tasks/" + esc(safeTaskId(row.taskId()));
+            sb.append("<tr><td><a class=\"task-id\" href=\"")
+                    .append(href)
                     .append("\">")
                     .append(esc(row.taskId()))
-                    .append("</a></td><td><span class=\"badge ")
+                    .append("</a></td><td>")
+                    .append(esc(blankToDash(row.projectId())))
+                    .append("</td><td>")
+                    .append(esc(taskTypeLabel(row.taskType())))
+                    .append("</td><td><span class=\"badge ")
                     .append(stateClass(row.state()))
                     .append("\">")
                     .append(esc(stateLabel(row.state())))
                     .append("</span></td><td>")
-                    .append(esc(taskTypeLabel(row.taskType())))
-                    .append("</td><td>")
-                    .append(esc(row.projectId()))
-                    .append("</td><td>")
                     .append(esc(row.creator() == null ? "—" : row.creator()))
                     .append("</td><td>")
                     .append(esc(formatTimeSeconds(row.createdAt())))
-                    .append("</td></tr>");
+                    .append("</td><td><a class=\"link-btn\" href=\"")
+                    .append(href)
+                    .append("\">查看</a></td></tr>");
         }
         return sb.toString();
     }

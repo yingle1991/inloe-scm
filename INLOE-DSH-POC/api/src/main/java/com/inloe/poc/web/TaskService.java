@@ -45,6 +45,7 @@ public class TaskService {
     private final ObjectProvider<DocumentBridge> documentBridge;
     private final TaskMetrics metrics;
     private final AnnotationStore annotations;
+    private final com.inloe.poc.org.OrgScopeService orgScope;
 
     public TaskService(
             AgentGatewayClient gateway,
@@ -54,6 +55,19 @@ public class TaskService {
             ObjectProvider<DocumentBridge> documentBridge,
             TaskMetrics metrics,
             AnnotationStore annotations) {
+        this(gateway, persistence, eventStreamer, accessGuard, documentBridge, metrics, annotations, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public TaskService(
+            AgentGatewayClient gateway,
+            TaskPersistence persistence,
+            TaskEventStreamer eventStreamer,
+            TaskAccessGuard accessGuard,
+            ObjectProvider<DocumentBridge> documentBridge,
+            TaskMetrics metrics,
+            AnnotationStore annotations,
+            com.inloe.poc.org.OrgScopeService orgScope) {
         this.gateway = gateway;
         this.persistence = persistence;
         this.eventStreamer = eventStreamer;
@@ -61,6 +75,7 @@ public class TaskService {
         this.documentBridge = documentBridge;
         this.metrics = metrics;
         this.annotations = annotations;
+        this.orgScope = orgScope;
     }
 
     public Map<String, Object> create(ApiDtos.CreateTaskRequest request, PilotUserPrincipal user) {
@@ -70,12 +85,13 @@ public class TaskService {
                 ? new DocumentBridge.Resolved(request, Map.of())
                 : bridge.resolve(request, user);
         ApiDtos.CreateTaskRequest effective = withChecklist(resolved.request(), user);
+        String orgId = orgScope == null ? user.orgId() : orgScope.primaryOrgId(user);
 
-        Map<String, Object> response = gateway.createTask(effective, user.tenantId(), user.userId());
+        Map<String, Object> response = gateway.createTask(effective, user.tenantId(), user.userId(), orgId);
         String taskId = String.valueOf(response.get("taskId"));
         boolean replayed = Boolean.TRUE.equals(response.get("replayed"));
         try {
-            persistence.recordTask(effective, response, user.userId());
+            persistence.recordTask(effective, response, user.userId(), orgId);
             if (!replayed) {
                 persistence.recordAudit(user.tenantId(), user.userId(), "HUMAN", "TASK_CREATED", taskId,
                         withResult(details("taskType", effective.taskType(), "agentProfile", effective.agentProfile())));
@@ -180,32 +196,20 @@ public class TaskService {
     }
 
     public TaskPage list(TaskListRequest request, PilotUserPrincipal user) {
-        String projectId = scopedProject(user, request.projectId());
-        String createdBy = "SUBMITTER".equals(user.role()) ? user.userId() : null;
+        java.util.Set<String> orgIds = orgScope == null
+                ? java.util.Set.of(user.orgId() == null ? "" : user.orgId())
+                : orgScope.scopeFor(user).filter();
         return persistence.queryTasks(new TaskQuery(
                 user.tenantId(),
-                projectId,
-                createdBy,
+                request.projectId(),
+                null,
+                orgIds,
                 request.states(),
                 request.from(),
                 request.to(),
                 request.taskIdPrefix(),
                 request.page(),
                 request.size()));
-    }
-
-    private static String scopedProject(PilotUserPrincipal user, String requested) {
-        if ("ADMIN".equals(user.role())) {
-            return requested;
-        }
-        String project = user.projectId();
-        if (project == null) {
-            throw new AccessDeniedException("账号未绑定项目，不能查询任务列表");
-        }
-        if (requested != null && !requested.equals(project)) {
-            throw new AccessDeniedException("不能查询其他项目的任务");
-        }
-        return project;
     }
 
     public Map<String, Object> get(String taskId, PilotUserPrincipal user) {

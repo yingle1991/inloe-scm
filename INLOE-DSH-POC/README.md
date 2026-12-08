@@ -283,6 +283,18 @@ export INLOE_DRAIN_TIMEOUT_MS=30000      # SIGTERM 后等待在途任务的上�
 - 对外 API（仅 ADMIN）：`GET /api/model-providers`、`PUT /api/model-providers/{providerId}`、`DELETE /api/model-providers/{providerId}`、`POST /api/model-providers/{providerId}/default`、`POST /api/model-providers/test`（请求 `{baseUrl}/models` 验证连通性）。
 - 迁移：`db/migrations/20261206_model_settings.sql`（可重复执行，含 `gw_task.model_provider_id/model_name`）；新库由 `db/schema.sql` 直接创建。部署时 `api` 与 `gateway-dsh` 必须注入同一个 `INLOE_SECRET_KEY`（K8s 为 `inloe-gateway-secrets/inloe-secret-key`），未配置时页面会提示且拒绝保存 Key。
 
+### 4.18 组织机构与用户管理（组织级数据权限）
+
+- 权限模型：租户仍是企业边界（跨租户一律拒绝），租户内的查询范围改为“所属组织及其全部下级 + 例外授权组织及其下级”；管理员看整个租户。项目不再是可见性边界，仅作筛选条件。
+- `/workbench/settings/orgs`（仅 ADMIN）：树形维护组织，支持新增、改名、换父级、排序、启停、删除；组织编码租户内唯一；物化路径 `path` 一次查出子树，禁止把组织挂到自己的下级。存量账号未绑组织时回退到租户根组织（`ensureRoot` 按租户 ID 哈希生成稳定 ID，不会重复建根）。
+- 同页维护组织级数仓凭证（`inloe_org_data_credential`）：每组织一条（公司全称/公司编码/令牌/地址），解析顺序为 组织 → 租户 → 全局；组织级凭证已配置但无效时失败关闭、不回退。令牌 AES-256-GCM 加密存储，页面只显示是否已配置。
+- `/workbench/settings/users`（仅 ADMIN）：新建用户（用户名/显示名/初始口令/角色/所属组织），编辑资料、角色与组织，启停账号，重置口令，维护例外授权（多选组织子树）。停用/降级自己会被拒绝；单独切换启停不会清空例外授权。
+- 生效范围：任务看板与详情/取消、审批待办与审批动作、审计与导出、企业标注清单、项目与问数（数仓 MCP）查询统一按组织范围过滤；审批人仍不能审批自己创建的任务。
+- 组织令牌传播：Java 调网关时带 `x-inloe-org` → 网关任务落 `gw_task.org_id` → 任务级内部令牌（`INLOE_BID_TOKEN`）的 `orgId` 声明 → 工具上下文 → 数仓客户端。内部令牌由网关拉起任务时签发，不写入任务记录或日志。
+- 迁移：存量库执行 `db/migrations/20261213_org_permission.sql`（可重复执行：建 `sys_org` / `sys_user_org_grant` / `inloe_org_data_credential`，业务表补 `org_id` 并回填根组织）；新库由 `db/schema.sql` 创建；Docker 测试栈已挂载为 `13-org-permission.sql`。
+- 批量初始化组织树：`node api/scripts/import-orgs.mjs --file <组织.csv|组织部门树.xlsx>` 默认只预览；加 `--apply` 写入（`--container/--db/--user` 指定目标，密码读 `MYSQL_PASSWORD`/`MYSQL_ROOT_PASSWORD`）。CSV 支持 UTF-8/GB18030 并补全上级单位与所属公司；OA xlsx 只导入组织节点、跳过部门行；`--clean` 先清掉根组织下旧的数字编码节点再导入。org_id 由租户+编码哈希生成，可重复执行。
+- 说明：Java 侧查询已按组织收紧，但数仓内的真实组织隔离仍取决于 zc 侧是否按组织签发令牌/策略；本轮未改 `zc-mcp-gateway`，详见 `docs/待用户决定事项.md`。
+
 ## 5. 内部 API
 
 | 接口 | 方法 | 说明 |
@@ -347,11 +359,11 @@ export INLOE_SUBMITTER_PASSWORD='<至少10位>'
 export INLOE_APPROVER_PASSWORD='<至少10位>'
 
 cd api && mvn spring-boot:run            # 8080，需 JDK 17
-mysql -u root -p < db/schema.sql         # 11 张 POC 表
+mysql -u root -p < db/schema.sql         # 30 张表（含组织/授权/数仓凭证）
 cd deploy && docker compose up -d        # 容器编排；HTTPS 部署时设 INLOE_SESSION_COOKIE_SECURE=true
 ```
 
-浏览器访问 `http://127.0.0.1:8080/login` 使用试点账号登录；账号默认 `admin` / `submitter1` / `approver1`（可用 `INLOE_*_USERNAME` 覆盖）。未登录访问 `/api/**` 返回 401，页面请求跳登录页。角色为提交人、审批人、管理员；提交人只能操作本项目任务，审批人不能审批自己创建的任务，管理员可跨项目但不跨租户。登录失败 5 次锁定 15 分钟，闲置会话 30 分钟、绝对会话 8 小时。登录态用 `GET /api/auth/me` 查询；写操作需带 CSRF 令牌（`GET /api/auth/csrf`）。Java 侧只做业务：权限、任务落库、审批流、审计。不持有提示词、不直连 DSH。
+浏览器访问 `http://127.0.0.1:8080/login` 使用试点账号登录；账号默认 `admin` / `submitter1` / `approver1`（可用 `INLOE_*_USERNAME` 覆盖）。未登录访问 `/api/**` 返回 401，页面请求跳登录页。角色为提交人、审批人、管理员；租户是外层边界，租户内按“所属组织及下级 + 例外授权”限定可见数据（见 4.18），审批人不能审批自己创建的任务，提交人不能审批，管理员可看整个租户。登录失败 5 次锁定 15 分钟，闲置会话 30 分钟、绝对会话 8 小时。登录态用 `GET /api/auth/me` 查询；写操作需带 CSRF 令牌（`GET /api/auth/csrf`）。Java 侧只做业务：权限、任务落库、审批流、审计。不持有提示词、不直连 DSH。
 
 登录后 `/` 是服务端渲染的业务工作台：提交人上传 PDF / Word（.doc/.docx）/ 纯文本招标文件（≤10MB）并建任务，审批人在任务详情页通过/拒绝，创建人或管理员可取消；任务看板按角色收敛（提交人只看自己、审批人看本项目、管理员看本租户），支持数字分页、项目筛选与“全部 / 进行中 / 已完成 / 异常”状态页签；审批人/管理员还可用 `/workbench/approvals` 查看待办、管理员用 `/workbench/audit` 查审计。写操作全部走表单 + CSRF；详情页把 `tender-analysis/v1` 结果渲染为项目概况、资格条件、评分办法、关键条款、风险与澄清分区，每条附原文定位与置信度，非结构化结果回退为 JSON。工作台只是 JSON API 的另一种入口，未新增对外契约。
 
@@ -374,7 +386,7 @@ cd deploy && docker compose up -d        # 容器编排；HTTPS 部署时设 INL
 
 ```bash
 # Java 业务侧（Spring Boot + JUnit 5 / MockMvc）
-cd api && mvn test                # 当前 352 个用例：0 失败、4 跳过（MinIO/外部依赖门控）
+cd api && mvn test                # 当前 366 个用例：0 失败、4 跳过（MinIO/外部依赖门控）
 mvn -o -q -DskipTests package     # 产出可部署 jar（测试栈与镜像使用）
 
 # 网关（零依赖 node:test）

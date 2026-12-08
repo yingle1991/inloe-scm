@@ -1162,6 +1162,11 @@ export function createGateway({
         if (createdBy && (createdBy.length > 64 || !/^[A-Za-z0-9_.@-]+$/.test(createdBy))) {
           throw new GatewayError('GW_BAD_REQUEST', 400, 'x-inloe-creator 格式非法');
         }
+        const orgRaw = req.headers['x-inloe-org'];
+        const orgId = typeof orgRaw === 'string' && orgRaw.trim() ? orgRaw.trim() : null;
+        if (orgId && (orgId.length > 32 || !/^[A-Za-z0-9_-]+$/.test(orgId))) {
+          throw new GatewayError('GW_BAD_REQUEST', 400, 'x-inloe-org 格式非法');
+        }
         const allowlist = resolveToolAllowlist(body.context?.toolAllowlist, body.agentProfile);
 
         // 幂等重放不再校验文件与截止时间（可能已被清理/时间已过）；新任务在入队前完成校验
@@ -1198,6 +1203,7 @@ export function createGateway({
         let { task, replayed } = await store.create({
           ...body,
           createdBy,
+          orgId,
           input: { ...input, fileIds, ...(checklist ? { checklist } : {}) },
           context: { ...(body.context ?? {}), toolAllowlist: allowlist, deadlineAt, modelProviderId, model: modelName },
         });

@@ -45,7 +45,8 @@ class BidProjectToolsTest {
 
     @Test
     void createAppliesDefaultsAndReturnsProject() {
-        when(projects.create("tenant_001", "滨江污水厂提标改造", null, null, "tender", "试点项目"))
+        when(projects.create(eq("tenant_001"), isNull(), eq("滨江污水厂提标改造"), isNull(), isNull(),
+                eq("tender"), eq("试点项目")))
                 .thenReturn(project("prj_001"));
 
         Map<String, Object> result = createTool.execute(
@@ -61,13 +62,14 @@ class BidProjectToolsTest {
 
     @Test
     void createKeepsExplicitFields() {
-        when(projects.create("tenant_001", "项目A", "CODE-1", "采购人", "evaluating", null))
+        when(projects.create(eq("tenant_001"), isNull(), eq("项目A"), eq("CODE-1"), eq("采购人"),
+                eq("evaluating"), isNull()))
                 .thenReturn(project("prj_002"));
 
         createTool.execute(new BidToolContext("tenant_001", null, null, "admin"),
                 Map.of("name", "项目A", "code", "CODE-1", "buyer", "采购人", "stage", "evaluating"));
 
-        verify(projects).create("tenant_001", "项目A", "CODE-1", "采购人", "evaluating", null);
+        verify(projects).create("tenant_001", null, "项目A", "CODE-1", "采购人", "evaluating", null);
     }
 
     @Test
@@ -76,7 +78,7 @@ class BidProjectToolsTest {
                 new BidToolContext("tenant_001", null, null, "analyst"), Map.of("name", "x".repeat(256))))
                 .isInstanceOfSatisfying(BidToolException.class,
                         e -> assertThat(e.code()).isEqualTo(BidToolException.PARAM_INVALID));
-        verify(projects, never()).create(any(), any(), any(), any(), any(), any());
+        verify(projects, never()).create(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test

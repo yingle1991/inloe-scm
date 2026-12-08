@@ -14,7 +14,7 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class BidProjectRepository {
 
-    private static final String COLUMNS = "project_id, tenant_id, name, code, buyer, bidder_role,"
+    private static final String COLUMNS = "project_id, tenant_id, org_id, name, code, buyer, bidder_role,"
             + " deadline, stage, note, created_at";
 
     private final JdbcTemplate jdbc;
@@ -38,6 +38,24 @@ public class BidProjectRepository {
     }
 
     public List<BidProjectSummary> listSummaries(String tenantId, int limit) {
+        return listSummaries(tenantId, null, limit);
+    }
+
+    /** orgIds 为 null 表示管理员不过滤；空集合返回空列表。 */
+    public List<BidProjectSummary> listSummaries(String tenantId, java.util.Set<String> orgIds, int limit) {
+        StringBuilder where = new StringBuilder(" WHERE p.tenant_id = ? AND p.deleted_at IS NULL");
+        List<Object> args = new java.util.ArrayList<>();
+        args.add(tenantId);
+        if (orgIds != null) {
+            if (orgIds.isEmpty()) {
+                return List.of();
+            }
+            where.append(" AND p.org_id IN (")
+                    .append(String.join(",", java.util.Collections.nCopies(orgIds.size(), "?")))
+                    .append(")");
+            args.addAll(orgIds);
+        }
+        args.add(limit);
         return jdbc.query(
                 "SELECT p." + COLUMNS.replace(", ", ", p.") + ","
                         + " (SELECT COUNT(*) FROM bid_document d"
@@ -46,20 +64,25 @@ public class BidProjectRepository {
                         + "   WHERE c.tenant_id = p.tenant_id AND c.project_id = p.project_id) AS clause_count,"
                         + " (SELECT COUNT(*) FROM bid_finding f"
                         + "   WHERE f.tenant_id = p.tenant_id AND f.project_id = p.project_id) AS finding_count"
-                        + " FROM bid_project p WHERE p.tenant_id = ? AND p.deleted_at IS NULL"
+                        + " FROM bid_project p" + where
                         + " ORDER BY p.created_at DESC, p.project_id DESC LIMIT ?",
                 (rs, rowNum) -> new BidProjectSummary(map(rs), rs.getLong("doc_count"),
                         rs.getLong("clause_count"), rs.getLong("finding_count")),
-                tenantId, limit);
+                args.toArray());
     }
 
     public BidProject create(String tenantId, String name, String code, String buyer, String stage,
             String note) {
+        return create(tenantId, null, name, code, buyer, stage, note);
+    }
+
+    public BidProject create(String tenantId, String orgId, String name, String code, String buyer, String stage,
+            String note) {
         String projectId = newId();
         jdbc.update(
-                "INSERT INTO bid_project (project_id, tenant_id, name, code, buyer, stage, note)"
-                        + " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                projectId, tenantId, name, code, buyer, stage, note);
+                "INSERT INTO bid_project (project_id, tenant_id, org_id, name, code, buyer, stage, note)"
+                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                projectId, tenantId, orgId, name, code, buyer, stage, note);
         return find(tenantId, projectId)
                 .orElseThrow(() -> new IllegalStateException("项目写入后读取失败：" + projectId));
     }
@@ -82,6 +105,7 @@ public class BidProjectRepository {
                 deadline == null ? null : deadline.toLocalDateTime(),
                 rs.getString("stage"),
                 rs.getString("note"),
-                createdAt == null ? null : createdAt.toLocalDateTime());
+                createdAt == null ? null : createdAt.toLocalDateTime(),
+                rs.getString("org_id"));
     }
 }

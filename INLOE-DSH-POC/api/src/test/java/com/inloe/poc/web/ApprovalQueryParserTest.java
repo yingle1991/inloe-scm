@@ -23,25 +23,26 @@ class ApprovalQueryParserTest {
     }
 
     @Test
-    void approverIsScopedToOwnProjectAndExcludesSelf() {
+    void approverKeepsOptionalProjectFilterAndExcludesSelf() {
         ApprovalQuery query = ApprovalQueryParser.parse(null, null, null, user("APPROVER", "project_001"));
-        assertThat(query.projectId()).isEqualTo("project_001");
+        assertThat(query.projectId()).isNull();
         assertThat(query.excludeCreator()).isEqualTo("usr_approver");
 
         assertThat(ApprovalQueryParser.parse(null, "project_001", null, user("APPROVER", "project_001")).projectId())
                 .isEqualTo("project_001");
 
-        assertThatThrownBy(() -> ApprovalQueryParser.parse(
-                null, "project_002", null, user("APPROVER", "project_001")))
-                .isInstanceOf(AccessDeniedException.class);
+        // 项目只是过滤条件，不再作为审批人的访问边界
+        assertThat(ApprovalQueryParser.parse(null, "project_002", null, user("APPROVER", "project_001")).projectId())
+                .isEqualTo("project_002");
     }
 
     @Test
-    void submitterAndUnboundApproverAreDenied() {
+    void submitterDeniedButUnboundApproverAllowed() {
         assertThatThrownBy(() -> ApprovalQueryParser.parse(null, null, null, user("SUBMITTER", "project_001")))
                 .isInstanceOf(AccessDeniedException.class);
-        assertThatThrownBy(() -> ApprovalQueryParser.parse(null, null, null, user("APPROVER", null)))
-                .isInstanceOf(AccessDeniedException.class);
+        ApprovalQuery query = ApprovalQueryParser.parse(null, null, null, user("APPROVER", null));
+        assertThat(query.tenantId()).isEqualTo("tenant_001");
+        assertThat(query.excludeCreator()).isEqualTo("usr_approver");
     }
 
     @Test

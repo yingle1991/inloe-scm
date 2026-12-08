@@ -48,11 +48,19 @@ public class InternalTokenService {
     }
 
     public String mint(String tenantId, String projectId, String taskId, String role, Duration ttl) {
+        return mint(tenantId, null, projectId, taskId, role, ttl);
+    }
+
+    public String mint(String tenantId, String orgId, String projectId, String taskId, String role,
+            Duration ttl) {
         if (tenantId == null || tenantId.isBlank()) {
             throw new IllegalArgumentException("tenantId 不能为空");
         }
         ObjectNode payload = mapper.createObjectNode();
         payload.put("tenantId", tenantId);
+        if (orgId != null && !orgId.isBlank()) {
+            payload.put("orgId", orgId);
+        }
         if (projectId != null) {
             payload.put("projectId", projectId);
         }
@@ -100,6 +108,7 @@ public class InternalTokenService {
             throw BidToolException.unauthorized(BidToolException.TOKEN_EXPIRED, "内部令牌已过期");
         }
         return new Claims(tenantId,
+                payload.path("orgId").isMissingNode() ? null : payload.path("orgId").asText(null),
                 payload.path("projectId").isMissingNode() ? null : payload.path("projectId").asText(null),
                 payload.path("taskId").asText(""),
                 payload.path("role").asText("viewer"),
@@ -116,6 +125,6 @@ public class InternalTokenService {
         }
     }
 
-    public record Claims(String tenantId, String projectId, String taskId, String role, long exp) {
+    public record Claims(String tenantId, String orgId, String projectId, String taskId, String role, long exp) {
     }
 }

@@ -42,7 +42,8 @@ public class JdbcTaskPersistence implements TaskPersistence {
     }
 
     @Override
-    public void recordTask(ApiDtos.CreateTaskRequest request, Map<String, Object> gatewayResponse, String createdBy) {
+    public void recordTask(ApiDtos.CreateTaskRequest request, Map<String, Object> gatewayResponse,
+            String createdBy, String orgId) {
         String tenantId = request.tenantId() != null ? request.tenantId() : props.tenantId();
         boolean approvalRequired = request.context() != null && Boolean.TRUE.equals(request.context().approvalRequired());
         String checklistProfileId = request.context() == null ? null : request.context().checklistProfileId();
@@ -50,9 +51,9 @@ public class JdbcTaskPersistence implements TaskPersistence {
         jdbc.update(
                 """
                 INSERT INTO bid_task
-                  (task_id, tenant_id, project_id, agent_id, task_type, client_request_id, created_by,
+                  (task_id, tenant_id, project_id, org_id, agent_id, task_type, client_request_id, created_by,
                    state, approval_required, checklist_profile_id, checklist_version, input_digest, request_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON DUPLICATE KEY UPDATE
                   state = VALUES(state),
                   state_changed_at = CURRENT_TIMESTAMP(3),
@@ -61,6 +62,7 @@ public class JdbcTaskPersistence implements TaskPersistence {
                 String.valueOf(gatewayResponse.get("taskId")),
                 tenantId,
                 request.projectId(),
+                orgId,
                 request.agentProfile(),
                 request.taskType(),
                 request.clientRequestId(),
@@ -76,12 +78,31 @@ public class JdbcTaskPersistence implements TaskPersistence {
     @Override
     public Optional<TaskAccess> findTaskAccess(String taskId) {
         return jdbc.query(
-                "SELECT tenant_id, project_id, created_by FROM bid_task WHERE task_id = ?",
+                "SELECT tenant_id, project_id, created_by, org_id FROM bid_task WHERE task_id = ?",
                 (rs, rowNum) -> new TaskAccess(
                         rs.getString("tenant_id"),
                         rs.getString("project_id"),
-                        rs.getString("created_by")),
+                        rs.getString("created_by"),
+                        rs.getString("org_id")),
                 taskId).stream().findFirst();
+    }
+
+    @Override
+    public Map<String, String> taskOrgIds(java.util.Collection<String> taskIds) {
+        if (taskIds == null || taskIds.isEmpty()) {
+            return Map.of();
+        }
+        List<String> ids = taskIds.stream().filter(v -> v != null && !v.isBlank()).distinct().toList();
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> result = new java.util.HashMap<>();
+        jdbc.query("SELECT task_id, org_id FROM bid_task WHERE task_id IN ("
+                        + String.join(",", Collections.nCopies(ids.size(), "?")) + ")",
+                (org.springframework.jdbc.core.RowCallbackHandler) rs ->
+                        result.put(rs.getString("task_id"), rs.getString("org_id")),
+                ids.toArray());
+        return result;
     }
 
     @Override
@@ -177,6 +198,16 @@ public class JdbcTaskPersistence implements TaskPersistence {
         if (query.createdBy() != null) {
             where.append(" AND t.created_by = ?");
             args.add(query.createdBy());
+        }
+        if (query.orgIds() != null) {
+            if (query.orgIds().isEmpty()) {
+                where.append(" AND 1 = 0");
+            } else {
+                where.append(" AND t.org_id IN (")
+                        .append(String.join(",", Collections.nCopies(query.orgIds().size(), "?")))
+                        .append(")");
+                args.addAll(query.orgIds());
+            }
         }
         if (query.states() != null && !query.states().isEmpty()) {
             where.append(" AND t.state IN (")

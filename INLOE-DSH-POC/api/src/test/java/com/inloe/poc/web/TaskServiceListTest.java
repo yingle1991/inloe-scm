@@ -12,6 +12,8 @@ import com.inloe.poc.auth.PilotUserPrincipal;
 import com.inloe.poc.auth.TaskAccessGuard;
 import com.inloe.poc.files.DocumentBridge;
 import com.inloe.poc.gateway.AgentGatewayClient;
+import com.inloe.poc.org.OrgScope;
+import com.inloe.poc.org.OrgScopeService;
 import com.inloe.poc.persistence.TaskEventStreamer;
 import com.inloe.poc.persistence.TaskPage;
 import com.inloe.poc.persistence.TaskPersistence;
@@ -19,17 +21,18 @@ import com.inloe.poc.persistence.TaskQuery;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import com.inloe.poc.metrics.TaskMetrics;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.security.access.AccessDeniedException;
 
 class TaskServiceListTest {
 
     private TaskPersistence persistence;
+    private OrgScopeService orgScope;
     private TaskService service;
 
     @BeforeEach
@@ -39,6 +42,17 @@ class TaskServiceListTest {
         when(persistence.queryTasks(any())).thenReturn(new TaskPage(List.of(), 1, 20, 0, false));
         ObjectProvider<DocumentBridge> bridge = mock(ObjectProvider.class);
         when(bridge.getIfAvailable()).thenReturn(null);
+        orgScope = mock(OrgScopeService.class);
+        when(orgScope.scopeFor(any())).thenAnswer(invocation -> {
+            PilotUserPrincipal user = invocation.getArgument(0);
+            if (user == null) {
+                return OrgScope.allOf("tenant_001");
+            }
+            if ("ADMIN".equals(user.role())) {
+                return OrgScope.allOf(user.tenantId());
+            }
+            return new OrgScope(user.tenantId(), false, Set.of("org_" + user.userId()));
+        });
         service = new TaskService(
                 mock(AgentGatewayClient.class),
                 persistence,
@@ -46,7 +60,8 @@ class TaskServiceListTest {
                 mock(TaskAccessGuard.class),
                 bridge,
                 new TaskMetrics(new SimpleMeterRegistry()),
-                null);
+                null,
+                orgScope);
     }
 
     @Test
@@ -56,36 +71,38 @@ class TaskServiceListTest {
         assertEquals("tenant_001", query.tenantId());
         assertEquals("project_002", query.projectId());
         assertNull(query.createdBy());
+        assertNull(query.orgIds());
     }
 
     @Test
-    void approverIsPinnedToOwnProject() {
+    void approverScopedByOrgScope() {
         service.list(request(null), user("usr_approver", "APPROVER", "project_001"));
         TaskQuery query = captured();
-        assertEquals("project_001", query.projectId());
+        assertNull(query.projectId());
         assertNull(query.createdBy());
+        assertEquals(Set.of("org_usr_approver"), query.orgIds());
     }
 
     @Test
-    void submitterIsPinnedToOwnProjectAndOwnTasks() {
+    void submitterScopedByOrgScopeWithoutProjectPin() {
         service.list(request(null), user("usr_submitter", "SUBMITTER", "project_001"));
         TaskQuery query = captured();
-        assertEquals("project_001", query.projectId());
-        assertEquals("usr_submitter", query.createdBy());
+        assertNull(query.projectId());
+        assertNull(query.createdBy());
+        assertEquals(Set.of("org_usr_submitter"), query.orgIds());
     }
 
     @Test
-    void approverWithoutProjectIsRejected() {
-        assertThrows(AccessDeniedException.class,
-                () -> service.list(request(null), user("usr_approver", "APPROVER", null)));
+    void userWithoutOrgFallsBackToRootScope() {
+        when(orgScope.scopeFor(any())).thenReturn(new OrgScope("tenant_001", false, Set.of("org_root")));
+        service.list(request(null), user("usr_approver", "APPROVER", null));
+        assertEquals(Set.of("org_root"), captured().orgIds());
     }
 
     @Test
-    void nonAdminCannotQueryOtherProject() {
-        assertThrows(AccessDeniedException.class,
-                () -> service.list(request("project_002"), user("usr_approver", "APPROVER", "project_001")));
-        assertThrows(AccessDeniedException.class,
-                () -> service.list(request("project_002"), user("usr_submitter", "SUBMITTER", "project_001")));
+    void adminWithOrgScopeDropsOrgFilter() {
+        service.list(request(null), user("usr_admin", "ADMIN", null));
+        assertNull(captured().orgIds());
     }
 
     @Test

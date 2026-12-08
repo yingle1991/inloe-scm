@@ -35,20 +35,9 @@ final class ApprovalQueryParser {
             throw new InvalidQueryException("cursor 格式非法");
         }
 
-        String scope;
-        String exclude = null;
-        if (admin) {
-            scope = project;
-        } else {
-            if (user.projectId() == null) {
-                throw new AccessDeniedException("账号未绑定项目，不能查看审批待办");
-            }
-            if (project != null && !project.equals(user.projectId())) {
-                throw new AccessDeniedException("不能查看其他项目的审批待办");
-            }
-            scope = user.projectId();
-            exclude = user.userId();
-        }
+        // 项目只作为过滤条件；数据可见性由服务层按任务所属组织收敛
+        String scope = project;
+        String exclude = admin ? null : user.userId();
         return new ApprovalQuery(user.tenantId(), scope, value, size, exclude);
     }
 

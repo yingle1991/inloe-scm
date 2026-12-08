@@ -42,7 +42,7 @@ public class BidProjectCreateTool implements BidTool {
         if (stage == null) {
             stage = BidConstants.PROJECT_STAGES.get(0);
         }
-        BidProject created = projects.create(context.tenantId(), name, code, buyer, stage, note);
+        BidProject created = projects.create(context.tenantId(), context.orgId(), name, code, buyer, stage, note);
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("schemaVersion", BidConstants.SCHEMA_VERSION);

@@ -26,7 +26,7 @@ public class AuthRepository {
         List<PilotUserPrincipal> users = jdbc.query(
                 """
                 SELECT user_id, username, password_hash, display_name, tenant_id, project_id,
-                       role, status, locked_until
+                       org_id, role, status, locked_until
                 FROM sys_user
                 WHERE username = ?
                 """,
@@ -76,16 +76,29 @@ public class AuthRepository {
             String tenantId,
             String projectId,
             String role) {
+        upsertAccount(userId, username, passwordHash, displayName, tenantId, projectId, role, null);
+    }
+
+    public void upsertAccount(
+            String userId,
+            String username,
+            String passwordHash,
+            String displayName,
+            String tenantId,
+            String projectId,
+            String role,
+            String orgId) {
         jdbc.update(
                 """
                 INSERT INTO sys_user
-                  (user_id, username, password_hash, display_name, tenant_id, project_id, role, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE')
+                  (user_id, username, password_hash, display_name, tenant_id, project_id, org_id, role, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE')
                 ON DUPLICATE KEY UPDATE
                   password_hash = VALUES(password_hash),
                   display_name = VALUES(display_name),
                   tenant_id = VALUES(tenant_id),
                   project_id = COALESCE(VALUES(project_id), project_id),
+                  org_id = COALESCE(VALUES(org_id), org_id),
                   role = VALUES(role),
                   status = 'ACTIVE'
                 """,
@@ -95,7 +108,81 @@ public class AuthRepository {
                 displayName,
                 tenantId,
                 projectId,
+                orgId,
                 role);
+    }
+
+    public record UserRow(
+            String userId,
+            String username,
+            String displayName,
+            String projectId,
+            String orgId,
+            String role,
+            String status,
+            Instant lastLoginAt,
+            Instant lockedUntil) {
+    }
+
+    public List<UserRow> listUsers(String tenantId) {
+        return jdbc.query(
+                """
+                SELECT user_id, username, display_name, project_id, org_id, role, status,
+                       last_login_at, locked_until
+                FROM sys_user WHERE tenant_id = ? ORDER BY username ASC
+                """,
+                (rs, rowNum) -> {
+                    Timestamp login = rs.getTimestamp("last_login_at");
+                    Timestamp locked = rs.getTimestamp("locked_until");
+                    return new UserRow(
+                            rs.getString("user_id"),
+                            rs.getString("username"),
+                            rs.getString("display_name"),
+                            rs.getString("project_id"),
+                            rs.getString("org_id"),
+                            rs.getString("role"),
+                            rs.getString("status"),
+                            login == null ? null : login.toInstant(),
+                            locked == null ? null : locked.toInstant());
+                },
+                tenantId);
+    }
+
+    public void insertUser(String userId, String username, String passwordHash, String displayName,
+            String tenantId, String orgId, String role) {
+        jdbc.update(
+                """
+                INSERT INTO sys_user
+                  (user_id, username, password_hash, display_name, tenant_id, org_id, role, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE')
+                """,
+                userId, username, passwordHash, displayName, tenantId, orgId, role);
+    }
+
+    public int updateUser(String tenantId, String userId, String displayName, String orgId,
+            String role, String status) {
+        return jdbc.update(
+                "UPDATE sys_user SET display_name = ?, org_id = ?, role = ?, status = ?"
+                        + " WHERE tenant_id = ? AND user_id = ?",
+                displayName, orgId, role, status, tenantId, userId);
+    }
+
+    public int resetPassword(String tenantId, String userId, String passwordHash) {
+        return jdbc.update(
+                "UPDATE sys_user SET password_hash = ?, failed_attempts = 0, locked_until = NULL"
+                        + " WHERE tenant_id = ? AND user_id = ?",
+                passwordHash, tenantId, userId);
+    }
+
+    public boolean usernameExists(String username) {
+        Long count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM sys_user WHERE username = ?", Long.class, username);
+        return count != null && count > 0;
+    }
+
+    public Optional<String> orgOf(String tenantId, String userId) {
+        return jdbc.query("SELECT org_id FROM sys_user WHERE tenant_id = ? AND user_id = ?",
+                (rs, rowNum) -> rs.getString(1), tenantId, userId).stream().findFirst();
     }
 
     public void auditLogin(String username, String action, String detail) {
@@ -127,7 +214,8 @@ public class AuthRepository {
                 rs.getString("project_id"),
                 rs.getString("role"),
                 "ACTIVE".equalsIgnoreCase(rs.getString("status")),
-                lockedUntil == null ? null : lockedUntil.toInstant());
+                lockedUntil == null ? null : lockedUntil.toInstant(),
+                rs.getString("org_id"));
     }
 
     private static String newId() {

@@ -9,6 +9,10 @@ import com.inloe.poc.model.ModelProviderDtos;
 import com.inloe.poc.model.ModelProviderException;
 import com.inloe.poc.model.ModelProviderStore;
 import com.inloe.poc.model.ModelProviderTester;
+import com.inloe.poc.org.Org;
+import com.inloe.poc.org.OrgException;
+import com.inloe.poc.org.OrgRepository;
+import com.inloe.poc.org.UserAdminService;
 import com.inloe.poc.persistence.AuditEntry;
 import com.inloe.poc.persistence.AuditPage;
 import com.inloe.poc.persistence.AuditQuery;
@@ -21,6 +25,7 @@ import com.inloe.poc.persistence.TaskSummary;
 import jakarta.servlet.http.HttpServletResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -195,12 +200,12 @@ public class WorkbenchController {
             .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 20px; }
             .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px 24px; }
             label { display: block; font-size: 13px; color: #35425F; font-weight: 700; margin-bottom: 7px; }
-            input[type=text], input[type=password], input[type=file], input[type=date], input[type=url], select, textarea { width: 100%; border: 1px solid #DFE6F1;
+            input[type=text], input[type=password], input[type=search], input[type=file], input[type=date], input[type=url], select, textarea { width: 100%; border: 1px solid #DFE6F1;
               border-radius: 11px; padding: 10px 13px; font-size: 13px; color: #34425F; background: #F9FBFF; outline: none; font-family: inherit;
               transition: border-color .16s ease, box-shadow .16s ease, background-color .16s ease; }
-            input[type=text], input[type=password], input[type=date], input[type=url], select { height: 42px; }
-            input[type=text]:hover, input[type=password]:hover, input[type=date]:hover, select:hover, textarea:hover { border-color: #CEDBEF; }
-            input[type=text]:focus, input[type=password]:focus, input[type=date]:focus, input[type=url]:focus, select:focus, textarea:focus { border-color: #8EB1FF;
+            input[type=text], input[type=password], input[type=search], input[type=date], input[type=url], select { height: 42px; }
+            input[type=text]:hover, input[type=password]:hover, input[type=search]:hover, input[type=date]:hover, select:hover, textarea:hover { border-color: #CEDBEF; }
+            input[type=text]:focus, input[type=password]:focus, input[type=search]:focus, input[type=date]:focus, input[type=url]:focus, select:focus, textarea:focus { border-color: #8EB1FF;
               background: #fff; box-shadow: var(--ring); }
             input:disabled { background: #F4F7FC; color: var(--ink2); }
             textarea { min-height: 70px; resize: vertical; }
@@ -293,6 +298,36 @@ public class WorkbenchController {
             .analysis-kv { grid-template-columns: 150px minmax(0, 1fr); }
             .table-wrap { overflow-x: auto; }
             .card .table-wrap { padding: 0 22px; }
+            .org-toggle { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px;
+              padding: 0; margin-right: 2px; border: 0; border-radius: 5px; background: none; color: #7C8AA3;
+              font-size: 11px; line-height: 1; cursor: pointer; flex: none; }
+            .org-toggle:hover { background: #EDF3FC; color: var(--brand); }
+            .org-leaf { display: inline-block; width: 22px; flex: none; }
+            .org-name { display: inline-flex; align-items: center; }
+            .card-h .acts input[type=search] { width: 200px; height: 32px; padding: 4px 10px; border-radius: 8px; font-size: 12px; }
+            .card-b input.org-filter { margin-bottom: 8px; }
+            .grid > .grid-wide { grid-column: 1 / -1; }
+            .grant-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 42px;
+              padding: 7px 9px; border: 1px solid #DFE6F1; border-radius: 11px; background: #F9FBFF; }
+            .grant-chips:empty::before { content: attr(data-empty); color: #94A3B8; font-size: 12px; padding: 2px 4px; }
+            .grant-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px 3px 10px;
+              border-radius: 999px; background: #E9F1FF; color: #1D4ED8; font-size: 12px; font-weight: 600; }
+            .grant-chip-code { color: #6B8CC7; font-size: 11px; font-weight: 500; }
+            .grant-remove { border: 0; background: none; color: #4B72B8; cursor: pointer; font-size: 15px;
+              line-height: 1; padding: 2px 4px; border-radius: 999px; }
+            .grant-remove:hover { background: #D7E6FF; color: #C4382D; }
+            .grant-add { position: relative; margin-top: 8px; }
+            .grant-results { position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 4px);
+              max-height: 240px; overflow-y: auto; padding: 6px; background: #fff; border: 1px solid #DCE5F2;
+              border-radius: 11px; box-shadow: 0 14px 32px rgba(15, 23, 42, .14); }
+            .grant-result { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+              width: 100%; padding: 7px 9px; border: 0; border-radius: 8px; background: none; font: inherit;
+              font-size: 12.5px; color: #27364F; text-align: left; cursor: pointer; }
+            .grant-result:hover, .grant-result:focus { background: #F1F6FF; color: var(--brand-strong); outline: none; }
+            .grant-result .hint { font-size: 11px; flex: none; }
+            .grant-empty { padding: 8px 10px; color: #94A3B8; font-size: 12px; }
+            .grant-chips.inline { gap: 4px; min-height: 0; padding: 0; border: 0; background: none; }
+            .grant-chip.plain { padding: 3px 8px; background: #EEF3FA; color: #54657F; font-weight: 500; }
             .task-id, .seq { font-family: var(--mono); font-weight: 700; color: #263652; letter-spacing: 0; }
             .count { font-size: 13px; color: #8A96AA; font-weight: 500; }
             .link-btn { display: inline-flex; align-items: center; border: 0; background: none; color: var(--brand);
@@ -430,6 +465,8 @@ public class WorkbenchController {
     private final ModelProviderStore modelProviders;
     private final ModelProviderTester modelProviderTester;
     private final DataCredentialStore dataCredentials;
+    private final OrgRepository orgs;
+    private final UserAdminService userAdmin;
 
     public WorkbenchController(
             TaskService tasks,
@@ -440,7 +477,9 @@ public class WorkbenchController {
             DocumentTextExtractor extractor,
             ModelProviderStore modelProviders,
             ModelProviderTester modelProviderTester,
-            DataCredentialStore dataCredentials) {
+            DataCredentialStore dataCredentials,
+            OrgRepository orgs,
+            UserAdminService userAdmin) {
         this.tasks = tasks;
         this.persistence = persistence;
         this.liveHub = liveHub;
@@ -450,6 +489,8 @@ public class WorkbenchController {
         this.modelProviders = modelProviders;
         this.modelProviderTester = modelProviderTester;
         this.dataCredentials = dataCredentials;
+        this.orgs = orgs;
+        this.userAdmin = userAdmin;
     }
 
     @GetMapping({"/", "/workbench/tasks"})
@@ -555,7 +596,7 @@ public class WorkbenchController {
         String nextCursor = null;
         try {
             ApprovalQuery query = ApprovalQueryParser.parse(pageSize, projectFilter, cursorValue, user);
-            Map<String, Object> result = approvals.list(query);
+            Map<String, Object> result = approvals.list(query, user);
             items = approvalItems(result);
             hasMore = Boolean.TRUE.equals(result.get("hasMore"));
             nextCursor = result.get("nextCursor") == null ? null : String.valueOf(result.get("nextCursor"));
@@ -928,6 +969,602 @@ public class WorkbenchController {
             redirect.addFlashAttribute("error", e.getMessage());
         }
         return "redirect:/workbench/settings/models";
+    }
+
+    @GetMapping("/workbench/settings/orgs")
+    public ResponseEntity<String> orgSettingsPage(
+            @RequestParam(value = "edit", required = false) String edit,
+            @RequestParam(value = "dataOrg", required = false) String dataOrg,
+            @AuthenticationPrincipal PilotUserPrincipal user, CsrfToken csrfToken, Model model) {
+        if (!"ADMIN".equals(user.role())) {
+            return html(errorPage("无权限", "组织机构仅管理员可维护。", user, csrfToken),
+                    HttpServletResponse.SC_FORBIDDEN);
+        }
+        List<Org> list = List.of();
+        String loadError = null;
+        try {
+            orgs.ensureRoot(user.tenantId());
+            list = orgs.list(user.tenantId());
+        } catch (RuntimeException e) {
+            loadError = "组织加载失败：" + message(e);
+        }
+        Org editing = null;
+        String editId = trimToNull(edit);
+        if (editId != null) {
+            for (Org org : list) {
+                if (org.orgId().equals(editId)) {
+                    editing = org;
+                    break;
+                }
+            }
+        }
+        String dataOrgId = trimToNull(dataOrg);
+        Map<String, Object> dataCredential = null;
+        String dataCredentialError = null;
+        if (dataOrgId != null) {
+            try {
+                dataCredential = dataCredentials.orgView(user.tenantId(), dataOrgId).orElse(null);
+            } catch (RuntimeException e) {
+                dataCredentialError = "组织数据配置加载失败：" + message(e);
+            }
+        }
+        boolean dataHasToken = dataCredential != null
+                && Boolean.TRUE.equals(dataCredential.get("hasToken"));
+        String dataTokenHint = dataHasToken
+                ? "已保存 " + str(dataCredential.get("tokenSuffix")) + "，留空保持不变"
+                : "未配置时回退企业级令牌；首次配置必须填写组织只读令牌";
+        String dataMeta = dataOrgId == null
+                ? "在上方选择组织后可单独维护该组织的数仓凭据。"
+                : dataCredential == null
+                        ? "该组织未单独配置，数据查询回退到企业级数仓令牌。"
+                        : "当前企业：" + str(dataCredential.get("companyName"))
+                                + " · 更新 " + str(dataCredential.get("updatedBy"))
+                                + " · " + str(dataCredential.get("updatedAt"));
+        String parentField;
+        if (editing == null) {
+            parentField = """
+                    <div>
+                      <label for="orgParent">上级组织</label>
+                      <input class="org-filter" type="search" data-org-filter="orgParent"
+                        placeholder="输入名称或编码筛选" aria-label="筛选上级组织">
+                      <select id="orgParent" name="parentId">__PARENT_OPTIONS__</select>
+                    </div>
+                    """;
+        } else if (editing.parentId() == null) {
+            parentField = """
+                    <div>
+                      <label>上级组织</label>
+                      <input type="text" value="根组织（无上级）" disabled>
+                      <input type="hidden" name="parentId" value="">
+                    </div>
+                    """;
+        } else {
+            parentField = """
+                    <div>
+                      <label for="orgParent">上级组织</label>
+                      <input class="org-filter" type="search" data-org-filter="orgParent"
+                        placeholder="输入名称或编码筛选" aria-label="筛选上级组织">
+                      <select id="orgParent" name="parentId">__PARENT_OPTIONS__</select>
+                    </div>
+                    """;
+        }
+        String codeField = editing == null
+                ? """
+                  <div>
+                    <label for="orgCode">组织编码</label>
+                    <input id="orgCode" name="code" type="text" placeholder="如 TSDZ" required>
+                  </div>
+                  """
+                : """
+                  <div>
+                    <label>组织编码</label>
+                    <input type="text" value="__ORG_CODE__" disabled>
+                  </div>
+                  """;
+        String statusField = editing == null ? "" : """
+                <div>
+                  <label for="orgStatus">状态</label>
+                  <select id="orgStatus" name="status">
+                    <option value="ACTIVE" __ORG_STATUS_ACTIVE__>启用</option>
+                    <option value="DISABLED" __ORG_STATUS_DISABLED__>停用</option>
+                  </select>
+                </div>
+                """;
+        List<Map<String, Object>> orgCredentials = configuredOrgCredentials(user.tenantId(), list);
+        String html = page(shell(user, csrfToken, "orgs", "组织机构", """
+                <div class="page-head">
+                  <div>
+                    <h1>组织机构</h1>
+                    <p class="sub">数据可见范围按组织树判定：上级组织可查看本级及全部下级组织的数据；例外授权在用户管理里按人追加。租户仍是企业边界，历史数据统一归属根组织。</p>
+                  </div>
+                </div>
+                __BANNERS__
+                __LOAD_ERROR__
+                <div class="stack">
+                  <section class="card">
+                    <div class="card-h"><h2>__ORG_FORM_TITLE__</h2><span class="hint">组织编码创建后不可修改</span></div>
+                    <div class="card-b">
+                      <form method="post" action="__ORG_FORM_ACTION__">
+                        <input type="hidden" name="__CSRF_PARAM__" value="__CSRF_TOKEN__">
+                        <div class="grid">
+                          __PARENT_FIELD__
+                          __CODE_FIELD__
+                          <div>
+                            <label for="orgName">组织名称</label>
+                            <input id="orgName" name="name" type="text" value="__ORG_NAME__"
+                              placeholder="如 盾石信息" required>
+                          </div>
+                          <div>
+                            <label for="orgSort">排序号</label>
+                            <input id="orgSort" name="sortNo" type="number" min="0" max="9999" value="__ORG_SORT__">
+                          </div>
+                          __STATUS_FIELD__
+                        </div>
+                        <div class="actions">
+                          <button class="btn primary" type="submit">__ORG_FORM_SUBMIT__</button>
+                          __CANCEL_EDIT__
+                        </div>
+                      </form>
+                      <p class="hint">用户只能看到所属组织及下级组织的数据；上级组织名称调整不影响下级归属。</p>
+                    </div>
+                  </section>
+                  <section class="card">
+                    <div class="card-h"><h2>组织树</h2><span class="hint">共 __ORG_COUNT__ 个组织 · 点箭头展开/收起</span>
+                      <div class="acts">
+                        <input type="search" id="org-tree-search" placeholder="搜索组织名称或编码" aria-label="搜索组织">
+                        <button class="btn secondary small" type="button" id="org-expand-all">展开全部</button>
+                        <button class="btn secondary small" type="button" id="org-collapse-all">折叠全部</button>
+                      </div>
+                    </div>
+                    <div class="table-wrap">
+                      <table data-org-tree>
+                        <thead><tr><th>组织</th><th>编码</th><th>层级</th><th>用户数</th><th>状态</th><th>创建日期</th><th>操作</th></tr></thead>
+                        <tbody>__ORG_ROWS__</tbody>
+                      </table>
+                    </div>
+                  </section>
+                  <section class="card">
+                    <div class="card-h"><h2>组织数仓凭据</h2><span class="hint">组织 → 数仓企业只读令牌（加密入库，未配置回退企业级）</span></div>
+                    <div class="card-b">
+                      __DATA_CRED_ERROR__
+                      <form method="post" action="/workbench/settings/orgs/data-credential">
+                        <input type="hidden" name="__CSRF_PARAM__" value="__CSRF_TOKEN__">
+                        <div class="grid">
+                          <div>
+                            <label for="credOrg">组织</label>
+                            <input class="org-filter" type="search" data-org-filter="credOrg"
+                              placeholder="输入名称或编码筛选" aria-label="筛选组织">
+                            <select id="credOrg" name="orgId" required>__CRED_ORG_OPTIONS__</select>
+                          </div>
+                          <div>
+                            <label for="credCompany">企业名称（数仓采购单位全称）</label>
+                            <input id="credCompany" name="companyName" type="text" value="__DATA_COMPANY__"
+                              placeholder="如 唐山市盾石信息技术有限公司" required>
+                          </div>
+                          <div>
+                            <label for="credCode">企业编码（可选）</label>
+                            <input id="credCode" name="companyCode" type="text" value="__DATA_CODE__">
+                          </div>
+                          <div>
+                            <label for="credToken">组织只读令牌</label>
+                            <input id="credToken" name="token" type="password" value=""
+                              autocomplete="new-password" placeholder="__DATA_TOKEN_HINT__">
+                          </div>
+                          <div>
+                            <label for="credBaseUrl">数仓 MCP 地址（可选）</label>
+                            <input id="credBaseUrl" name="baseUrl" type="text" value="__DATA_BASE_URL__"
+                              placeholder="默认使用企业级或全局数仓地址">
+                          </div>
+                          <div>
+                            <label class="check"><input type="checkbox" name="enabled" __DATA_ENABLED__> 启用该组织的数仓访问</label>
+                            <label class="check"><input type="checkbox" name="clearToken"> 清除已保存的令牌</label>
+                          </div>
+                        </div>
+                        <div class="actions">
+                          <button class="btn primary" type="submit">保存组织数据配置</button>
+                        </div>
+                      </form>
+                      <p class="hint">__DATA_META__</p>
+                    </div>
+                  </section>
+                  <section class="card">
+                    <div class="card-h"><h2>已配置的组织凭据</h2><span class="hint">共 __CRED_COUNT__ 个组织</span></div>
+                    <div class="table-wrap">
+                      <table>
+                        <thead><tr><th>组织</th><th>数仓企业</th><th>令牌</th><th>状态</th><th>更新时间</th><th>操作</th></tr></thead>
+                        <tbody>__CRED_ROWS__</tbody>
+                      </table>
+                    </div>
+                  </section>
+                </div>
+                <script src="/workbench-org.js" defer></script>
+                """),
+                values(
+                        "__BANNERS__", banners(model),
+                        "__LOAD_ERROR__", loadError == null ? "" : errorBanner(loadError),
+                        "__ORG_FORM_TITLE__", editing == null ? "新增组织" : "编辑组织",
+                        "__ORG_FORM_ACTION__", editing == null
+                                ? "/workbench/settings/orgs"
+                                : "/workbench/settings/orgs/" + esc(editing.orgId()),
+                        "__ORG_FORM_SUBMIT__", editing == null ? "创建组织" : "保存修改",
+                        "__PARENT_FIELD__", parentField.replace("__PARENT_OPTIONS__",
+                                orgParentOptions(list, editing == null ? null : editing.orgId(),
+                                        editing == null
+                                                ? (list.isEmpty() ? null : list.get(0).orgId())
+                                                : editing.parentId())),
+                        "__CODE_FIELD__", codeField.replace("__ORG_CODE__",
+                                editing == null ? "" : esc(editing.code())),
+                        "__ORG_NAME__", editing == null ? "" : esc(editing.name()),
+                        "__ORG_SORT__", editing == null ? "0" : String.valueOf(editing.sortNo()),
+                        "__STATUS_FIELD__", statusField
+                                .replace("__ORG_STATUS_ACTIVE__", editing != null && editing.active()
+                                        ? "selected" : "")
+                                .replace("__ORG_STATUS_DISABLED__", editing != null && !editing.active()
+                                        ? "selected" : ""),
+                        "__CANCEL_EDIT__", editing == null ? ""
+                                : "<a class=\"btn secondary small\" href=\"/workbench/settings/orgs\">取消编辑</a>",
+                        "__ORG_COUNT__", String.valueOf(list.size()),
+                        "__ORG_ROWS__", orgRows(user.tenantId(), list),
+                        "__CRED_ORG_OPTIONS__", orgOptions(list, dataOrgId),
+                        "__DATA_CRED_ERROR__", dataCredentialError == null
+                                ? "" : errorBanner(dataCredentialError),
+                        "__DATA_COMPANY__", esc(dataCredential == null
+                                ? dataCredentials.defaultCompanyName()
+                                : str(dataCredential.get("companyName"))),
+                        "__DATA_CODE__", esc(dataCredential == null ? "" : str(dataCredential.get("companyCode"))),
+                        "__DATA_BASE_URL__", esc(dataCredential == null ? "" : str(dataCredential.get("baseUrl"))),
+                        "__DATA_TOKEN_HINT__", esc(dataTokenHint),
+                        "__DATA_ENABLED__", dataCredential == null
+                                || Boolean.TRUE.equals(dataCredential.get("enabled")) ? "checked" : "",
+                        "__DATA_META__", esc(dataMeta),
+                        "__CRED_COUNT__", String.valueOf(orgCredentials.size()),
+                        "__CRED_ROWS__", orgCredentialRows(orgCredentials)));
+        html = html
+                .replace("__CSRF_PARAM__", esc(csrfToken.getParameterName()))
+                .replace("__CSRF_TOKEN__", esc(csrfToken.getToken()));
+        return html(html);
+    }
+
+    @PostMapping("/workbench/settings/orgs")
+    public String createOrg(@RequestParam Map<String, String> form,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        if (!"ADMIN".equals(user.role())) {
+            redirect.addFlashAttribute("error", "组织机构仅管理员可维护。");
+            return "redirect:/workbench/tasks";
+        }
+        try {
+            String name = requiredText(form.get("name"), "组织名称", 128);
+            String code = requiredText(form.get("code"), "组织编码", 64);
+            Org created = orgs.create(user.tenantId(), trimToNull(form.get("parentId")), code, name,
+                    parseSort(form.get("sortNo")));
+            audit(user, "ORG_CREATED", created.orgId(), Map.of(
+                    "name", created.name(), "code", created.code(),
+                    "parentId", created.parentId() == null ? "" : created.parentId()));
+            redirect.addFlashAttribute("notice", "已创建组织 " + created.name());
+        } catch (OrgException e) {
+            redirect.addFlashAttribute("error", e.getMessage());
+        } catch (DataAccessException e) {
+            redirect.addFlashAttribute("error", "组织写入失败，请确认编码未重复");
+        }
+        return "redirect:/workbench/settings/orgs";
+    }
+
+    @PostMapping("/workbench/settings/orgs/{orgId}")
+    public String updateOrg(@PathVariable String orgId, @RequestParam Map<String, String> form,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        if (!"ADMIN".equals(user.role())) {
+            redirect.addFlashAttribute("error", "组织机构仅管理员可维护。");
+            return "redirect:/workbench/tasks";
+        }
+        try {
+            String name = requiredText(form.get("name"), "组织名称", 128);
+            String status = trimToNull(form.get("status"));
+            orgs.update(user.tenantId(), orgId, trimToNull(form.get("parentId")), name,
+                    parseSort(form.get("sortNo")), status == null ? "ACTIVE" : status.toUpperCase());
+            audit(user, "ORG_UPDATED", orgId, Map.of("name", name, "status", status == null ? "ACTIVE" : status));
+            redirect.addFlashAttribute("notice", "已保存组织 " + name);
+        } catch (OrgException e) {
+            redirect.addFlashAttribute("error", e.getMessage());
+        }
+        return "redirect:/workbench/settings/orgs" + editQuery("edit", orgId);
+    }
+
+    @PostMapping("/workbench/settings/orgs/{orgId}/delete")
+    public String deleteOrg(@PathVariable String orgId,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        if (!"ADMIN".equals(user.role())) {
+            redirect.addFlashAttribute("error", "组织机构仅管理员可维护。");
+            return "redirect:/workbench/tasks";
+        }
+        try {
+            orgs.delete(user.tenantId(), orgId);
+            audit(user, "ORG_DELETED", orgId, Map.of());
+            redirect.addFlashAttribute("notice", "已删除组织");
+        } catch (OrgException e) {
+            redirect.addFlashAttribute("error", e.getMessage());
+        }
+        return "redirect:/workbench/settings/orgs";
+    }
+
+    @PostMapping("/workbench/settings/orgs/data-credential")
+    public String saveOrgDataCredential(@RequestParam Map<String, String> form,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        if (!"ADMIN".equals(user.role())) {
+            redirect.addFlashAttribute("error", "组织数据配置仅管理员可维护。");
+            return "redirect:/workbench/tasks";
+        }
+        String orgId = trimToNull(form.get("orgId"));
+        try {
+            if (orgId == null) {
+                throw new OrgException("请选择组织");
+            }
+            orgs.find(user.tenantId(), orgId).orElseThrow(() -> new OrgException("组织不存在"));
+            Map<String, Object> view = dataCredentials.saveOrg(user.tenantId(), orgId, user.userId(),
+                    new DataCredentialStore.SaveRequest(
+                            form.get("companyName"),
+                            trimToNull(form.get("companyCode")),
+                            trimToNull(form.get("token")),
+                            trimToNull(form.get("baseUrl")),
+                            form.containsKey("clearToken"),
+                            form.containsKey("enabled")));
+            audit(user, "ORG_DATA_CREDENTIAL_SAVED", orgId, Map.of(
+                    "companyName", String.valueOf(view.get("companyName")),
+                    "hasToken", Boolean.TRUE.equals(view.get("hasToken")),
+                    "enabled", Boolean.TRUE.equals(view.get("enabled"))));
+            redirect.addFlashAttribute("notice", "已保存组织数据配置：" + view.get("companyName"));
+        } catch (OrgException | DataCredentialException e) {
+            redirect.addFlashAttribute("error", e.getMessage());
+        }
+        return "redirect:/workbench/settings/orgs" + editQuery("dataOrg", orgId);
+    }
+
+    @GetMapping("/workbench/settings/users")
+    public ResponseEntity<String> userSettingsPage(
+            @RequestParam(value = "edit", required = false) String edit,
+            @AuthenticationPrincipal PilotUserPrincipal user, CsrfToken csrfToken, Model model) {
+        if (!"ADMIN".equals(user.role())) {
+            return html(errorPage("无权限", "用户管理仅管理员可维护。", user, csrfToken),
+                    HttpServletResponse.SC_FORBIDDEN);
+        }
+        List<Org> list = List.of();
+        List<UserAdminService.UserView> rows = List.of();
+        String loadError = null;
+        try {
+            orgs.ensureRoot(user.tenantId());
+            list = orgs.list(user.tenantId());
+            rows = userAdmin.list(user.tenantId());
+        } catch (RuntimeException e) {
+            loadError = "用户加载失败：" + message(e);
+        }
+        UserAdminService.UserView editing = null;
+        String editId = trimToNull(edit);
+        if (editId != null) {
+            for (UserAdminService.UserView row : rows) {
+                if (row.userId().equals(editId)) {
+                    editing = row;
+                    break;
+                }
+            }
+        }
+        String defaultOrg = editing != null ? editing.orgId()
+                : (user.orgId() != null ? user.orgId() : (list.isEmpty() ? null : list.get(0).orgId()));
+        String editCard;
+        if (editing == null) {
+            editCard = """
+                    <p class="hint">选择表格中的“编辑”可为用户调整角色、组织、状态、重置口令或追加例外授权。</p>
+                    """;
+        } else {
+            editCard = """
+                    <form method="post" action="/workbench/settings/users/__EDIT_USER_ID__">
+                      <input type="hidden" name="__CSRF_PARAM__" value="__CSRF_TOKEN__">
+                      <div class="grid">
+                        <div>
+                          <label>用户名</label>
+                          <input type="text" value="__EDIT_USERNAME__" disabled>
+                        </div>
+                        <div>
+                          <label for="editDisplay">显示名称</label>
+                          <input id="editDisplay" name="displayName" type="text" value="__EDIT_DISPLAY__" required>
+                        </div>
+                        <div>
+                          <label for="editRole">角色</label>
+                          <select id="editRole" name="role">__ROLE_OPTIONS__</select>
+                        </div>
+                        <div>
+                          <label for="editOrg">所属组织</label>
+                          <input class="org-filter" type="search" data-org-filter="editOrg"
+                            placeholder="输入名称或编码筛选" aria-label="筛选所属组织">
+                          <select id="editOrg" name="orgId" required>__ORG_OPTIONS__</select>
+                        </div>
+                        <div>
+                          <label for="editStatus">状态</label>
+                          <select id="editStatus" name="status">
+                            <option value="ACTIVE" __USER_ACTIVE__>启用</option>
+                            <option value="DISABLED" __USER_DISABLED__>停用</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label for="editPassword">重置口令 <span class="hint">可选</span></label>
+                          <input id="editPassword" name="newPassword" type="password" value=""
+                            autocomplete="new-password" placeholder="留空保持不变，至少 10 位">
+                        </div>
+                        <div class="grid-wide">
+                          <label for="grantSearch">例外授权 <span class="hint">默认可见所属组织及下级；这里追加其他可见组织，标签内可直接移除</span></label>
+                          <div class="grant-chips" id="grantChips" data-empty="暂无例外授权">__GRANT_CHIPS__</div>
+                          <div class="grant-add">
+                            <input type="search" id="grantSearch" placeholder="搜索组织名称或编码，点击结果添加" autocomplete="off" aria-label="搜索要追加授权的组织">
+                            <div class="grant-results" id="grantResults" role="listbox" aria-label="组织搜索结果" hidden></div>
+                          </div>
+                          <div id="grantHidden" hidden>__GRANT_HIDDEN__</div>
+                          <select id="grantPool" hidden>__GRANT_POOL__</select>
+                        </div>
+                      </div>
+                      <div class="actions">
+                        <button class="btn primary" type="submit">保存用户</button>
+                        <a class="btn secondary small" href="/workbench/settings/users">取消编辑</a>
+                      </div>
+                    </form>
+                    """;
+        }
+        String html = page(shell(user, csrfToken, "users", "用户管理", """
+                <div class="page-head">
+                  <div>
+                    <h1>用户管理</h1>
+                    <p class="sub">账号归属组织决定数据可见范围：默认可见所属组织及全部下级组织，例外授权可再追加其他组织。历史数据归属根组织，仅根组织用户与管理员可见。</p>
+                  </div>
+                </div>
+                __BANNERS__
+                __LOAD_ERROR__
+                <div class="stack">
+                  <section class="card">
+                    <div class="card-h"><h2>新增用户</h2><span class="hint">口令一次性加密入库，至少 10 位</span></div>
+                    <div class="card-b">
+                      <form method="post" action="/workbench/settings/users">
+                        <input type="hidden" name="__CSRF_PARAM__" value="__CSRF_TOKEN__">
+                        <div class="grid">
+                          <div>
+                            <label for="newUsername">用户名</label>
+                            <input id="newUsername" name="username" type="text"
+                              placeholder="字母/数字/下划线/点/@/-，3-64 位" required>
+                          </div>
+                          <div>
+                            <label for="newDisplay">显示名称</label>
+                            <input id="newDisplay" name="displayName" type="text" required>
+                          </div>
+                          <div>
+                            <label for="newPassword">初始口令</label>
+                            <input id="newPassword" name="password" type="password" value=""
+                              autocomplete="new-password" placeholder="至少 10 位" required>
+                          </div>
+                          <div>
+                            <label for="newRole">角色</label>
+                            <select id="newRole" name="role">__NEW_ROLE_OPTIONS__</select>
+                          </div>
+                          <div>
+                            <label for="newOrg">所属组织</label>
+                            <input class="org-filter" type="search" data-org-filter="newOrg"
+                              placeholder="输入名称或编码筛选" aria-label="筛选所属组织">
+                            <select id="newOrg" name="orgId" required>__NEW_ORG_OPTIONS__</select>
+                          </div>
+                        </div>
+                        <div class="actions">
+                          <button class="btn primary" type="submit">创建用户</button>
+                        </div>
+                      </form>
+                    </div>
+                  </section>
+                  <section class="card">
+                    <div class="card-h"><h2>__EDIT_TITLE__</h2><span class="hint">__EDIT_HINT__</span></div>
+                    <div class="card-b">__EDIT_CARD__</div>
+                  </section>
+                  <section class="card">
+                    <div class="card-h"><h2>用户列表</h2><span class="hint">共 __USER_COUNT__ 个账号</span></div>
+                    <div class="table-wrap">
+                      <table>
+                        <thead><tr><th>用户</th><th>角色</th><th>所属组织</th><th>状态</th><th>例外授权</th><th>最近登录</th><th>操作</th></tr></thead>
+                        <tbody>__USER_ROWS__</tbody>
+                      </table>
+                    </div>
+                  </section>
+                </div>
+                <script src="/workbench-org.js" defer></script>
+                """),
+                values(
+                        "__BANNERS__", banners(model),
+                        "__LOAD_ERROR__", loadError == null ? "" : errorBanner(loadError),
+                        "__EDIT_TITLE__", editing == null ? "编辑用户" : "编辑用户：" + editing.username(),
+                        "__EDIT_HINT__", editing == null
+                                ? "从下方列表选择用户" : "例外授权保存后立即生效",
+                        "__EDIT_CARD__", editCard
+                                .replace("__EDIT_USER_ID__", editing == null ? "" : esc(editing.userId()))
+                                .replace("__EDIT_USERNAME__", editing == null ? "" : esc(editing.username()))
+                                .replace("__EDIT_DISPLAY__", editing == null ? "" : esc(editing.displayName()))
+                                .replace("__ROLE_OPTIONS__", roleOptions(editing == null ? null : editing.role()))
+                                .replace("__ORG_OPTIONS__", orgOptions(list, defaultOrg))
+                                .replace("__GRANT_CHIPS__", grantChips(list,
+                                        editing == null ? List.of() : editing.grants()))
+                                .replace("__GRANT_HIDDEN__", grantHiddenInputs(
+                                        editing == null ? List.of() : editing.grants()))
+                                .replace("__GRANT_POOL__", orgPoolOptions(list))
+                                .replace("__USER_ACTIVE__", editing != null && "ACTIVE".equals(editing.status())
+                                        ? "selected" : "")
+                                .replace("__USER_DISABLED__", editing != null && "DISABLED".equals(editing.status())
+                                        ? "selected" : ""),
+                        "__NEW_ROLE_OPTIONS__", roleOptions("SUBMITTER"),
+                        "__NEW_ORG_OPTIONS__", orgOptions(list,
+                                list.isEmpty() ? null : list.get(0).orgId()),
+                        "__USER_COUNT__", String.valueOf(rows.size()),
+                        "__USER_ROWS__", userRows(rows, user, list)));
+        html = html
+                .replace("__CSRF_PARAM__", esc(csrfToken.getParameterName()))
+                .replace("__CSRF_TOKEN__", esc(csrfToken.getToken()));
+        return html(html);
+    }
+
+    @PostMapping("/workbench/settings/users")
+    public String createUser(@RequestParam Map<String, String> form,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        if (!"ADMIN".equals(user.role())) {
+            redirect.addFlashAttribute("error", "用户管理仅管理员可维护。");
+            return "redirect:/workbench/tasks";
+        }
+        try {
+            String userId = userAdmin.create(user.tenantId(), new UserAdminService.CreateRequest(
+                    form.get("username"), form.get("password"), form.get("displayName"),
+                    form.get("role"), form.get("orgId")));
+            audit(user, "USER_CREATED", userId, Map.of(
+                    "username", String.valueOf(form.get("username")),
+                    "role", String.valueOf(form.get("role")),
+                    "orgId", String.valueOf(form.get("orgId"))));
+            redirect.addFlashAttribute("notice", "已创建用户 " + form.get("username"));
+        } catch (OrgException e) {
+            redirect.addFlashAttribute("error", e.getMessage());
+        }
+        return "redirect:/workbench/settings/users";
+    }
+
+    @PostMapping("/workbench/settings/users/{userId}")
+    public String updateUser(@PathVariable String userId, @RequestParam Map<String, String> form,
+            @RequestParam(value = "grants", required = false) List<String> grants,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        if (!"ADMIN".equals(user.role())) {
+            redirect.addFlashAttribute("error", "用户管理仅管理员可维护。");
+            return "redirect:/workbench/tasks";
+        }
+        try {
+            userAdmin.update(user.tenantId(), user.userId(), userId, new UserAdminService.UpdateRequest(
+                    form.get("displayName"), form.get("role"), form.get("orgId"), form.get("status"),
+                    form.get("newPassword"), grants));
+            audit(user, "USER_UPDATED", userId, Map.of(
+                    "role", String.valueOf(form.get("role")),
+                    "orgId", String.valueOf(form.get("orgId")),
+                    "status", String.valueOf(form.get("status")),
+                    "grants", grants == null ? 0 : grants.size(),
+                    "passwordReset", form.get("newPassword") != null
+                            && !form.get("newPassword").isBlank()));
+            redirect.addFlashAttribute("notice", "已保存用户 " + userId);
+        } catch (OrgException e) {
+            redirect.addFlashAttribute("error", e.getMessage());
+        }
+        return "redirect:/workbench/settings/users" + editQuery("edit", userId);
+    }
+
+    @PostMapping("/workbench/settings/users/{userId}/status")
+    public String toggleUserStatus(@PathVariable String userId, @RequestParam Map<String, String> form,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        if (!"ADMIN".equals(user.role())) {
+            redirect.addFlashAttribute("error", "用户管理仅管理员可维护。");
+            return "redirect:/workbench/tasks";
+        }
+        String status = "ACTIVE".equalsIgnoreCase(str(form.get("status"))) ? "DISABLED" : "ACTIVE";
+        try {
+            userAdmin.setStatus(user.tenantId(), user.userId(), userId, status);
+            audit(user, "USER_STATUS_CHANGED", userId, Map.of("status", status));
+            redirect.addFlashAttribute("notice", "已" + ("ACTIVE".equals(status) ? "启用" : "停用") + "用户 " + userId);
+        } catch (OrgException e) {
+            redirect.addFlashAttribute("error", e.getMessage());
+        }
+        return "redirect:/workbench/settings/users";
     }
 
     @PostMapping("/workbench/settings/models/{providerId}/default")
@@ -1673,6 +2310,272 @@ public class WorkbenchController {
         return "<a class=\"btn secondary small\" href=\"" + esc(url) + "\">" + esc(label) + "</a>";
     }
 
+    private static String editQuery(String name, String value) {
+        return value == null ? "" : "?" + name + "=" + UriUtils.encodeQueryParam(value, StandardCharsets.UTF_8);
+    }
+
+    private static String requiredText(String value, String label, int max) {
+        String text = value == null ? "" : value.trim();
+        if (text.isEmpty()) {
+            throw new OrgException(label + "不能为空");
+        }
+        if (text.length() > max) {
+            throw new OrgException(label + "过长（最多 " + max + " 字符）");
+        }
+        return text;
+    }
+
+    private static int parseSort(String value) {
+        String text = value == null ? "" : value.trim();
+        if (text.isEmpty()) {
+            return 0;
+        }
+        try {
+            return Math.min(9999, Math.max(0, Integer.parseInt(text)));
+        } catch (NumberFormatException e) {
+            throw new OrgException("排序号需为 0-9999 的整数");
+        }
+    }
+
+    private static String orgOptions(List<Org> list, String selected) {
+        StringBuilder sb = new StringBuilder();
+        for (Org org : list) {
+            appendOrgOption(sb, org, selected);
+        }
+        return sb.toString();
+    }
+
+    private static String grantChips(List<Org> list, List<String> granted) {
+        Map<String, Org> byId = new LinkedHashMap<>();
+        for (Org org : list) {
+            byId.put(org.orgId(), org);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String id : granted) {
+            Org org = byId.get(id);
+            String name = org == null ? id : org.name();
+            sb.append("<span class=\"grant-chip\" data-org-id=\"").append(esc(id)).append("\">")
+                    .append("<span class=\"grant-chip-name\">").append(esc(name)).append("</span>");
+            if (org != null) {
+                sb.append("<span class=\"grant-chip-code\">").append(esc(org.code())).append("</span>");
+            }
+            sb.append("<button type=\"button\" class=\"grant-remove\" aria-label=\"移除 ")
+                    .append(esc(name)).append("\">×</button></span>");
+        }
+        return sb.toString();
+    }
+
+    private static String grantHiddenInputs(List<String> granted) {
+        StringBuilder sb = new StringBuilder();
+        for (String id : granted) {
+            sb.append("<input type=\"hidden\" name=\"grants\" value=\"").append(esc(id)).append("\">");
+        }
+        return sb.toString();
+    }
+
+    private static String orgPoolOptions(List<Org> list) {
+        StringBuilder sb = new StringBuilder();
+        for (Org org : list) {
+            String label = "· ".repeat(Math.max(0, org.depth() - 1)) + org.name();
+            sb.append("<option value=\"").append(esc(org.orgId())).append("\" data-code=\"")
+                    .append(esc(org.code())).append("\">").append(esc(label)).append("</option>");
+        }
+        return sb.toString();
+    }
+
+    private static void appendOrgOption(StringBuilder sb, Org org, String selected) {
+        String label = "· ".repeat(Math.max(0, org.depth() - 1)) + org.name();
+        sb.append("<option value=\"").append(esc(org.orgId())).append("\"")
+                .append(org.orgId().equals(selected) ? " selected" : "").append(">")
+                .append(esc(label)).append("</option>");
+    }
+
+    private static String orgParentOptions(List<Org> list, String excludeId, String selected) {
+        StringBuilder sb = new StringBuilder("<option value=\"\">（作为顶级/根组织）</option>");
+        for (Org org : list) {
+            if (org.orgId().equals(excludeId)) {
+                continue;
+            }
+            appendOrgOption(sb, org, selected);
+        }
+        return sb.toString();
+    }
+
+    private static String roleOptions(String selected) {
+        StringBuilder sb = new StringBuilder();
+        for (String role : List.of("SUBMITTER", "APPROVER", "ANALYST", "ADMIN")) {
+            sb.append("<option value=\"").append(role).append("\"")
+                    .append(role.equals(selected) ? " selected" : "").append(">")
+                    .append(esc(roleLabel(role))).append("（").append(role).append("）</option>");
+        }
+        return sb.toString();
+    }
+
+    private String orgRows(String tenantId, List<Org> list) {
+        if (list.isEmpty()) {
+            return "<tr><td colspan=\"7\" class=\"hint\">暂无组织，请先创建根组织。</td></tr>";
+        }
+        Set<String> parentIds = new HashSet<>();
+        for (Org org : list) {
+            if (org.parentId() != null) {
+                parentIds.add(org.parentId());
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Org org : list) {
+            boolean root = org.parentId() == null;
+            boolean hasChildren = parentIds.contains(org.orgId()) || parentIds.contains(org.code());
+            long userCount = orgs.userCount(tenantId, org.orgId());
+            sb.append("<tr data-org-row data-org-id=\"").append(esc(org.orgId()))
+                    .append("\" data-org-parent=\"").append(esc(org.parentId() == null ? "" : org.parentId()))
+                    .append("\" data-org-name=\"").append(esc(org.name()))
+                    .append("\" data-org-code=\"").append(esc(org.code())).append("\">")
+                    .append("<td><span class=\"org-name\" style=\"padding-left:")
+                    .append(Math.max(0, org.depth() - 1) * 16).append("px\">");
+            if (hasChildren) {
+                sb.append("<button type=\"button\" class=\"org-toggle\" data-org-toggle=\"")
+                        .append(esc(org.orgId()))
+                        .append("\" aria-expanded=\"true\" aria-label=\"展开或收起下级组织\">")
+                        .append("<span class=\"org-caret\">▾</span></button>");
+            } else {
+                sb.append("<span class=\"org-leaf\"></span>");
+            }
+            sb.append(root ? "<b>" : "").append(esc(org.name())).append(root ? "</b>" : "")
+                    .append("</span></td>")
+                    .append("<td><span class=\"tag\">").append(esc(org.code())).append("</span></td>")
+                    .append("<td>").append(org.depth()).append("</td>")
+                    .append("<td>").append(userCount).append("</td>")
+                    .append("<td>").append(org.active()
+                            ? "<span class=\"badge ok\">启用</span>"
+                            : "<span class=\"badge muted\">停用</span>")
+                    .append("</td>")
+                    .append("<td>").append(org.createdAt() == null ? ""
+                            : esc(String.valueOf(org.createdAt().toLocalDate()))).append("</td>")
+                    .append("<td><div class=\"actions\">")
+                    .append("<a class=\"btn secondary small\" href=\"/workbench/settings/orgs")
+                    .append(editQuery("edit", org.orgId())).append("\">编辑</a>")
+                    .append("<form method=\"post\" action=\"/workbench/settings/orgs/")
+                    .append(esc(org.orgId())).append("\">")
+                    .append("<input type=\"hidden\" name=\"__CSRF_PARAM__\" value=\"__CSRF_TOKEN__\">")
+                    .append("<input type=\"hidden\" name=\"name\" value=\"").append(esc(org.name())).append("\">")
+                    .append("<input type=\"hidden\" name=\"parentId\" value=\"")
+                    .append(esc(org.parentId() == null ? "" : org.parentId())).append("\">")
+                    .append("<input type=\"hidden\" name=\"sortNo\" value=\"").append(org.sortNo()).append("\">")
+                    .append("<input type=\"hidden\" name=\"status\" value=\"")
+                    .append(org.active() ? "DISABLED" : "ACTIVE").append("\">")
+                    .append("<button class=\"btn secondary small\" type=\"submit\">")
+                    .append(org.active() ? "停用" : "启用").append("</button></form>");
+            if (!root) {
+                sb.append("<form method=\"post\" action=\"/workbench/settings/orgs/")
+                        .append(esc(org.orgId())).append("/delete\">")
+                        .append("<input type=\"hidden\" name=\"__CSRF_PARAM__\" value=\"__CSRF_TOKEN__\">")
+                        .append("<button class=\"btn secondary small\" type=\"submit\">删除</button></form>");
+            }
+            sb.append("</div></td></tr>");
+        }
+        return sb.toString();
+    }
+
+    private List<Map<String, Object>> configuredOrgCredentials(String tenantId, List<Org> list) {
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (Org org : list) {
+            try {
+                dataCredentials.orgView(tenantId, org.orgId()).ifPresent(view -> {
+                    Map<String, Object> row = new LinkedHashMap<>(view);
+                    row.put("orgName", org.name());
+                    result.add(row);
+                });
+            } catch (RuntimeException ignored) {
+                // 单个组织凭据读取失败不影响整页展示
+            }
+        }
+        return result;
+    }
+
+    private static String orgCredentialRows(List<Map<String, Object>> rows) {
+        if (rows.isEmpty()) {
+            return "<tr><td colspan=\"6\" class=\"hint\">暂无组织单独配置，数据查询全部回退企业级令牌。</td></tr>";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Map<String, Object> row : rows) {
+            sb.append("<tr><td>").append(esc(str(row.get("orgName")))).append("</td>")
+                    .append("<td>").append(esc(str(row.get("companyName")))).append("</td>")
+                    .append("<td>").append(Boolean.TRUE.equals(row.get("hasToken"))
+                            ? "已保存 " + esc(str(row.get("tokenSuffix"))) : "<span class=\"hint\">未保存</span>")
+                    .append("</td>")
+                    .append("<td>").append(Boolean.TRUE.equals(row.get("enabled"))
+                            ? "<span class=\"badge ok\">启用</span>"
+                            : "<span class=\"badge muted\">停用</span>")
+                    .append("</td>")
+                    .append("<td>").append(esc(blankToDash(str(row.get("updatedAt"))))).append("</td>")
+                    .append("<td><a class=\"btn secondary small\" href=\"/workbench/settings/orgs")
+                    .append(editQuery("dataOrg", str(row.get("orgId")))).append("\">配置</a></td></tr>");
+        }
+        return sb.toString();
+    }
+
+    private static String grantCell(List<String> grants, Map<String, Org> orgById) {
+        if (grants.isEmpty()) {
+            return "<span class=\"hint\">无</span>";
+        }
+        List<String> names = new ArrayList<>();
+        StringBuilder sb = new StringBuilder("<div class=\"grant-chips inline\">");
+        int shown = 0;
+        for (String id : grants) {
+            Org org = orgById.get(id);
+            String name = org == null ? id : org.name();
+            names.add(name);
+            if (shown < 4) {
+                sb.append("<span class=\"grant-chip plain\">").append(esc(name)).append("</span>");
+                shown++;
+            }
+        }
+        if (names.size() > shown) {
+            sb.append("<span class=\"hint\" title=\"").append(esc(String.join("、", names)))
+                    .append("\">+").append(names.size() - shown).append("</span>");
+        }
+        return sb.append("</div>").toString();
+    }
+
+    private static String userRows(List<UserAdminService.UserView> rows, PilotUserPrincipal actor,
+            List<Org> orgList) {
+        if (rows.isEmpty()) {
+            return "<tr><td colspan=\"7\" class=\"hint\">暂无用户。</td></tr>";
+        }
+        Map<String, Org> orgById = new LinkedHashMap<>();
+        for (Org org : orgList) {
+            orgById.put(org.orgId(), org);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (UserAdminService.UserView row : rows) {
+            boolean active = "ACTIVE".equalsIgnoreCase(row.status());
+            sb.append("<tr><td><b>").append(esc(row.username())).append("</b><span class=\"hint\">")
+                    .append(esc(row.displayName())).append("</span></td>")
+                    .append("<td>").append(esc(roleLabel(row.role()))).append("</td>")
+                    .append("<td>").append(esc(row.orgName() == null ? "未分配" : row.orgName())).append("</td>")
+                    .append("<td>").append(active
+                            ? "<span class=\"badge ok\">启用</span>"
+                            : "<span class=\"badge muted\">停用</span>")
+                    .append("</td>")
+                    .append("<td>").append(grantCell(row.grants(), orgById)).append("</td>")
+                    .append("<td>").append(esc(blankToDash(row.lastLoginAt()))).append("</td>")
+                    .append("<td><div class=\"actions\">")
+                    .append("<a class=\"btn secondary small\" href=\"/workbench/settings/users")
+                    .append(editQuery("edit", row.userId())).append("\">编辑</a>");
+            if (!row.userId().equals(actor.userId())) {
+                sb.append("<form method=\"post\" action=\"/workbench/settings/users/")
+                        .append(esc(row.userId())).append("/status\">")
+                        .append("<input type=\"hidden\" name=\"__CSRF_PARAM__\" value=\"__CSRF_TOKEN__\">")
+                        .append("<input type=\"hidden\" name=\"status\" value=\"")
+                        .append(active ? "ACTIVE" : "DISABLED").append("\">")
+                        .append("<button class=\"btn secondary small\" type=\"submit\">")
+                        .append(active ? "停用" : "启用").append("</button></form>");
+            }
+            sb.append("</div></td></tr>");
+        }
+        return sb.toString();
+    }
+
     private static String nav(PilotUserPrincipal user, String active) {
         StringBuilder sb = new StringBuilder();
         sb.append(navItem("/workbench/tasks", "tasks", "任务看板", active));
@@ -1682,6 +2585,8 @@ public class WorkbenchController {
         }
         if ("ADMIN".equals(user.role())) {
             sb.append(navItem("/workbench/audit", "audit", "审计日志", active));
+            sb.append(navItem("/workbench/settings/users", "users", "用户管理", active));
+            sb.append(navItem("/workbench/settings/orgs", "orgs", "组织机构", active));
             sb.append(navItem("/workbench/settings/models", "models", "模型设置", active));
         }
         return sb.toString();
@@ -1708,6 +2613,12 @@ public class WorkbenchController {
             case "models" -> "<rect x=\"4\" y=\"4\" width=\"16\" height=\"16\" rx=\"3\"/>"
                     + "<rect x=\"9\" y=\"9\" width=\"6\" height=\"6\" rx=\"1.2\"/>"
                     + "<path d=\"M9.5 2v2M14.5 2v2M9.5 20v2M14.5 20v2M2 9.5h2M2 14.5h2M20 9.5h2M20 14.5h2\"/>";
+            case "users" -> "<circle cx=\"12\" cy=\"8\" r=\"3.5\"/>"
+                    + "<path d=\"M5 20c0-3.6 3.1-6 7-6s7 2.4 7 6\"/>";
+            case "orgs" -> "<rect x=\"9\" y=\"3\" width=\"6\" height=\"4.5\" rx=\"1.2\"/>"
+                    + "<rect x=\"3\" y=\"16.5\" width=\"6\" height=\"4.5\" rx=\"1.2\"/>"
+                    + "<rect x=\"15\" y=\"16.5\" width=\"6\" height=\"4.5\" rx=\"1.2\"/>"
+                    + "<path d=\"M12 7.5v4.5M6 16.5V12h12v4.5\"/>";
             default -> "";
         };
         return "<svg class=\"ni\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\""
@@ -2744,6 +3655,7 @@ public class WorkbenchController {
             case "ADMIN" -> "管理员";
             case "SUBMITTER" -> "提交人";
             case "APPROVER" -> "审批人";
+            case "ANALYST" -> "分析员";
             default -> role;
         };
     }

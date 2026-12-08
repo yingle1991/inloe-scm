@@ -81,6 +81,12 @@ class WorkbenchControllerTest {
     @MockBean
     private com.inloe.poc.data.DataCredentialStore dataCredentialStore;
 
+    @MockBean
+    private com.inloe.poc.org.OrgRepository orgRepository;
+
+    @MockBean
+    private com.inloe.poc.org.UserAdminService userAdminService;
+
     @Test
     void boardPassesFiltersAndKeepsThemInPagerLinks() throws Exception {
         when(taskService.list(any(), any()))
@@ -142,7 +148,7 @@ class WorkbenchControllerTest {
         item.put("reason", "需要人工确认");
         item.put("requestedAt", "2026-12-05T10:00:00Z");
         item.put("waitingMinutes", 8L);
-        when(approvals.list(any()))
+        when(approvals.list(any(), any()))
                 .thenReturn(Map.of("items", List.of(item), "hasMore", true, "nextCursor", "cursor-1"));
 
         mvc.perform(get("/workbench/approvals")
@@ -162,12 +168,12 @@ class WorkbenchControllerTest {
                 .andExpect(status().isForbidden())
                 .andExpect(content().string(containsString("无权限")));
 
-        verify(approvals, never()).list(any());
+        verify(approvals, never()).list(any(), any());
     }
 
     @Test
     void approvalsShowGatewayDegradedNotice() throws Exception {
-        when(approvals.list(any())).thenThrow(new RestClientException("connection refused"));
+        when(approvals.list(any(), any())).thenThrow(new RestClientException("connection refused"));
 
         mvc.perform(get("/workbench/approvals")
                         .with(user(principal("APPROVER", "project_001"))))
@@ -199,6 +205,52 @@ class WorkbenchControllerTest {
                 .andExpect(content().string(containsString("name=\"_csrf\"")))
                 .andExpect(content().string(containsString("src=\"/ask-widget.js\"")))
                 .andExpect(content().string(not(containsString("\"><script"))));
+    }
+
+    @Test
+    void orgSettingsRenderCollapsibleTreeAndSearch() throws Exception {
+        com.inloe.poc.org.Org root = new com.inloe.poc.org.Org(
+                "org_root", "tenant_001", null, "ROOT", "集团总部", "/org_root/", 1, 0, "ACTIVE", null);
+        com.inloe.poc.org.Org child = new com.inloe.poc.org.Org(
+                "org_a", "tenant_001", "org_root", "A001", "盾石信息", "/org_root/org_a/", 2, 10, "ACTIVE", null);
+        when(orgRepository.list("tenant_001")).thenReturn(List.of(root, child));
+
+        mvc.perform(get("/workbench/settings/orgs")
+                        .with(user(principal("ADMIN", null))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("data-org-tree")))
+                .andExpect(content().string(containsString("id=\"org-tree-search\"")))
+                .andExpect(content().string(containsString("id=\"org-collapse-all\"")))
+                .andExpect(content().string(containsString("data-org-toggle=\"org_root\"")))
+                .andExpect(content().string(containsString("data-org-parent=\"org_root\"")))
+                .andExpect(content().string(containsString("data-org-filter=\"orgParent\"")))
+                .andExpect(content().string(containsString("src=\"/workbench-org.js\"")))
+                .andExpect(content().string(not(containsString("<script>"))));
+    }
+
+    @Test
+    void userSettingsShowGrantChipsAndSearchableEditor() throws Exception {
+        com.inloe.poc.org.Org root = new com.inloe.poc.org.Org(
+                "org_root", "tenant_001", null, "ROOT", "集团总部", "/org_root/", 1, 0, "ACTIVE", null);
+        com.inloe.poc.org.Org child = new com.inloe.poc.org.Org(
+                "org_a", "tenant_001", "org_root", "A001", "盾石信息", "/org_root/org_a/", 2, 10, "ACTIVE", null);
+        when(orgRepository.list("tenant_001")).thenReturn(List.of(root, child));
+        when(userAdminService.list("tenant_001")).thenReturn(List.of(
+                new com.inloe.poc.org.UserAdminService.UserView(
+                        "usr_1", "alice", "爱丽丝", "SUBMITTER", "org_a", "盾石信息",
+                        null, "ACTIVE", null, List.of("org_root"))));
+
+        mvc.perform(get("/workbench/settings/users").param("edit", "usr_1")
+                        .with(user(principal("ADMIN", null))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("id=\"grantChips\"")))
+                .andExpect(content().string(containsString("id=\"grantSearch\"")))
+                .andExpect(content().string(containsString("data-org-id=\"org_root\"")))
+                .andExpect(content().string(containsString("name=\"grants\" value=\"org_root\"")))
+                .andExpect(content().string(containsString("data-code=\"A001\"")))
+                .andExpect(content().string(containsString("src=\"/workbench-org.js\"")))
+                .andExpect(content().string(not(containsString("name=\"grants\" multiple"))))
+                .andExpect(content().string(not(containsString("<script>"))));
     }
 
     @Test

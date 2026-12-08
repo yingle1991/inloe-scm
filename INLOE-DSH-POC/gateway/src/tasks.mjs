@@ -59,6 +59,7 @@ export class TaskStore {
     const task = {
       taskId: id,
       tenantId: payload.tenantId,
+      orgId: payload.orgId ?? null,
       projectId: payload.projectId,
       taskType: payload.taskType,
       agentProfile: payload.agentProfile,

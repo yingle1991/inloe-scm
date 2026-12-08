@@ -5,6 +5,7 @@ import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -31,10 +32,12 @@ import com.inloe.poc.bid.BidProjectRepository;
 import com.inloe.poc.bid.BidProjectSummary;
 import com.inloe.poc.bid.BidReviewService;
 import com.inloe.poc.bid.BidUploadService;
+import com.inloe.poc.org.OrgScope;
 import com.inloe.poc.persistence.TaskPersistence;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -79,6 +82,25 @@ class BidWorkbenchControllerTest {
     @MockBean
     private TaskPersistence persistence;
 
+    @MockBean
+    private com.inloe.poc.org.OrgScopeService orgScopeService;
+
+    @BeforeEach
+    void stubOrgScopeAndProjects() {
+        when(orgScopeService.scopeFor(any())).thenAnswer(invocation -> {
+            PilotUserPrincipal user = invocation.getArgument(0);
+            return OrgScope.allOf(user.tenantId());
+        });
+        when(orgScopeService.canSeeData(any(), any())).thenReturn(true);
+        when(projects.find(any(), any())).thenAnswer(invocation ->
+                Optional.of(project((String) invocation.getArgument(1))));
+    }
+
+    private static BidProject project(String projectId) {
+        return new BidProject(projectId, "tenant_001", "金隅试点项目", "BBMG-001", "金隅集团",
+                "BIDDER", null, "tender", null, java.time.LocalDateTime.of(2026, 12, 7, 9, 0));
+    }
+
     @Test
     void overviewShowsBidTabsAndNoInlineScript() throws Exception {
         when(documents.list(eq("tenant_001"), eq("project_001"), any(), any(), anyInt())).thenReturn(List.of());
@@ -113,7 +135,7 @@ class BidWorkbenchControllerTest {
         when(exports.listArtifacts(eq("tenant_001"), eq("project_001"), any(), anyInt()))
                 .thenReturn(Map.of("artifacts", List.of()));
         when(projects.findName("tenant_001", "project_001")).thenReturn(Optional.of("金隅试点项目"));
-        when(projects.listSummaries("tenant_001", 50)).thenReturn(List.of(
+        when(projects.listSummaries(eq("tenant_001"), isNull(), eq(50))).thenReturn(List.of(
                 new BidProjectSummary(new BidProject("project_001", "tenant_001", "金隅试点项目",
                         "BBMG-001", "金隅集团", "BIDDER", null, "tender", null,
                         java.time.LocalDateTime.of(2026, 12, 7, 9, 0)), 2, 3, 1)));
@@ -127,10 +149,16 @@ class BidWorkbenchControllerTest {
 
     @Test
     void approverCannotUseAnotherProject() throws Exception {
+        when(projects.find("tenant_001", "project_002")).thenReturn(Optional.of(new BidProject(
+                "project_002", "tenant_001", "其他项目", "BBMG-002", "金隅集团",
+                "BIDDER", null, "tender", null, java.time.LocalDateTime.of(2026, 12, 7, 9, 0),
+                "org_other")));
+        when(orgScopeService.canSeeData(any(), eq("org_other"))).thenReturn(false);
+
         mvc.perform(get("/workbench/bid").param("projectId", "project_002")
                         .with(user(principal("APPROVER", "project_001"))))
                 .andExpect(status().isForbidden())
-                .andExpect(content().string(containsString("无权访问其他项目")));
+                .andExpect(content().string(containsString("无权访问其他组织的项目")));
     }
 
     @Test

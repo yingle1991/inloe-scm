@@ -21,6 +21,7 @@ export function bidRoleForAllowlist(allowlist = []) {
 
 export function mintBidToken({
   tenantId,
+  orgId,
   projectId,
   taskId,
   role,
@@ -37,6 +38,7 @@ export function mintBidToken({
   if (!ROLE_ORDER.includes(role)) throw new Error(`未知内部角色：${role}`);
   const payload = {
     tenantId,
+    ...(orgId ? { orgId } : {}),
     ...(projectId ? { projectId } : {}),
     taskId: taskId ?? '',
     role,

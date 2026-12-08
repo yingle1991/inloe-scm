@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS sys_user (
   display_name    VARCHAR(128) NOT NULL COMMENT '显示名',
   tenant_id       CHAR(26)     NOT NULL COMMENT '所属租户',
   project_id      CHAR(26)     NULL COMMENT '所属项目；管理员可为空',
+  org_id          CHAR(26)     NULL COMMENT '所属组织 sys_org.org_id',
   role            VARCHAR(24)  NOT NULL COMMENT 'SUBMITTER/APPROVER/ADMIN/ANALYST',
   status          VARCHAR(16)  NOT NULL DEFAULT 'ACTIVE' COMMENT 'ACTIVE/DISABLED',
   failed_attempts INT          NOT NULL DEFAULT 0 COMMENT '连续登录失败次数',
@@ -44,6 +45,7 @@ CREATE TABLE IF NOT EXISTS sys_user (
 CREATE TABLE IF NOT EXISTS bid_project (
   project_id   CHAR(26)     NOT NULL COMMENT '项目主键',
   tenant_id    CHAR(26)     NOT NULL COMMENT '所属租户',
+  org_id       CHAR(26)     NULL COMMENT '项目归属组织',
   name         VARCHAR(255) NOT NULL COMMENT '项目名称',
   code         VARCHAR(64)  NULL COMMENT '招标编号',
   buyer        VARCHAR(255) NULL COMMENT '招标人/采购单位',
@@ -61,6 +63,7 @@ CREATE TABLE IF NOT EXISTS bid_document (
   document_id     CHAR(26)     NOT NULL COMMENT '文件主键',
   tenant_id       CHAR(26)     NOT NULL,
   project_id      CHAR(26)     NOT NULL,
+  org_id          CHAR(26)     NULL COMMENT '文档归属组织（随项目）',
   filename        VARCHAR(255) NOT NULL,
   kind            VARCHAR(16)  NOT NULL DEFAULT 'tender' COMMENT 'tender/addendum/clarify/bid/boq/other',
   subject         VARCHAR(255) NULL COMMENT '投标人全称（kind=bid/boq）',
@@ -389,6 +392,7 @@ CREATE TABLE IF NOT EXISTS bid_task (
   task_id           CHAR(26)    NOT NULL COMMENT '任务主键',
   tenant_id         CHAR(26)    NOT NULL,
   project_id        CHAR(26)    NOT NULL,
+  org_id            CHAR(26)    NULL COMMENT '任务归属组织（创建人主组织快照）',
   agent_id          VARCHAR(64) NOT NULL COMMENT '数字员工标识，如 bid-analysis',
   task_type         VARCHAR(48) NOT NULL,
   client_request_id VARCHAR(64) NULL COMMENT '幂等键',
@@ -664,6 +668,7 @@ DEALLOCATE PREPARE stmt;
 CREATE TABLE IF NOT EXISTS gw_task (
   task_id           VARCHAR(32)  NOT NULL COMMENT '任务主键',
   tenant_id         VARCHAR(32)  NOT NULL COMMENT '租户',
+  org_id            VARCHAR(32)  NULL COMMENT '任务所属组织（数据可见性与数仓凭证按组织解析）',
   project_id        VARCHAR(32)  NOT NULL COMMENT '项目',
   task_type         VARCHAR(48)  NOT NULL COMMENT '任务类型',
   agent_profile     VARCHAR(64)  NOT NULL COMMENT '数字员工标识',
@@ -717,6 +722,18 @@ CREATE TABLE IF NOT EXISTS gw_task_approval (
   KEY idx_gw_approval_pending_time (status, requested_at, approval_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
   COMMENT='网关运行态审批';
+
+-- 兼容已存在的库：任务所属组织（网关运行态）
+SET @has_col := (
+  SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = 'inloe' AND TABLE_NAME = 'gw_task' AND COLUMN_NAME = 'org_id'
+);
+SET @ddl := IF(@has_col = 0,
+  'ALTER TABLE gw_task ADD COLUMN org_id VARCHAR(32) NULL AFTER tenant_id',
+  'SELECT 1');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
 -- 兼容已存在的库：W3-G1 审批待办查询所需列与索引
 SET @has_col := (
@@ -819,6 +836,7 @@ CREATE TABLE IF NOT EXISTS ask_conversation (
   conversation_id VARCHAR(26)  NOT NULL,
   tenant_id       CHAR(26)     NOT NULL,
   project_id      CHAR(26)     NOT NULL,
+  org_id          CHAR(26)     NULL COMMENT '会话归属组织快照',
   user_id         CHAR(26)     NOT NULL,
   title           VARCHAR(120) NOT NULL DEFAULT '新对话',
   status          VARCHAR(16)  NOT NULL DEFAULT 'ACTIVE' COMMENT 'ACTIVE/DELETED',
@@ -871,3 +889,49 @@ CREATE TABLE IF NOT EXISTS inloe_data_credential (
   PRIMARY KEY (tenant_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
   COMMENT='租户企业数据凭证（令牌加密存储）';
+
+-- ---------------------------------------------------------------------------
+-- 组织机构与例外授权（权限按所属组织判定；租户仅作为企业边界）
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS sys_org (
+  org_id     CHAR(26)     NOT NULL COMMENT '组织主键',
+  tenant_id  CHAR(26)     NOT NULL COMMENT '企业租户',
+  parent_id  CHAR(26)     NULL COMMENT '上级组织，根节点为空',
+  code       VARCHAR(64)  NOT NULL COMMENT '组织编码',
+  name       VARCHAR(128) NOT NULL COMMENT '组织名称',
+  path       VARCHAR(512) NOT NULL COMMENT '物化路径 /org_x/org_y/',
+  depth      INT          NOT NULL DEFAULT 1,
+  sort_no    INT          NOT NULL DEFAULT 0,
+  status     VARCHAR(16)  NOT NULL DEFAULT 'ACTIVE',
+  created_at DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (org_id),
+  UNIQUE KEY uk_org_code (tenant_id, code),
+  KEY idx_org_parent (tenant_id, parent_id),
+  KEY idx_org_path (tenant_id, path(191))
+) COMMENT '组织机构（树形）';
+
+CREATE TABLE IF NOT EXISTS sys_user_org_grant (
+  user_id    CHAR(26)    NOT NULL,
+  org_id     CHAR(26)    NOT NULL COMMENT '额外可见的组织子树根节点',
+  granted_by VARCHAR(64) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (user_id, org_id),
+  KEY idx_user_org_grant_org (org_id)
+) COMMENT '组织例外授权';
+
+CREATE TABLE IF NOT EXISTS inloe_org_data_credential (
+  org_id       VARCHAR(26)  NOT NULL,
+  tenant_id    VARCHAR(26)  NOT NULL,
+  company_name VARCHAR(128) NOT NULL,
+  company_code VARCHAR(64)  NULL,
+  token_cipher VARCHAR(1024) NULL,
+  base_url     VARCHAR(255) NULL,
+  enabled      TINYINT(1)   NOT NULL DEFAULT 1,
+  created_by   VARCHAR(64)  NOT NULL,
+  created_at   DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_by   VARCHAR(64)  NOT NULL,
+  updated_at   DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (org_id),
+  KEY idx_org_cred_tenant (tenant_id, enabled)
+) COMMENT '组织级数仓数据凭证';

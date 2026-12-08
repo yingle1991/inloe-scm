@@ -53,10 +53,12 @@ public class BidWorkbenchController {
     private final BidExportService exports;
     private final BidProjectRepository projects;
     private final TaskPersistence persistence;
+    private final com.inloe.poc.org.OrgScopeService orgScope;
 
     public BidWorkbenchController(BidDocumentRepository documents, BidParseService parseService,
             BidUploadService uploads, BidClauseService clauses, BidReviewService reviews,
-            BidExportService exports, BidProjectRepository projects, TaskPersistence persistence) {
+            BidExportService exports, BidProjectRepository projects, TaskPersistence persistence,
+            com.inloe.poc.org.OrgScopeService orgScope) {
         this.documents = documents;
         this.parseService = parseService;
         this.uploads = uploads;
@@ -65,6 +67,7 @@ public class BidWorkbenchController {
         this.exports = exports;
         this.projects = projects;
         this.persistence = persistence;
+        this.orgScope = orgScope;
     }
 
     @GetMapping
@@ -1320,18 +1323,20 @@ public class BidWorkbenchController {
         return original == null || original.isBlank() ? "未命名文件" : original;
     }
 
-    private static String requireProject(PilotUserPrincipal user, String requested) {
-        String pid;
-        if ("ADMIN".equals(user.role())) {
-            pid = requested == null || requested.isBlank() ? user.projectId() : requested.trim();
-        } else {
-            pid = user.projectId();
-            if (requested != null && !requested.isBlank() && !requested.trim().equals(pid)) {
-                throw new AccessDeniedException("无权访问其他项目");
-            }
-        }
+    private String requireProject(PilotUserPrincipal user, String requested) {
+        String pid = requested == null || requested.isBlank() ? user.projectId() : requested.trim();
         if (pid == null || pid.isBlank()) {
-            throw new AccessDeniedException("账号未绑定项目，无法查看招采数据");
+            java.util.Set<String> filter = orgScope.scopeFor(user).filter();
+            pid = projects.listSummaries(user.tenantId(), filter, 1).stream()
+                    .map(row -> row.project().projectId())
+                    .findFirst()
+                    .orElseThrow(() -> new AccessDeniedException("当前组织下没有可访问的项目"));
+        }
+        BidProject project = projects.find(user.tenantId(), pid)
+                .orElseThrow(() -> new AccessDeniedException("项目不存在或无权访问"));
+        if (!"ADMIN".equals(user.role()) && project.orgId() != null
+                && !orgScope.canSeeData(user, project.orgId())) {
+            throw new AccessDeniedException("无权访问其他组织的项目");
         }
         return pid;
     }
@@ -1367,12 +1372,10 @@ public class BidWorkbenchController {
         persistence.recordAudit(user.tenantId(), user.userId(), "HUMAN", action, object, detail);
     }
 
-    /** 管理员可在租户内切换项目；普通账号只绑定单项目，不展示其他项目名称。 */
+    /** 只列出当前用户组织范围内可切换的项目。 */
     private String projectSwitcher(PilotUserPrincipal user, String current) {
-        if (!"ADMIN".equals(user.role())) {
-            return "";
-        }
-        List<BidProjectSummary> rows = projects.listSummaries(user.tenantId(), 50);
+        List<BidProjectSummary> rows = projects.listSummaries(
+                user.tenantId(), orgScope.scopeFor(user).filter(), 50);
         if (rows.isEmpty()) {
             return "";
         }
@@ -1394,7 +1397,7 @@ public class BidWorkbenchController {
                     .append("</td></tr>");
         }
         return "<section class=\"card\"><div class=\"card-h\"><h2>项目列表</h2>"
-                + "<span class=\"hint\">管理员可切换租户内项目</span></div>"
+                + "<span class=\"hint\">按组织范围展示可访问项目</span></div>"
                 + "<div class=\"table-wrap\"><table><thead><tr><th>项目</th><th>阶段</th>"
                 + "<th>文件</th><th>条款</th><th>结论</th></tr></thead><tbody>"
                 + body + "</tbody></table></div></section>";

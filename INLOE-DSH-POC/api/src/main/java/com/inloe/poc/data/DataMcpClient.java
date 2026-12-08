@@ -57,12 +57,17 @@ public class DataMcpClient {
     }
 
     public Map<String, Object> callTool(String toolName, Map<String, Object> arguments) {
-        return callTool(null, toolName, arguments);
+        return callTool(null, null, toolName, arguments);
     }
 
-    /** 按租户取企业令牌；租户未配置时回退到全局令牌（POC 默认租户）。 */
     public Map<String, Object> callTool(String tenantId, String toolName, Map<String, Object> arguments) {
-        Endpoint endpoint = resolveEndpoint(tenantId);
+        return callTool(tenantId, null, toolName, arguments);
+    }
+
+    /** 按组织优先取企业令牌，组织未配置时回退到租户令牌，再回退到全局令牌。 */
+    public Map<String, Object> callTool(String tenantId, String orgId, String toolName,
+            Map<String, Object> arguments) {
+        Endpoint endpoint = resolveEndpoint(tenantId, orgId);
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("name", toolName);
         params.put("arguments", arguments == null ? Map.of() : arguments);
@@ -133,7 +138,13 @@ public class DataMcpClient {
         return map == null ? Map.of() : map;
     }
 
-    private Endpoint resolveEndpoint(String tenantId) {
+    private Endpoint resolveEndpoint(String tenantId, String orgId) {
+        if (credentials != null) {
+            Endpoint orgEndpoint = resolveOrg(tenantId, orgId);
+            if (orgEndpoint != null) {
+                return orgEndpoint;
+            }
+        }
         if (tenantId != null && !tenantId.isBlank() && credentials != null) {
             var credential = credentials.find(tenantId);
             if (credential.isPresent()) {
@@ -160,6 +171,30 @@ public class DataMcpClient {
                     "招采数仓通道未配置（INLOE_DATA_MCP_URL / INLOE_DATA_MCP_TOKEN）");
         }
         return new Endpoint(props.url(), props.token());
+    }
+
+    /** 组织级凭证优先；组织配置存在但不可用时失败关闭，不静默串用其他企业令牌。 */
+    private Endpoint resolveOrg(String tenantId, String orgId) {
+        if (orgId == null || orgId.isBlank()) {
+            return null;
+        }
+        var credential = credentials.findOrg(orgId);
+        if (credential.isEmpty()) {
+            return null;
+        }
+        DataCredential found = credential.get();
+        if (!found.enabled()) {
+            throw new BidToolException(403, FORBIDDEN, "该组织的数据访问已停用，请联系管理员");
+        }
+        if (found.token() == null || found.token().isBlank()) {
+            throw new BidToolException(503, UNAVAILABLE,
+                    "该组织尚未配置数仓企业令牌，请联系管理员在组织设置中补充");
+        }
+        String url = found.baseUrl() == null || found.baseUrl().isBlank() ? props.url() : found.baseUrl();
+        if (url == null || url.isBlank()) {
+            throw new BidToolException(503, UNAVAILABLE, "该组织尚未配置数仓地址");
+        }
+        return new Endpoint(url, found.token());
     }
 
     private String write(Object body) {

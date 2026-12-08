@@ -30,7 +30,9 @@ public class BidProjectListTool implements BidTool {
     @Override
     public Map<String, Object> execute(BidToolContext context, Map<String, Object> params) {
         int limit = BidDocumentListTool.clamp(params.get("limit"), 30, 1, 200);
-        List<BidProjectSummary> rows = projects.listSummaries(context.tenantId(), limit);
+        List<BidProjectSummary> rows = context.orgId() == null || context.orgId().isBlank()
+                ? projects.listSummaries(context.tenantId(), limit)
+                : projects.listSummaries(context.tenantId(), java.util.Set.of(context.orgId()), limit);
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("schemaVersion", BidConstants.SCHEMA_VERSION);

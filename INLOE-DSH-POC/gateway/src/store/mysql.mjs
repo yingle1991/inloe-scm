@@ -33,6 +33,7 @@ function mapTask(row) {
   return {
     taskId: row.task_id,
     tenantId: row.tenant_id,
+    orgId: row.org_id ?? null,
     projectId: row.project_id,
     taskType: row.task_type,
     agentProfile: row.agent_profile,
@@ -172,15 +173,16 @@ export class MySqlTaskRepository {
       await conn.beginTransaction();
       await conn.execute(
         `INSERT INTO gw_task
-          (task_id, tenant_id, project_id, task_type, agent_profile, client_request_id, created_by, state,
+          (task_id, tenant_id, org_id, project_id, task_type, agent_profile, client_request_id, created_by, state,
            state_changed_at, approval_required, tool_allowlist, knowledge_scope, model_provider_id,
            model_name, deadline_at,
            timeout_at, approval_timeout_at, tool_call_count, input, result, error_code, session_ref,
            owner_instance_id, owner_heartbeat_at, version)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
         [
           task.taskId,
           task.tenantId,
+          task.orgId ?? null,
           task.projectId,
           task.taskType,
           task.agentProfile,

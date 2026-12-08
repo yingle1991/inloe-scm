@@ -19,7 +19,14 @@ public record PilotUserPrincipal(
         String projectId,
         String role,
         boolean enabled,
-        Instant lockedUntil) implements UserDetails {
+        Instant lockedUntil,
+        String orgId) implements UserDetails {
+
+    /** 兼容旧装配点：未携带组织时由 OrgScopeService 回退到租户根组织。 */
+    public PilotUserPrincipal(String userId, String username, String passwordHash, String displayName,
+            String tenantId, String projectId, String role, boolean enabled, Instant lockedUntil) {
+        this(userId, username, passwordHash, displayName, tenantId, projectId, role, enabled, lockedUntil, null);
+    }
 
     @Override
     public Collection<? extends GrantedAuthority> getAuthorities() {

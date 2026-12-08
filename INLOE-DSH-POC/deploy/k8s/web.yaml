@@ -61,6 +61,10 @@ data:
         proxy_pass http://api:8080;
       }
 
+      location = /workbench-org.js {
+        proxy_pass http://api:8080;
+      }
+
       location = /workbench {
         return 302 /workbench/tasks;
       }

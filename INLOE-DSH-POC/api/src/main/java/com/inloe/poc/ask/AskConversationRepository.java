@@ -24,7 +24,7 @@ public class AskConversationRepository {
     };
 
     private static final String CONVERSATION_COLUMNS = """
-            c.conversation_id, c.tenant_id, c.project_id, c.user_id, c.title, c.status,
+            c.conversation_id, c.tenant_id, c.project_id, c.org_id, c.user_id, c.title, c.status,
             c.last_message_at, c.created_at,
             (SELECT COUNT(*) FROM ask_message m WHERE m.conversation_id = c.conversation_id) AS message_count
             """;
@@ -51,7 +51,14 @@ public class AskConversationRepository {
             String status,
             Instant lastMessageAt,
             Instant createdAt,
-            int messageCount) {
+            int messageCount,
+            String orgId) {
+
+        public Conversation(String conversationId, String tenantId, String projectId, String userId,
+                String title, String status, Instant lastMessageAt, Instant createdAt, int messageCount) {
+            this(conversationId, tenantId, projectId, userId, title, status, lastMessageAt, createdAt,
+                    messageCount, null);
+        }
     }
 
     public record Message(
@@ -72,11 +79,17 @@ public class AskConversationRepository {
 
     public void insertConversation(String conversationId, String tenantId, String projectId,
             String userId, String title, Instant now) {
+        insertConversation(conversationId, tenantId, projectId, null, userId, title, now);
+    }
+
+    public void insertConversation(String conversationId, String tenantId, String projectId, String orgId,
+            String userId, String title, Instant now) {
         jdbc.update("""
                 INSERT INTO ask_conversation
-                  (conversation_id, tenant_id, project_id, user_id, title, status, last_message_at, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?)
-                """, conversationId, tenantId, projectId, userId, title, Timestamp.from(now),
+                  (conversation_id, tenant_id, project_id, org_id, user_id, title, status,
+                   last_message_at, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?)
+                """, conversationId, tenantId, projectId, orgId, userId, title, Timestamp.from(now),
                 Timestamp.from(now), Timestamp.from(now));
     }
 
@@ -212,7 +225,8 @@ public class AskConversationRepository {
                 rs.getString("status"),
                 instant(rs.getTimestamp("last_message_at")),
                 instant(rs.getTimestamp("created_at")),
-                rs.getInt("message_count"));
+                rs.getInt("message_count"),
+                rs.getString("org_id"));
     }
 
     private Message mapMessage(java.sql.ResultSet rs) throws java.sql.SQLException {

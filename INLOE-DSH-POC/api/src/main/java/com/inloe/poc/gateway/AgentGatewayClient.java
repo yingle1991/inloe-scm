@@ -47,11 +47,20 @@ public class AgentGatewayClient {
     }
 
     public Map<String, Object> createTask(ApiDtos.CreateTaskRequest request, String tenantId, String createdBy) {
+        return createTask(request, tenantId, createdBy, null);
+    }
+
+    /** orgId 进入网关任务与内部令牌，供数据工具按组织解析数仓凭证。 */
+    public Map<String, Object> createTask(ApiDtos.CreateTaskRequest request, String tenantId,
+            String createdBy, String orgId) {
         RestClient.RequestBodySpec spec = client.post()
                 .uri("/internal/agent/tasks")
                 .header("x-inloe-tenant", tenantId);
         if (createdBy != null) {
             spec = spec.header("x-inloe-creator", createdBy);
+        }
+        if (orgId != null && !orgId.isBlank()) {
+            spec = spec.header("x-inloe-org", orgId);
         }
         return spec.body(request).retrieve().body(Map.class);
     }

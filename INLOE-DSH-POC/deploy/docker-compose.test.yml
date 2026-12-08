@@ -40,6 +40,10 @@ services:
       - ../db/migrations/20261210_w4_annotation.sql:/docker-entrypoint-initdb.d/10-annotation.sql:ro
       - ../db/migrations/20261211_bid_domain.sql:/docker-entrypoint-initdb.d/11-bid-domain.sql:ro
       - ../db/migrations/20261212_bid_clause_index.sql:/docker-entrypoint-initdb.d/12-bid-clause-index.sql:ro
+      - ../db/migrations/20261213_org_permission.sql:/docker-entrypoint-initdb.d/13-org-permission.sql:ro
+      - ../db/migrations/20261214_data_credential.sql:/docker-entrypoint-initdb.d/14-data-credential.sql:ro
+      - ../db/migrations/20261215_bid_project_fields.sql:/docker-entrypoint-initdb.d/15-bid-project-fields.sql:ro
+      - ../db/migrations/20261216_bid_migration_map.sql:/docker-entrypoint-initdb.d/16-bid-migration-map.sql:ro
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-p${MYSQL_ROOT_PASSWORD:-inloe_poc}"]
       interval: 10s

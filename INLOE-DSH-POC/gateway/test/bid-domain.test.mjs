@@ -62,6 +62,7 @@ test('内部令牌：与 Java 同格式，角色按白名单最高等级决定',
 
   const token = mintBidToken({
     tenantId: TENANT,
+    orgId: 'org_a',
     projectId: 'project_001',
     taskId: 'task_1',
     role: 'admin',
@@ -78,6 +79,7 @@ test('内部令牌：与 Java 同格式，角色按白名单最高等级决定',
   const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
   assert.deepEqual(payload, {
     tenantId: TENANT,
+    orgId: 'org_a',
     projectId: 'project_001',
     taskId: 'task_1',
     role: 'admin',

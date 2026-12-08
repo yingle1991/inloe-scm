@@ -29,7 +29,7 @@ public class ApprovalController {
             @RequestParam(value = "projectId", required = false) String projectId,
             @RequestParam(value = "cursor", required = false) String cursor,
             @AuthenticationPrincipal PilotUserPrincipal user) {
-        return approvals.list(ApprovalQueryParser.parse(limit, projectId, cursor, user));
+        return approvals.list(ApprovalQueryParser.parse(limit, projectId, cursor, user), user);
     }
 
     @ExceptionHandler(ApprovalQueryParser.InvalidQueryException.class)

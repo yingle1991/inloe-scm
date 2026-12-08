@@ -22,23 +22,34 @@ public class PilotUserBootstrap implements ApplicationRunner {
     private final PilotAuthProperties props;
     private final AuthRepository repository;
     private final PasswordEncoder encoder;
+    private final com.inloe.poc.org.OrgRepository orgs;
 
-    public PilotUserBootstrap(PilotAuthProperties props, AuthRepository repository, PasswordEncoder encoder) {
+    public PilotUserBootstrap(PilotAuthProperties props, AuthRepository repository, PasswordEncoder encoder,
+            com.inloe.poc.org.OrgRepository orgs) {
         this.props = props;
         this.repository = repository;
         this.encoder = encoder;
+        this.orgs = orgs;
     }
 
     @Override
     public void run(ApplicationArguments args) {
         PilotAuthProperties.Bootstrap bootstrap = props.bootstrap();
+        String rootOrgId;
+        try {
+            rootOrgId = orgs.ensureRoot(props.bootstrap().tenantId());
+        } catch (RuntimeException e) {
+            log.warn("root org bootstrap failed for tenant {}: {}",
+                    props.bootstrap().tenantId(), e.getMessage());
+            rootOrgId = null;
+        }
         Set<String> usernames = new HashSet<>();
         create("ADMIN", bootstrap.adminUsername(), bootstrap.adminPassword(), bootstrap.adminDisplayName(),
-                bootstrap.projectId(), usernames);
+                bootstrap.projectId(), usernames, rootOrgId);
         create("SUBMITTER", bootstrap.submitterUsername(), bootstrap.submitterPassword(),
-                bootstrap.submitterDisplayName(), bootstrap.projectId(), usernames);
+                bootstrap.submitterDisplayName(), bootstrap.projectId(), usernames, rootOrgId);
         create("APPROVER", bootstrap.approverUsername(), bootstrap.approverPassword(),
-                bootstrap.approverDisplayName(), bootstrap.projectId(), usernames);
+                bootstrap.approverDisplayName(), bootstrap.projectId(), usernames, rootOrgId);
     }
 
     private void create(
@@ -47,7 +58,8 @@ public class PilotUserBootstrap implements ApplicationRunner {
             String password,
             String displayName,
             String projectId,
-            Set<String> usernames) {
+            Set<String> usernames,
+            String orgId) {
         if (password == null || password.isBlank()) {
             log.warn("pilot account {} not bootstrapped: password env is not set", username);
             return;
@@ -64,8 +76,9 @@ public class PilotUserBootstrap implements ApplicationRunner {
                 displayName.trim(),
                 props.bootstrap().tenantId(),
                 projectId,
-                role);
-        log.info("pilot account ready: {} ({})", name, role);
+                role,
+                orgId);
+        log.info("pilot account ready: {} ({}) org={}", name, role, orgId);
     }
 
     private static void validate(String role, String username, String password, String displayName) {

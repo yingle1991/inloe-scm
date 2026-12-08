@@ -49,7 +49,8 @@ public class BidToolDispatcher {
         try {
             validator.validate(spec, params);
             Map<String, Object> result = tool.execute(
-                    new BidToolContext(claims.tenantId(), claims.projectId(), claims.taskId(), claims.role()),
+                    new BidToolContext(claims.tenantId(), claims.orgId(), claims.projectId(),
+                            claims.taskId(), claims.role()),
                     params == null ? Map.of() : params);
             long elapsed = elapsedMs(start);
             audit(claims, spec, "OK", elapsed, null, params);

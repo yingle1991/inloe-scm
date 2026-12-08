@@ -51,6 +51,10 @@ public class BidProjectDetailTool implements BidTool {
         String projectId = requested == null ? BidDocumentListTool.requireProject(context) : requested;
         BidProject project = projects.find(context.tenantId(), projectId)
                 .orElseThrow(() -> BidToolException.projectNotFound(projectId));
+        if (context.orgId() != null && project.orgId() != null
+                && !context.orgId().equals(project.orgId())) {
+            throw BidToolException.projectNotFound(projectId);
+        }
 
         List<BidDocumentView> docs = documents.list(context.tenantId(), projectId, null, null, DOC_LIMIT);
         Map<String, Object> matrix = clauses.indexMatrix(context.tenantId(), projectId, false);

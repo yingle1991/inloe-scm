@@ -33,7 +33,7 @@ abstract class DataReadTool implements BidTool {
 
     @Override
     public Map<String, Object> execute(BidToolContext context, Map<String, Object> params) {
-        Map<String, Object> payload = client.callTool(context.tenantId(), mcpName, params);
+        Map<String, Object> payload = client.callTool(context.tenantId(), context.orgId(), mcpName, params);
         Map<String, Object> result = new LinkedHashMap<>(payload);
         result.put("source", "zc-mcp-gateway");
         return result;

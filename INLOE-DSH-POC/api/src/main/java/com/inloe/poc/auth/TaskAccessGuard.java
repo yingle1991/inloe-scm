@@ -1,20 +1,24 @@
 package com.inloe.poc.auth;
 
+import com.inloe.poc.org.OrgScopeService;
 import com.inloe.poc.persistence.TaskAccess;
 import com.inloe.poc.persistence.TaskPersistence;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Component;
 
 /**
- * 任务级授权：租户/项目边界在 Java 侧收紧，提交人与审批人职责分离。
+ * 任务级授权：租户作为企业边界，内部按所属组织（子树 + 例外授权）判定可见性；
+ * 提交人与审批人职责分离保持不变。
  */
 @Component
 public class TaskAccessGuard {
 
     private final TaskPersistence persistence;
+    private final OrgScopeService orgScope;
 
-    public TaskAccessGuard(TaskPersistence persistence) {
+    public TaskAccessGuard(TaskPersistence persistence, OrgScopeService orgScope) {
         this.persistence = persistence;
+        this.orgScope = orgScope;
     }
 
     public TaskAccess requireView(String taskId, PilotUserPrincipal user) {
@@ -25,7 +29,7 @@ public class TaskAccessGuard {
         if (!user.tenantId().equals(access.tenantId())) {
             deny();
         }
-        if (!isAdmin(user) && (user.projectId() == null || !user.projectId().equals(access.projectId()))) {
+        if (!isAdmin(user) && !orgScope.canSeeData(user, access.orgId())) {
             deny();
         }
         return access;
@@ -38,7 +42,7 @@ public class TaskAccessGuard {
         if (!user.tenantId().equals(tenantId)) {
             deny();
         }
-        if (!isAdmin(user) && (user.projectId() == null || !user.projectId().equals(projectId))) {
+        if (!isAdmin(user) && orgScope.primaryOrgId(user) == null) {
             deny();
         }
     }

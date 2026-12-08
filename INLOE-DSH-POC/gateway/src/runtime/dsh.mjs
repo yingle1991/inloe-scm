@@ -365,6 +365,7 @@ export class DshRuntime {
     env.INLOE_BID_API_BASE_URL = this.bidApiBaseUrl;
     env.INLOE_BID_TOKEN = mintBidToken({
       tenantId: task.tenantId ?? 'default',
+      orgId: task.orgId ?? undefined,
       projectId: task.projectId,
       taskId: task.taskId,
       role,

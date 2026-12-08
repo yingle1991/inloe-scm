@@ -15,7 +15,13 @@ public record BidProject(
         LocalDateTime deadline,
         String stage,
         String note,
-        LocalDateTime createdAt) {
+        LocalDateTime createdAt,
+        String orgId) {
+
+    public BidProject(String projectId, String tenantId, String name, String code, String buyer,
+            String bidderRole, LocalDateTime deadline, String stage, String note, LocalDateTime createdAt) {
+        this(projectId, tenantId, name, code, buyer, bidderRole, deadline, stage, note, createdAt, null);
+    }
 
     public Map<String, Object> toMap() {
         Map<String, Object> map = new LinkedHashMap<>();

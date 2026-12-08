@@ -39,16 +39,25 @@ public class AskService {
     private final AskRateLimiter rateLimiter;
     private final AskProperties properties;
     private final TaskPersistence persistence;
+    private final com.inloe.poc.org.OrgScopeService orgScope;
 
     public AskService(AgentGatewayClient gateway, AskConversationRepository repository,
             AskCitationVerifier verifier, AskRateLimiter rateLimiter, AskProperties properties,
             TaskPersistence persistence) {
+        this(gateway, repository, verifier, rateLimiter, properties, persistence, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public AskService(AgentGatewayClient gateway, AskConversationRepository repository,
+            AskCitationVerifier verifier, AskRateLimiter rateLimiter, AskProperties properties,
+            TaskPersistence persistence, com.inloe.poc.org.OrgScopeService orgScope) {
         this.gateway = gateway;
         this.repository = repository;
         this.verifier = verifier;
         this.rateLimiter = rateLimiter;
         this.properties = properties;
         this.persistence = persistence;
+        this.orgScope = orgScope;
     }
 
     public List<AskDtos.ConversationView> list(PilotUserPrincipal user, int limit) {
@@ -68,8 +77,14 @@ public class AskService {
                         .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT,
                                 "当前账号未绑定项目，无法创建问数会话"));
         String cleanTitle = title == null || title.isBlank() ? DEFAULT_TITLE : title.trim();
-        repository.insertConversation(conversationId, user.tenantId(), projectId,
-                user.userId(), cleanTitle, Instant.now());
+        String orgId = orgScope == null ? user.orgId() : orgScope.primaryOrgId(user);
+        if (orgId == null) {
+            repository.insertConversation(conversationId, user.tenantId(), projectId,
+                    user.userId(), cleanTitle, Instant.now());
+        } else {
+            repository.insertConversation(conversationId, user.tenantId(), projectId, orgId,
+                    user.userId(), cleanTitle, Instant.now());
+        }
         AskConversationRepository.Conversation conversation = repository
                 .findConversation(user.tenantId(), user.userId(), conversationId)
                 .orElseThrow(() -> new IllegalStateException("会话创建后读取失败"));
@@ -130,9 +145,14 @@ public class AskService {
                 new ApiDtos.CreateTaskRequest.Input(null, question, null, history),
                 new ApiDtos.CreateTaskRequest.Context("project", false, null,
                         null, null, null, null, null, null));
+        String orgId = conversation.orgId() != null && !conversation.orgId().isBlank()
+                ? conversation.orgId()
+                : (orgScope == null ? user.orgId() : orgScope.primaryOrgId(user));
         Map<String, Object> response;
         try {
-            response = gateway.createTask(request, user.tenantId(), user.userId());
+            response = orgId == null
+                    ? gateway.createTask(request, user.tenantId(), user.userId())
+                    : gateway.createTask(request, user.tenantId(), user.userId(), orgId);
         } catch (RuntimeException e) {
             repository.failAssistant(assistantMessageId, "GW_UNREACHABLE",
                     List.of("问数服务暂时不可用，请稍后重试"));

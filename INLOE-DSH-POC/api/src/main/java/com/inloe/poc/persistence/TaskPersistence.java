@@ -10,7 +10,16 @@ import java.util.Optional;
  */
 public interface TaskPersistence {
 
-    void recordTask(ApiDtos.CreateTaskRequest request, Map<String, Object> gatewayResponse, String createdBy);
+    default void recordTask(ApiDtos.CreateTaskRequest request, Map<String, Object> gatewayResponse,
+            String createdBy) {
+        recordTask(request, gatewayResponse, createdBy, null);
+    }
+
+    void recordTask(ApiDtos.CreateTaskRequest request, Map<String, Object> gatewayResponse,
+            String createdBy, String orgId);
+
+    /** 审批待办只带任务 ID，需回查组织做数据范围过滤。 */
+    Map<String, String> taskOrgIds(java.util.Collection<String> taskIds);
 
     Optional<TaskAccess> findTaskAccess(String taskId);
 

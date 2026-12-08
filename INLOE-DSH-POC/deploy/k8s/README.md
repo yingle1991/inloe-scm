@@ -48,6 +48,8 @@ DOCKERFILE
 
 镜像推送到集群可拉取的仓库后，把三个 `image:` 字段替换为实际地址并重新打标签。
 
+> 网关镜像必须包含 dshWatchdogMain 的 PID-1 修复。容器里网关自身是 PID 1，旧版看门狗会把 `ppid===1` 当成父进程已死，DSH 子进程登记后约 1s 被 SIGKILL，任务以 `GW_DSH_PROCESS_EXITED` 失败。
+
 ## 三、创建 Secret（口令不进仓库）
 
 ```bash

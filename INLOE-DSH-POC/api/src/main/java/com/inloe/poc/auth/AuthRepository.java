@@ -85,7 +85,7 @@ public class AuthRepository {
                   password_hash = VALUES(password_hash),
                   display_name = VALUES(display_name),
                   tenant_id = VALUES(tenant_id),
-                  project_id = VALUES(project_id),
+                  project_id = COALESCE(VALUES(project_id), project_id),
                   role = VALUES(role),
                   status = 'ACTIVE'
                 """,

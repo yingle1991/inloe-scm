@@ -12,7 +12,8 @@ const RESULT_KEYS = [
 ];
 
 export function salvageSubmittedResult(message) {
-  const text = String(message ?? '');
+  // DSH 有的版本把报错文本再转义一层，参数前会出现字面 \n；先还原再判断
+  const text = String(message ?? '').replace(/\\n/g, '\n');
   const marker = text.indexOf('Received arguments:');
   if (marker < 0) return null;
   const args = text.slice(marker + 'Received arguments:'.length).trim();

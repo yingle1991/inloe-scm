@@ -65,30 +65,39 @@ public class WorkbenchController {
 
     private static final String STYLE = """
             :root { color-scheme: light;
-              --bg:#F4F6FB; --card:#FFFFFF; --line:#E5EAF3; --line2:#EDF1F7;
-              --ink:#0F1A2B; --ink2:#54657F; --ink3:#8895AA;
-              --brand:#1F5AE0; --brandsoft:#EAF0FF;
+              --bg:#F5F7FB; --card:#FFFFFF; --line:#E4E9F2; --line2:#EDF1F7;
+              --ink:#0F172A; --ink2:#475569; --ink3:#64748B;
+              --brand:#2563EB; --brand-strong:#1D4ED8; --brandsoft:#EFF4FF;
               --teal:#0E9484; --tealsoft:#E3F6F2;
               --amber:#A96A0B; --ambersoft:#FDF3E1;
               --red:#C4382D; --redsoft:#FCEAE8;
               --grays:#EEF1F6; --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
-              --shadow:0 1px 2px rgba(16,32,58,.05), 0 6px 18px rgba(16,32,58,.045);
+              --shadow:0 1px 2px rgba(15,23,42,.05), 0 8px 24px rgba(15,23,42,.05);
+              --ring:0 0 0 3px rgba(37,99,235,.18);
             }
             * { box-sizing: border-box; }
             body { margin: 0; background: var(--bg); color: var(--ink);
-              font-family: "PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",system-ui,-apple-system,"Segoe UI",sans-serif;
-              font-size: 13px; line-height: 1.55; -webkit-font-smoothing: antialiased; }
+              font-family: "Inter","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",system-ui,-apple-system,"Segoe UI",sans-serif;
+              font-size: 13px; line-height: 1.55; -webkit-font-smoothing: antialiased;
+              font-feature-settings: "tnum" 1, "cv11" 1; }
             a { color: inherit; text-decoration: none; }
+            :where(a,button,input,select,textarea,summary,[tabindex]):focus-visible { outline: 2px solid var(--brand);
+              outline-offset: 2px; border-radius: 6px; }
+            :where(button,a[href],label.check,summary,select) { cursor: pointer; }
+            @media (prefers-reduced-motion: reduce) {
+              *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important;
+                transition-duration: .01ms !important; scroll-behavior: auto !important; }
+            }
             ::-webkit-scrollbar { width: 9px; height: 9px; }
             ::-webkit-scrollbar-thumb { background: #CBD4E2; border-radius: 9px; }
             .app { display: flex; height: 100vh; overflow: hidden; }
-            .sb { width: 238px; flex: 0 0 238px; background: #fff; border-right: 1px solid var(--line);
+            .sb { width: 248px; flex: 0 0 248px; background: #fff; border-right: 1px solid var(--line);
               display: flex; flex-direction: column; overflow: hidden; }
-            .sb-brand { display: flex; gap: 10px; align-items: center; padding: 17px 18px 13px; }
+            .sb-brand { display: flex; gap: 10px; align-items: center; padding: 18px 18px 14px; }
             .logo { width: 34px; height: 34px; border-radius: 10px; flex: 0 0 34px;
               background: linear-gradient(140deg,#4C86F5,#1238A6); color: #fff; display: flex; align-items: center;
               justify-content: center; font-weight: 700; font-size: 12.5px; letter-spacing: .5px;
-              box-shadow: 0 4px 14px rgba(31,90,224,.28); }
+              box-shadow: 0 4px 14px rgba(37,99,235,.26); }
             .sb-brand b { color: var(--ink); font-size: 14px; letter-spacing: .7px; display: block; line-height: 1.2; }
             .sb-brand span { font-size: 10.5px; color: var(--ink3); display: block; margin-top: 2px; }
             .sb-proj { padding: 0 14px 14px; }
@@ -97,61 +106,68 @@ public class WorkbenchController {
               border-radius: 9px; padding: 8px 10px; font-size: 11.5px; line-height: 1.4; display: block; word-break: break-all; }
             .role { font-size: 10.5px; color: var(--ink3); margin-top: 6px; padding-left: 4px; }
             .sb nav { flex: 1; overflow-y: auto; padding: 4px 10px 20px; }
-            .grp { font-size: 10px; color: #9BA9BD; letter-spacing: 1.2px; padding: 12px 8px 5px; }
-            .nav-item { display: flex; align-items: center; gap: 9px; padding: 7px 10px; border-radius: 7px;
-              font-size: 12.5px; color: #4E5E77; margin-bottom: 1px; position: relative; }
+            .grp { font-size: 10px; color: #94A3B8; letter-spacing: 1.2px; padding: 12px 8px 5px; }
+            .nav-item { display: flex; align-items: center; gap: 9px; padding: 8px 10px; border-radius: 8px;
+              font-size: 12.5px; color: #475569; margin-bottom: 2px; position: relative;
+              transition: background-color .16s ease, color .16s ease; }
             .nav-item:hover { background: #F3F7FE; color: var(--ink); }
-            .nav-item.on { background: #EAF0FF; color: #17418F; font-weight: 500; }
-            .nav-item.on:before { content: ""; position: absolute; left: -10px; top: 6px; bottom: 6px; width: 3px;
+            .nav-item.on { background: var(--brandsoft); color: #17418F; font-weight: 500; }
+            .nav-item.on:before { content: ""; position: absolute; left: -10px; top: 7px; bottom: 7px; width: 3px;
               border-radius: 0 3px 3px 0; background: var(--brand); }
-            .nav-item i { font-style: normal; width: 15px; text-align: center; font-size: 12px; opacity: .8; flex: 0 0 15px; }
-            .nav-item.on i { opacity: 1; color: var(--brand); }
+            .nav-item .ni { width: 16px; height: 16px; flex: 0 0 16px; opacity: .72; }
+            .nav-item.on .ni { opacity: 1; color: var(--brand); }
             .sb-foot { border-top: 1px solid var(--line); padding: 10px 18px; font-size: 10.5px; color: var(--ink3);
               display: flex; justify-content: space-between; }
             .main { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
-            .topbar { height: 52px; flex: 0 0 52px; background: #fff; border-bottom: 1px solid var(--line);
+            .topbar { height: 54px; flex: 0 0 54px; background: #fff; border-bottom: 1px solid var(--line);
               display: flex; align-items: center; gap: 14px; padding: 0 20px; }
             .crumb { font-size: 12px; color: var(--ink3); display: flex; align-items: center; gap: 7px; }
             .crumb b { color: var(--ink); font-weight: 600; font-size: 13px; }
             .crumb .sep { color: #C6CEDD; }
             .tb-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
             .pillbtn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: #fff;
-              border-radius: 7px; padding: 5px 10px; font-size: 12px; color: var(--ink2); font-family: inherit; cursor: pointer; }
-            .pillbtn:hover { border-color: #C9D6EA; color: var(--ink); }
+              border-radius: 8px; padding: 5px 10px; font-size: 12px; color: var(--ink2); font-family: inherit; cursor: pointer;
+              transition: border-color .16s ease, color .16s ease, background-color .16s ease; }
+            .pillbtn:hover { border-color: #C9D6EA; color: var(--ink); background: #FAFCFF; }
             .pillbtn .dot { width: 6px; height: 6px; border-radius: 50%; background: #17A673;
               box-shadow: 0 0 0 3px rgba(23,166,115,.14); }
-            .avatar { width: 28px; height: 28px; border-radius: 50%; background: #DCE6F8; color: #2A4A8C;
-              display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600; }
+            .avatar { width: 28px; height: 28px; border-radius: 50%; background: linear-gradient(140deg,#DCE6F8,#C8D9F5); color: #2A4A8C;
+              display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600;
+              border: 1px solid #D5E1F5; }
             .topbar form { margin: 0; }
-            .viewport { flex: 1; overflow-y: auto; padding: 18px 20px 40px; }
-            .page-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
-            .page-head h1 { margin: 0; font-size: 17px; letter-spacing: .2px; }
-            .page-head .sub { margin: 3px 0 0; color: var(--ink2); font-size: 12px; max-width: 860px; }
+            .viewport { flex: 1; overflow-y: auto; padding: 20px 22px 40px; }
+            .page-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 16px; }
+            .page-head h1 { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -.2px; }
+            .page-head .sub { margin: 4px 0 0; color: var(--ink2); font-size: 12px; max-width: 860px; line-height: 1.65; }
             .page-head .right { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
             .stack { display: flex; flex-direction: column; gap: 12px; }
-            .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); }
+            .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); }
             .card-h { display: flex; align-items: center; gap: 8px; padding: 11px 14px; border-bottom: 1px solid var(--line2); flex-wrap: wrap; }
             .card-h h2 { margin: 0; font-size: 13px; font-weight: 600; }
             .card-h .hint { font-size: 11px; color: var(--ink3); font-weight: 400; margin: 0; }
             .card-h .acts { margin-left: auto; display: flex; gap: 6px; align-items: center; }
             .card-b { padding: 14px; }
             .card-b.tight { padding: 0; }
-            .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 18px; }
+            .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 20px; }
             label { display: block; font-size: 12px; color: var(--ink2); margin-bottom: 5px; }
-            input[type=text], input[type=file], input[type=date], select, textarea { width: 100%; border: 1px solid #D6DEEB;
-              border-radius: 7px; padding: 7px 10px; font-size: 12.5px; color: var(--ink); background: #fff; outline: none; font-family: inherit; }
-            input[type=text]:focus, input[type=date]:focus, select:focus, textarea:focus { border-color: var(--brand);
-              box-shadow: 0 0 0 3px rgba(31,90,224,.12); }
+            input[type=text], input[type=password], input[type=file], input[type=date], input[type=url], select, textarea { width: 100%; border: 1px solid #D6DEEB;
+              border-radius: 8px; padding: 7px 10px; font-size: 12.5px; color: var(--ink); background: #fff; outline: none; font-family: inherit;
+              transition: border-color .16s ease, box-shadow .16s ease; }
+            input[type=text]:focus, input[type=password]:focus, input[type=date]:focus, select:focus, textarea:focus { border-color: var(--brand);
+              box-shadow: var(--ring); }
             input:disabled { background: #F6F9FE; color: var(--ink2); }
             textarea { min-height: 70px; resize: vertical; }
             .check { display: flex; align-items: center; gap: 8px; margin-top: 23px; font-size: 12.5px; color: var(--ink2); }
+            .grid > .check { margin-top: 0; }
+            .grid > div:has(.check) .check + .check { margin-top: 8px; }
             .check input { width: 15px; height: 15px; accent-color: var(--brand); }
             .btn { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); background: #fff;
-              border-radius: 7px; padding: 5px 11px; font-size: 12px; color: var(--ink2); cursor: pointer;
-              font-family: inherit; white-space: nowrap; }
-            .btn:hover { border-color: #C9D6EA; color: var(--ink); }
-            .btn.primary { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 500; }
-            .btn.primary:hover { background: #1A4FCC; color: #fff; }
+              border-radius: 8px; padding: 5px 11px; font-size: 12px; color: var(--ink2); cursor: pointer;
+              font-family: inherit; white-space: nowrap; transition: border-color .16s ease, color .16s ease, background-color .16s ease, box-shadow .16s ease; }
+            .btn:hover { border-color: #C9D6EA; color: var(--ink); background: #FAFCFF; }
+            .btn.primary { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 500;
+              box-shadow: 0 1px 2px rgba(37,99,235,.28), 0 6px 14px rgba(37,99,235,.16); }
+            .btn.primary:hover { background: var(--brand-strong); border-color: var(--brand-strong); color: #fff; }
             .btn.ghost { background: transparent; border-color: transparent; color: var(--brand); }
             .btn.ghost:hover { background: var(--brandsoft); }
             .btn.danger { color: var(--red); border-color: #EFC9C5; }
@@ -180,9 +196,10 @@ public class WorkbenchController {
             td:first-child { white-space: nowrap; }
             td a { color: #17418F; font-weight: 500; }
             td a:hover { text-decoration: underline; }
-            .empty { color: var(--ink3); text-align: center; padding: 22px 0; }
-            .badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; border-radius: 5px;
-              padding: 1px 7px; line-height: 18px; white-space: nowrap; border: 1px solid transparent; }
+            .empty { color: var(--ink3); text-align: center; padding: 26px 0; }
+            .badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; border-radius: 6px;
+              padding: 1px 7px; line-height: 18px; white-space: nowrap; border: 1px solid transparent;
+              font-variant-numeric: tabular-nums; }
             .badge.ok { background: #E4F6EF; color: #0B7A56; border-color: #C7EBDF; }
             .badge.warn { background: var(--ambersoft); color: var(--amber); border-color: #F4E2C2; }
             .badge.bad { background: var(--redsoft); color: var(--red); border-color: #F4CFCA; }
@@ -201,7 +218,8 @@ public class WorkbenchController {
             .approval { border: 1px solid var(--line); border-radius: 9px; padding: 13px 14px; margin-top: 10px; background: #FBFCFE; }
             .approval p { margin: 6px 0; font-size: 12px; }
             .tag { display: inline-block; background: var(--grays); color: #5F6E86; border: 1px solid #E1E7F0;
-              border-radius: 4px; padding: 0 6px; font-size: 11px; line-height: 17px; }
+              border-radius: 5px; padding: 0 6px; font-size: 11px; line-height: 17px; white-space: nowrap; }
+            .tag + .hint, td b + .hint { display: block; }
             .analysis { display: grid; gap: 16px; }
             .analysis-summary { margin: 0; padding: 12px 14px; border-left: 3px solid var(--brand); border-radius: 8px;
               background: #F6F9FF; font-size: 12.5px; line-height: 1.7; }
@@ -221,14 +239,18 @@ public class WorkbenchController {
             pre { background: #F8FAFD; border: 1px solid var(--line2); border-radius: 8px; padding: 12px; overflow: auto;
               font-family: var(--mono); font-size: 11.5px; line-height: 1.55; color: #3E5573; white-space: pre-wrap; word-break: break-word; }
             .inline-form { display: inline; }
-            .metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
-            .metric { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 13px 15px;
-              box-shadow: var(--shadow); }
+            .metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+            .metric { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px;
+              box-shadow: var(--shadow); position: relative; overflow: hidden; }
+            .metric:before { content: ""; position: absolute; left: 0; top: 14px; bottom: 14px; width: 3px;
+              border-radius: 0 3px 3px 0; background: linear-gradient(180deg,#60A5FA,#2563EB); opacity: .8; }
             .metric .k { font-size: 11px; color: var(--ink3); }
-            .metric .v { font-size: 24px; font-weight: 600; letter-spacing: -.4px; margin: 3px 0 1px; }
+            .metric .v { font-size: 26px; font-weight: 650; letter-spacing: -.6px; margin: 3px 0 1px;
+              font-variant-numeric: tabular-nums; }
             .metric .d { font-size: 11px; color: var(--ink3); }
-            .tabs { display: flex; gap: 4px; flex-wrap: wrap; margin: 0 0 14px; border-bottom: 1px solid var(--line); }
-            .tab { padding: 7px 12px 9px; font-size: 12.5px; color: var(--ink2); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+            .tabs { display: flex; gap: 4px; flex-wrap: wrap; margin: 0 0 16px; border-bottom: 1px solid var(--line); }
+            .tab { padding: 8px 13px 10px; font-size: 12.5px; color: var(--ink2); border-bottom: 2px solid transparent; margin-bottom: -1px;
+              transition: color .16s ease, border-color .16s ease; }
             .tab:hover { color: var(--ink); }
             .tab.on { color: var(--brand); border-bottom-color: var(--brand); font-weight: 500; }
             .matrix-table td, .matrix-table th { text-align: center; }
@@ -243,12 +265,45 @@ public class WorkbenchController {
             .pager { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 14px; }
             .pager .hint { margin: 0; }
             .audit-detail { margin: 0; max-height: 160px; }
-            @media (max-width: 900px) {
-              .sb { width: 200px; flex-basis: 200px; }
-              .grid { grid-template-columns: 1fr; }
+            .audit-actor { display: inline-block; max-width: 180px; overflow: hidden; text-overflow: ellipsis;
+              white-space: nowrap; vertical-align: bottom; color: var(--ink2); font-variant-numeric: tabular-nums; }
+            @media (max-width: 1080px) {
+              .grid { grid-template-columns: minmax(0, 1fr); }
               .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+              .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            }
+            @media (max-width: 920px) {
+              .app { flex-direction: column; height: auto; min-height: 100vh; overflow: visible; }
+              .sb { width: 100%; flex: 0 0 auto; flex-direction: row; align-items: center;
+                border-right: 0; border-bottom: 1px solid var(--line); overflow: hidden; }
+              .sb-brand { padding: 8px 12px; gap: 8px; }
+              .sb-brand span { display: none; }
+              .logo { width: 30px; height: 30px; flex-basis: 30px; border-radius: 9px; }
+              .sb-proj, .sb-foot { display: none; }
+              .sb nav { display: flex; align-items: center; gap: 2px; padding: 0 8px; overflow-x: auto; }
+              .grp { display: none; }
+              .nav-item { white-space: nowrap; padding: 7px 10px; margin: 0; }
+              .nav-item.on:before { display: none; }
+              .main { overflow: visible; min-height: 0; }
+              .topbar { position: sticky; top: 0; z-index: 30; height: 50px; flex: 0 0 50px; padding: 0 12px; }
+              .viewport { overflow: visible; padding: 14px 14px 84px; }
+              .page-head { flex-direction: column; }
+              .page-head .right { margin-left: 0; }
+              .ask-panel { left: 8px; right: 8px; width: auto; bottom: 74px; height: min(620px, calc(100dvh - 110px)); }
+              .ask-fab { right: 14px; bottom: 14px; padding: 10px 16px; }
+              .table-wrap > table { min-width: 640px; }
+            }
+            @media (max-width: 640px) {
               .filters { grid-template-columns: 1fr; }
-              th:nth-child(3), td:nth-child(3) { display: none; }
+              .tb-right > .pillbtn:first-child { display: none; }
+              .crumb { font-size: 11.5px; }
+              .page-head h1 { font-size: 17px; }
+              .viewport { padding: 12px 10px 84px; }
+              .card-h { padding-left: 12px; padding-right: 12px; }
+              .card-b { padding: 12px; }
+              .metric .v { font-size: 22px; }
+              table { font-size: 11.5px; }
+              th, td { padding: 8px 10px; }
             }
             """;
 
@@ -283,7 +338,7 @@ public class WorkbenchController {
         this.dataCredentials = dataCredentials;
     }
 
-    @GetMapping("/")
+    @GetMapping({"/", "/workbench/tasks"})
     public ResponseEntity<String> index(
             @RequestParam(value = "page", required = false) Integer page,
             @RequestParam(value = "size", required = false) Integer size,
@@ -319,7 +374,7 @@ public class WorkbenchController {
                     <h1>任务看板</h1>
                     <p class="sub">提交招标文件并跟踪智能分析进度。提交人仅看到自己创建的任务；审批人看到本项目任务；管理员看到本租户任务。</p>
                   </div>
-                  <div class="right"><a class="btn" href="/">刷新列表</a></div>
+                  <div class="right"><a class="btn" href="/workbench/tasks">刷新列表</a></div>
                 </div>
                 __BANNERS__
                 __QUERY_ERROR__
@@ -689,7 +744,7 @@ public class WorkbenchController {
             @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
         if (!"ADMIN".equals(user.role())) {
             redirect.addFlashAttribute("error", "模型设置仅管理员可维护。");
-            return "redirect:/";
+            return "redirect:/workbench/tasks";
         }
         try {
             String providerId = trimToNull(form.get("providerId"));
@@ -726,7 +781,7 @@ public class WorkbenchController {
             @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
         if (!"ADMIN".equals(user.role())) {
             redirect.addFlashAttribute("error", "企业数据配置仅管理员可维护。");
-            return "redirect:/";
+            return "redirect:/workbench/tasks";
         }
         try {
             Map<String, Object> view = dataCredentials.save(user.tenantId(), user.userId(),
@@ -753,7 +808,7 @@ public class WorkbenchController {
             @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
         if (!"ADMIN".equals(user.role())) {
             redirect.addFlashAttribute("error", "模型设置仅管理员可维护。");
-            return "redirect:/";
+            return "redirect:/workbench/tasks";
         }
         try {
             modelProviders.setDefault(user.tenantId(), providerId);
@@ -770,7 +825,7 @@ public class WorkbenchController {
             @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
         if (!"ADMIN".equals(user.role())) {
             redirect.addFlashAttribute("error", "模型设置仅管理员可维护。");
-            return "redirect:/";
+            return "redirect:/workbench/tasks";
         }
         try {
             modelProviders.delete(user.tenantId(), providerId);
@@ -787,7 +842,7 @@ public class WorkbenchController {
             @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
         if (!"ADMIN".equals(user.role())) {
             redirect.addFlashAttribute("error", "模型设置仅管理员可维护。");
-            return "redirect:/";
+            return "redirect:/workbench/tasks";
         }
         try {
             Map<String, Object> result = modelProviderTester.test(user.tenantId(),
@@ -867,6 +922,43 @@ public class WorkbenchController {
         }
     }
 
+    static String formatTimeSeconds(Object value) {
+        String text = str(value);
+        if (text.isEmpty()) {
+            return "-";
+        }
+        java.time.format.DateTimeFormatter fmt =
+                java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+        try {
+            return java.time.Instant.parse(text)
+                    .atZone(java.time.ZoneId.systemDefault())
+                    .format(fmt);
+        } catch (RuntimeException e) {
+            try {
+                return java.time.LocalDateTime.parse(text).format(fmt);
+            } catch (RuntimeException ignored) {
+                try {
+                    return java.time.Instant.ofEpochMilli(Long.parseLong(text))
+                            .atZone(java.time.ZoneId.systemDefault())
+                            .format(fmt);
+                } catch (RuntimeException ignoredToo) {
+                    return text;
+                }
+            }
+        }
+    }
+
+    private static String taskTypeLabel(String type) {
+        if (type == null || type.isBlank()) {
+            return "—";
+        }
+        return switch (type) {
+            case "BID_DOCUMENT_ANALYSIS", "bid-document-analysis" -> "招标文件分析";
+            case "BID_DOMAIN_REVIEW", "bid-domain-review" -> "招采域复核";
+            case "BID_ASK", "bid-ask" -> "招采问数";
+            default -> type;
+        };
+    }
     private static String joinModels(Object models) {
         if (!(models instanceof List<?> list)) {
             return "";
@@ -923,7 +1015,7 @@ public class WorkbenchController {
             return "redirect:/workbench/tasks/" + safeTaskId(String.valueOf(response.get("taskId")));
         } catch (Exception e) {
             redirect.addFlashAttribute("error", message(e));
-            return "redirect:/";
+            return "redirect:/workbench/tasks";
         }
     }
 
@@ -950,7 +1042,7 @@ public class WorkbenchController {
                     <p class="sub">项目 __TASK_PROJECT__ · 类型 __TASK_TYPE__</p>
                   </div>
                   <div class="right">
-                    <a class="btn" href="/">返回看板</a>
+                    <a class="btn" href="/workbench/tasks">返回看板</a>
                     __RETRY_FORM__
                     __CANCEL_FORM__
                   </div>
@@ -998,7 +1090,7 @@ public class WorkbenchController {
                         "__STATE_RAW__", esc(str(snapshot.get("state"))),
                         "__STATE_CLASS__", stateClass(str(snapshot.get("state"))),
                         "__STATE__", esc(stateLabel(str(snapshot.get("state")))),
-                        "__TASK_TYPE__", esc(str(snapshot.get("taskType"))),
+                        "__TASK_TYPE__", esc(taskTypeLabel(str(snapshot.get("taskType")))),
                         "__ACTIVITY__", esc(activityText(snapshot)),
                         "__APPROVAL_REQUIRED__", Boolean.TRUE.equals(snapshot.get("approvalRequired")) ? "是" : "否",
                         "__TOOL_CALLS__", esc(str(snapshot.get("toolCallCount"))),
@@ -1088,13 +1180,13 @@ public class WorkbenchController {
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     public String tooLarge(RedirectAttributes redirect) {
         redirect.addFlashAttribute("error", "文件过大，单文件上限 10MB");
-        return "redirect:/";
+        return "redirect:/workbench/tasks";
     }
 
     private static String taskFilters(
             PilotUserPrincipal user, String state, int size, String projectId) {
         StringBuilder sb = new StringBuilder(
-                "<form class=\"filters\" method=\"get\" action=\"/\">");
+                "<form class=\"filters\" method=\"get\" action=\"/workbench/tasks\">");
         sb.append("<div><label for=\"state\">状态</label><select id=\"state\" name=\"state\">")
                 .append("<option value=\"\">全部状态</option>");
         for (String candidate : STATE_ORDER) {
@@ -1121,7 +1213,7 @@ public class WorkbenchController {
         }
         sb.append("</select></div>");
         sb.append("<div class=\"filter-actions\"><button class=\"btn primary small\" type=\"submit\">筛选</button>")
-                .append("<a class=\"btn secondary small\" href=\"/\">重置</a></div>");
+                .append("<a class=\"btn secondary small\" href=\"/workbench/tasks\">重置</a></div>");
         sb.append("</form>");
         return sb.toString();
     }
@@ -1149,7 +1241,7 @@ public class WorkbenchController {
     }
 
     private static String boardUrl(int page, int size, String state, String projectId) {
-        StringBuilder url = new StringBuilder("/?page=").append(page).append("&size=").append(size);
+        StringBuilder url = new StringBuilder("/workbench/tasks?page=").append(page).append("&size=").append(size);
         if (state != null) {
             url.append("&state=").append(UriUtils.encodeQueryParam(state, StandardCharsets.UTF_8));
         }
@@ -1220,7 +1312,7 @@ public class WorkbenchController {
                     .append("</span></td><td>")
                     .append(esc(str(item.get("reason"))))
                     .append("</td><td>")
-                    .append(esc(str(item.get("requestedAt"))))
+                    .append(esc(formatTimeSeconds(item.get("requestedAt"))))
                     .append("</td><td>")
                     .append(esc(str(item.get("waitingMinutes"))))
                     .append(" 分钟</td><td><a class=\"btn secondary small\" href=\"/workbench/tasks/")
@@ -1291,10 +1383,12 @@ public class WorkbenchController {
         StringBuilder sb = new StringBuilder();
         for (AuditEntry entry : items) {
             sb.append("<tr><td>")
-                    .append(esc(entry.at() == null ? "" : entry.at().toString()))
-                    .append("</td><td>")
+                    .append(esc(entry.at() == null ? "" : formatTimeSeconds(entry.at())))
+                    .append("</td><td><span class=\"audit-actor\" title=\"")
                     .append(esc(entry.actor()))
-                    .append(" <span class=\"tag\">")
+                    .append("\">")
+                    .append(esc(entry.actor()))
+                    .append("</span> <span class=\"tag\">")
                     .append(esc(entry.actorType()))
                     .append("</span></td><td>")
                     .append(esc(entry.action()))
@@ -1368,24 +1462,45 @@ public class WorkbenchController {
 
     private static String nav(PilotUserPrincipal user, String active) {
         StringBuilder sb = new StringBuilder("<div class=\"grp\">项目与投标</div>");
-        sb.append(navItem("/", "◉", "任务看板", "tasks", active));
-        sb.append(navItem("/workbench/bid", "◧", "招采工作台", "bid", active));
+        sb.append(navItem("/workbench/tasks", "tasks", "任务看板", active));
+        sb.append(navItem("/workbench/bid", "bid", "招采工作台", active));
         if ("APPROVER".equals(user.role()) || "ADMIN".equals(user.role())) {
             sb.append("<div class=\"grp\">评审与风险</div>");
-            sb.append(navItem("/workbench/approvals", "◇", "审批待办", "approvals", active));
+            sb.append(navItem("/workbench/approvals", "approvals", "审批待办", active));
         }
         if ("ADMIN".equals(user.role())) {
             sb.append("<div class=\"grp\">平台治理</div>");
-            sb.append(navItem("/workbench/audit", "▦", "审计日志", "audit", active));
-            sb.append(navItem("/workbench/settings/models", "◈", "模型设置", "models", active));
+            sb.append(navItem("/workbench/audit", "audit", "审计日志", active));
+            sb.append(navItem("/workbench/settings/models", "models", "模型设置", active));
         }
         return sb.toString();
     }
 
-    private static String navItem(String href, String icon, String label, String key, String active) {
-        boolean on = key.equals(active);
-        return "<a class=\"nav-item" + (on ? " on" : "") + "\" href=\"" + esc(href) + "\">"
-                + "<i>" + icon + "</i>" + esc(label) + "</a>";
+    private static String navItem(String href, String icon, String label, String active) {
+        boolean on = icon.equals(active);
+        return "<a class=\"nav-item" + (on ? " on" : "") + "\" href=\"" + esc(href) + "\""
+                + (on ? " aria-current=\"page\"" : "") + ">"
+                + icon(icon) + esc(label) + "</a>";
+    }
+
+    /** 内联 16px 线性图标，避免依赖外部图标包并保证深浅底一致。 */
+    private static String icon(String name) {
+        String path = switch (name) {
+            case "tasks" -> "<rect x=\"3.5\" y=\"4.5\" width=\"17\" height=\"15\" rx=\"2.5\"/>"
+                    + "<path d=\"M8 9h8M8 12.5h8M8 16h5\"/>";
+            case "bid" -> "<path d=\"M4 7a2 2 0 0 1 2-2h3.5l2 2H18a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z\"/>"
+                    + "<path d=\"M9 13.5l2 2 4-4\"/>";
+            case "approvals" -> "<path d=\"M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2\"/>"
+                    + "<rect x=\"9\" y=\"3\" width=\"6\" height=\"4\" rx=\"1.2\"/>"
+                    + "<path d=\"M9 14l2 2 4-4\"/>";
+            case "audit" -> "<path d=\"M5 5h14M5 10h14M5 15h9M5 20h6\"/>";
+            case "models" -> "<rect x=\"4\" y=\"4\" width=\"16\" height=\"16\" rx=\"3\"/>"
+                    + "<rect x=\"9\" y=\"9\" width=\"6\" height=\"6\" rx=\"1.2\"/>"
+                    + "<path d=\"M9.5 2v2M14.5 2v2M9.5 20v2M14.5 20v2M2 9.5h2M2 14.5h2M20 9.5h2M20 14.5h2\"/>";
+            default -> "";
+        };
+        return "<svg class=\"ni\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\""
+                + " stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">" + path + "</svg>";
     }
 
     static String shell(
@@ -1504,13 +1619,17 @@ public class WorkbenchController {
                 .ask-err.on{display:block}
                 @media (max-width:640px){.ask-panel{right:8px;left:8px;width:auto;bottom:78px}.ask-fab{right:14px;bottom:14px}}
                 </style>
-                <button class="ask-fab" id="askFab" type="button" aria-label="打开问数助手"><span class="sp">✦</span>问数</button>
+                <button class="ask-fab" id="askFab" type="button" aria-label="打开问数助手">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
+                    <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/>
+                    <path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>
+                  </svg>问数</button>
                 <section class="ask-panel" id="askPanel" aria-label="招采问数助手">
                   <div class="ask-hd">
                     <div class="grow"><b>招采问数</b><div class="sub" id="askScope">本公司口径 · 数仓 T+1 · 只读</div></div>
                     <select id="askConvSel" aria-label="选择会话"></select>
-                    <button class="ask-ic" id="askNew" type="button" title="新对话">＋</button>
-                    <button class="ask-ic" id="askClose" type="button" title="收起">×</button>
+                    <button class="ask-ic" id="askNew" type="button" title="新对话" aria-label="新对话">＋</button>
+                    <button class="ask-ic" id="askClose" type="button" title="收起" aria-label="收起问数面板">×</button>
                   </div>
                   <div class="ask-body" id="askBody">
                     <div class="ask-empty"><b>可以直接问我</b>例如：本公司近一年中标金额最高的供应商是谁？<br>某个条款在招标文件里的原文与定位？</div>
@@ -1637,13 +1756,13 @@ public class WorkbenchController {
                     .append("\">")
                     .append(esc(stateLabel(row.state())))
                     .append("</span></td><td>")
-                    .append(esc(row.taskType()))
+                    .append(esc(taskTypeLabel(row.taskType())))
                     .append("</td><td>")
                     .append(esc(row.projectId()))
                     .append("</td><td>")
                     .append(esc(row.creator() == null ? "—" : row.creator()))
                     .append("</td><td>")
-                    .append(esc(row.createdAt()))
+                    .append(esc(formatTimeSeconds(row.createdAt())))
                     .append("</td></tr>");
         }
         return sb.toString();
@@ -2271,7 +2390,7 @@ public class WorkbenchController {
                   <div><h1>__TITLE__</h1><p class="sub">请求未能完成</p></div>
                 </div>
                 <div class="banner bad">__MESSAGE__</div>
-                <div class="actions"><a class="btn primary" href="/">返回任务看板</a></div>
+                <div class="actions"><a class="btn primary" href="/workbench/tasks">返回任务看板</a></div>
                 """;
         return page(shell(user, token, "tasks", title, body),
                 values(

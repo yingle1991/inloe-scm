@@ -35,6 +35,9 @@ data:
   INLOE_DSH_MAX_PROCESSES_PER_TENANT: "4"
   INLOE_STORAGE_ROOT: /data/files
   INLOE_RESULT_ROOT: /data/results
+  # 文件归属与任务作用域必须落在持久卷，否则重启后旧文件被判越权
+  INLOE_FILE_OWNER_ROOT: /data/file-owners
+  INLOE_SCOPE_ROOT: /data/scopes
   DSH_PROVIDER: deepseek-official
   DSH_MODEL: deepseek-flash
   DSH_BIN: /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js

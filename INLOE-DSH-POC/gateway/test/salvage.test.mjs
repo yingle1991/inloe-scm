@@ -7,6 +7,17 @@ import { salvageSubmittedResult } from '../src/results/salvage.mjs';
 
 const wrap = (args) => `Tool call "inloe_result_submit": Expected double-quoted property name in JSON at position 9\nReceived arguments:\n${args}`;
 
+test('报错文本里换行被再转义成字面 \\n 时也能抢救', () => {
+  const broken = VALID.replace(
+    '"quote":"工期 90 天"}},{"term"',
+    '"quote":"工期 90 天"},{"term"',
+  );
+  const escaped = wrap(broken).replace(/\n/g, '\\n');
+  const salvaged = salvageSubmittedResult(escaped);
+  assert.ok(salvaged, '字面 \\n 应被还原后继续修复');
+  assert.equal(salvaged.result.keyTerms[1].term, '保证金');
+});
+
 const VALID = JSON.stringify({
   taskId: 'task_1',
   result: {

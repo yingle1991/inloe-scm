@@ -34,7 +34,7 @@ public class PilotUserBootstrap implements ApplicationRunner {
         PilotAuthProperties.Bootstrap bootstrap = props.bootstrap();
         Set<String> usernames = new HashSet<>();
         create("ADMIN", bootstrap.adminUsername(), bootstrap.adminPassword(), bootstrap.adminDisplayName(),
-                null, usernames);
+                bootstrap.projectId(), usernames);
         create("SUBMITTER", bootstrap.submitterUsername(), bootstrap.submitterPassword(),
                 bootstrap.submitterDisplayName(), bootstrap.projectId(), usernames);
         create("APPROVER", bootstrap.approverUsername(), bootstrap.approverPassword(),

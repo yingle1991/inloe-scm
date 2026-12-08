@@ -14,8 +14,8 @@ spring:
     name: inloe-api
   servlet:
     multipart:
-      max-file-size: 12MB
-      max-request-size: 16MB
+      max-file-size: 32MB
+      max-request-size: 40MB
   datasource:
     url: ${INLOE_DB_URL:jdbc:mysql://127.0.0.1:3306/inloe?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true}
     username: ${INLOE_DB_USER:root}

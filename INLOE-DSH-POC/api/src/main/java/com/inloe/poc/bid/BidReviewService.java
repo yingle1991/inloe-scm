@@ -3,6 +3,7 @@ package com.inloe.poc.bid;
 import com.inloe.poc.bid.bidder.BidBidderDetector;
 import com.inloe.poc.bid.response.BidEvidenceBlock;
 import com.inloe.poc.bid.response.BidResponseJudge;
+import com.inloe.poc.bid.score.BidScoreSheet;
 import com.inloe.poc.bid.tools.BidToolException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -264,8 +265,91 @@ public class BidReviewService {
         return result;
     }
 
-    public Map<String, Object> addFinding(String tenantId, String projectId, Map<String, Object> params) {
-        Map<String, Object> item = new LinkedHashMap<>();
+    /** 评分项辅助表：识别满分、定位证据、给出人工赋分提示；不落库、不自动给分。 */
+    public Map<String, Object> scoreSheet(String tenantId, String projectId, String subject, int limit) {
+        String clean = subject == null ? "" : subject.strip();
+        if (clean.isEmpty()) {
+            throw BidToolException.badParam("必须指定投标人（subject）：评分测算按公司聚合成套投标文件");
+        }
+        List<BidDocumentView> pool = new ArrayList<>();
+        for (BidDocumentView d : documents.listBySubject(tenantId, projectId, clean, DOC_SCAN_LIMIT)) {
+            if (bidLike(d.kind())) {
+                pool.add(d);
+            }
+        }
+        if (pool.isEmpty()) {
+            throw BidToolException.badParam("项目里没有「" + clean + "」的投标文件：登记时 kind 选投标文件、"
+                    + "subject 填该公司全称");
+        }
+        List<BidDocumentView> usable = pool.stream()
+                .filter(d -> "PARSED".equalsIgnoreCase(d.parseStatus()))
+                .toList();
+        if (usable.isEmpty()) {
+            throw BidToolException.badParam("「" + clean + "」的 " + pool.size()
+                    + " 份投标文件都还没解析成功，先跑 inloe_bid_document_parse");
+        }
+        List<Map<String, Object>> scoring = clauses.listBaseline(tenantId, projectId, "scoring", limit);
+        if (scoring.isEmpty()) {
+            throw BidToolException.badParam("没有启用的评分项条款：先对招标文件跑 inloe_bid_clause_extract，"
+                    + "并在条款归口把评分办法相关条款归到「评分项」且启用");
+        }
+        List<String> ids = usable.stream().map(BidDocumentView::documentId).toList();
+        List<BidEvidenceBlock> evidence = blocks.listForResponse(tenantId, projectId, ids, EVIDENCE_LIMIT);
+        if (evidence.isEmpty()) {
+            throw BidToolException.parseEmpty("「" + clean + "」的 " + usable.size()
+                    + " 份投标文件解析出 0 个文本块，拿不到证据：这类文件多半是扫描件/图片型 PDF。"
+                    + "请导出带文字层的文件重新上传后再做评分测算");
+        }
+        Map<String, String> docNames = new LinkedHashMap<>();
+        for (BidDocumentView d : usable) {
+            docNames.put(d.documentId(), d.filename());
+        }
+        List<Map<String, Object>> items = BidScoreSheet.sheet(scoring, evidence, docNames, clean);
+        items.sort(java.util.Comparator.comparing(item -> item.get("maxScore") == null));
+
+        int withMax = 0;
+        int supported = 0;
+        int ranking = 0;
+        int missing = 0;
+        double totalMax = 0;
+        for (Map<String, Object> item : items) {
+            if (item.get("maxScore") instanceof Number n) {
+                withMax++;
+                totalMax += n.doubleValue();
+            }
+            if ("supported".equals(item.get("verdict"))) {
+                supported++;
+            }
+            if (Boolean.TRUE.equals(item.get("ranking"))) {
+                ranking++;
+            }
+            if ("insufficient".equals(item.get("verdict"))) {
+                missing++;
+            }
+        }
+
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("items", items.size());
+        summary.put("withMaxScore", withMax);
+        summary.put("totalMaxScore", totalMax == Math.rint(totalMax)
+                ? String.valueOf((long) totalMax) : String.valueOf(totalMax));
+        summary.put("evidenceHits", supported);
+        summary.put("rankingItems", ranking);
+        summary.put("noEvidence", missing);
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("subject", clean);
+        result.put("documents", usable.size());
+        result.put("evidenceBlocks", evidence.size());
+        result.put("items", items);
+        result.put("summary", summary);
+        result.put("method", BidScoreSheet.METHOD);
+        result.put("hint", "本表只识别满分并定位文本层证据，不自动赋分；排序／报价类需多家有效投标同场计算。"
+                + "未识别分值的条目多为评审规则或资格条目，建议在「条款归口」复核类别后再测算。");
+        return result;
+    }
+
+    public Map<String, Object> addFinding(String tenantId, String projectId, Map<String, Object> params) {        Map<String, Object> item = new LinkedHashMap<>();
         item.put("checkCode", params.get("checkCode"));
         item.put("verdict", params.get("verdict"));
         item.put("clauseId", params.get("clauseId"));

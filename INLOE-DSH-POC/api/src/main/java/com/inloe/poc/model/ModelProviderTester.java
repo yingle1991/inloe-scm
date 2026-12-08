@@ -27,6 +27,7 @@ public class ModelProviderTester {
     public Map<String, Object> test(String tenantId, ModelProviderDtos.TestRequest request) {
         String baseUrl = request.baseUrl() == null ? null : request.baseUrl().trim();
         String apiKey = request.apiKey() == null ? null : request.apiKey().trim();
+        String model = request.model() == null ? null : request.model().trim();
         if (request.providerId() != null && !request.providerId().isBlank()) {
             ModelProviderStore.Provider provider = store.find(tenantId, request.providerId().trim())
                     .orElseThrow(() -> ModelProviderException.notFound(request.providerId()));
@@ -35,6 +36,9 @@ public class ModelProviderTester {
             }
             if (apiKey == null || apiKey.isEmpty()) {
                 apiKey = store.decryptKey(provider);
+            }
+            if (model == null || model.isEmpty()) {
+                model = provider.defaultModel();
             }
             if (baseUrl == null && ModelProviderStore.PROTOCOL_DEEPSEEK.equals(provider.apiProtocol())) {
                 baseUrl = "https://api.deepseek.com";
@@ -62,13 +66,61 @@ public class ModelProviderTester {
             result.put("models", models.stream().limit(10).map(ModelProviderTester::modelId).toList());
             return result;
         } catch (RestClientResponseException e) {
+            int status = e.getStatusCode().value();
+            // 部分 OpenAI 兼容网关不实现 /models，仅提供 /chat/completions
+            if ((status == 404 || status == 405) && model != null && !model.isEmpty()) {
+                return probeChat(baseUrl, apiKey, model, started);
+            }
             throw new ModelProviderException("MODEL_TEST_FAILED", HttpStatus.BAD_GATEWAY,
-                    "连接失败：上游返回 HTTP " + e.getStatusCode().value()
-                            + (e.getStatusCode().value() == 401 ? "（API Key 无效）" : ""));
+                    "连接失败：上游返回 HTTP " + status
+                            + (status == 401 ? "（API Key 无效）" : ""));
         } catch (RestClientException e) {
             throw new ModelProviderException("MODEL_TEST_FAILED", HttpStatus.BAD_GATEWAY,
                     "连接失败：" + rootMessage(e));
         }
+    }
+
+    private Map<String, Object> probeChat(String baseUrl, String apiKey, String model, long started) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("model", model);
+        payload.put("messages", List.of(Map.of("role", "user", "content", "ping")));
+        payload.put("max_tokens", 1);
+        payload.put("stream", false);
+        try {
+            client().post()
+                    .uri(stripTrailingSlash(baseUrl) + "/chat/completions")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .accept(MediaType.APPLICATION_JSON)
+                    .body(payload)
+                    .retrieve()
+                    .body(Map.class);
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("ok", true);
+            result.put("latencyMs", System.currentTimeMillis() - started);
+            result.put("modelCount", 1);
+            result.put("models", List.of(model));
+            result.put("note", "上游未提供 /models，已通过 /chat/completions 验证");
+            return result;
+        } catch (RestClientResponseException e) {
+            int status = e.getStatusCode().value();
+            String detail = snippet(e.getResponseBodyAsString());
+            throw new ModelProviderException("MODEL_TEST_FAILED", HttpStatus.BAD_GATEWAY,
+                    "连接失败：上游对话接口返回 HTTP " + status
+                            + (status == 401 || status == 403 ? "（API Key 无效或无权限）" : "")
+                            + (detail.isEmpty() ? "" : "：" + detail));
+        } catch (RestClientException e) {
+            throw new ModelProviderException("MODEL_TEST_FAILED", HttpStatus.BAD_GATEWAY,
+                    "连接失败：" + rootMessage(e));
+        }
+    }
+
+    private static String snippet(String body) {
+        if (body == null) {
+            return "";
+        }
+        String text = body.strip();
+        return text.length() > 180 ? text.substring(0, 180) + "…" : text;
     }
 
     private static Object modelId(Object item) {
@@ -90,7 +142,10 @@ public class ModelProviderTester {
 
     private static RestClient client() {
         Duration timeout = Duration.ofSeconds(10);
-        HttpClient httpClient = HttpClient.newBuilder().connectTimeout(timeout).build();
+        HttpClient httpClient = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(timeout)
+                .build();
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
         factory.setReadTimeout(timeout);
         return RestClient.builder().requestFactory(factory).build();

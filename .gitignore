@@ -14,3 +14,6 @@ INLOE-DSH-POC/api/target/
 
 # 交付打包
 *.zip
+
+# 测试环境部署密钥（本地文件）
+INLOE-DSH-POC/deploy/.env.test

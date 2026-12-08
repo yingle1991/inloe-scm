@@ -59,6 +59,29 @@ export class MockRuntime {
       const fileId = task.input?.fileIds?.[0];
       const t0 = Date.now();
 
+      if (task.taskType === 'bid-ask') {
+        const question = typeof task.input?.requirements === 'string' ? task.input.requirements : '';
+        ctx.emit('AGENT_STEP_STARTED', { step: 1, name: '理解问题', sessionId });
+        await wait(this.stepDelayMs);
+        ctx.emit('AGENT_STEP_ENDED', { step: 1, ok: true });
+        ctx.emit('AGENT_STEP_STARTED', { step: 2, name: '生成回答', sessionId });
+        await wait(this.stepDelayMs);
+        ctx.emit('AGENT_STEP_ENDED', { step: 2, ok: true });
+        await ctx.setResult({
+          schemaVersion: 'bid-ask/1.0',
+          taskId: task.taskId,
+          status: 'succeeded',
+          answer: `[本地 mock] 已收到问题：「${question.slice(0, 200)}」。当前未接入真实模型与数仓问数工具，这条回复只用于验证页面链路；配置模型服务商后会返回带引用的真实答案。`,
+          citations: [],
+          limits: ['mock 运行时未查询数仓，答案不代表真实业务数据'],
+          dataMeta: { source: 'mock', asOf: null },
+          usedTools: [],
+          generatedBy: { runtime: 'mock', model: '—' },
+          elapsedMs: Date.now() - t0,
+        });
+        return;
+      }
+
       ctx.emit('AGENT_STEP_STARTED', { step: 1, name: '准备上下文', sessionId });
       await wait(this.stepDelayMs);
       ctx.emit('AGENT_STEP_STARTED', { step: 2, name: '确认项目上下文', sessionId });

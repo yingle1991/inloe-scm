@@ -147,7 +147,7 @@ test('结果 JSON 缺闭合括号时直接修复采用，不再整轮重跑', as
   assert.equal(runtime.stats.active, 0, '进程应已回收');
 });
 
-test('需要 T3 审批的任务不走 JSON 抢救，仍按失败处理', async (t) => {
+test('需要 T3 审批的任务：抢救后补人工审批，批准才采用', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'inloe-salvage-approval-'));
   process.env.FAKE_DSH_MODE = 'salvage-once';
   process.env.INLOE_DSH_RETRY_DELAY_MS = '10';
@@ -162,11 +162,46 @@ test('需要 T3 审批的任务不走 JSON 抢救，仍按失败处理', async (
 
   const ctx = makeCtx('task_salvage_approval');
   ctx.task.approvalRequired = true;
+  let approvalReason = '';
+  ctx.awaitApproval = async ({ reason }) => {
+    approvalReason = reason;
+    return { approvalId: 'apr_test_1', promise: Promise.resolve({ decision: 'approve' }) };
+  };
+  const outcome = await settle(runtime.start(ctx));
+
+  assert.equal(outcome.ok, true, `审批通过后应成功，实际：${outcome.error?.message ?? ''}`);
+  assert.equal(ctx.result?.status, 'succeeded');
+  assert.equal(ctx.result?.meta?.recovered, 'salvage');
+  assert.match(approvalReason, /待审批/);
+  const salvage = ctx.emitted.find((e) => e.type === 'AGENT_STEP_STARTED' && e.payload?.step === 'salvage');
+  assert.ok(salvage, '应上报 salvage 步骤');
+  assert.equal(salvage.payload.approvalId, 'apr_test_1');
+});
+
+test('需要 T3 审批的任务：抢救结果被拒绝则不采用', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'inloe-salvage-reject-'));
+  process.env.FAKE_DSH_MODE = 'salvage-once';
+  process.env.INLOE_DSH_RETRY_DELAY_MS = '10';
+  const runtime = new DshRuntime({ dshBin: FIXTURE, resultRoot: root });
+  t.after(async () => {
+    runtime.cancel();
+    await delay(150);
+    await rm(root, { recursive: true, force: true });
+    delete process.env.FAKE_DSH_MODE;
+    delete process.env.INLOE_DSH_RETRY_DELAY_MS;
+  });
+
+  const ctx = makeCtx('task_salvage_reject');
+  ctx.task.approvalRequired = true;
+  ctx.awaitApproval = async () => ({
+    approvalId: 'apr_test_2',
+    promise: Promise.resolve({ decision: 'reject' }),
+  });
   const outcome = await settle(runtime.start(ctx));
 
   assert.equal(outcome.ok, false);
-  assert.equal(outcome.error?.code, 'DSH_OUTPUT_TRUNCATED');
-  assert.equal(ctx.emitted.find((e) => e.payload?.step === 'salvage'), undefined);
+  assert.equal(outcome.error?.code, 'APPROVAL_REJECTED');
+  assert.equal(ctx.result, null);
 });
 
 test('截断的 tool 参数归为 DSH_OUTPUT_TRUNCATED，其余仍为 DSH_TURN_FAILED', () => {

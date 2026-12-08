@@ -1,7 +1,9 @@
 # INLOE × DSH 本地 Docker 测试环境（隔离网络与端口，不影响本机 dev 实例）
-# 启动：
-#   cd INLOE-DSH-POC/deploy
-#   docker compose -f docker-compose.test.yml up -d --build
+# 启动（密钥在 deploy/.env.test，已 gitignore）：
+#   cd INLOE-DSH-POC
+#   docker compose -f deploy/docker-compose.test.yml --env-file deploy/.env.test --profile dsh up -d --build
+#   若 gateway-dsh 构建卡在 apt 外网，追加：
+#   --build-arg HTTP_PROXY=http://host.docker.internal:7877 --build-arg HTTPS_PROXY=http://host.docker.internal:7877
 # 访问：
 #   Web 管理端     http://127.0.0.1:8082
 #   Java API       http://127.0.0.1:8081
@@ -95,6 +97,7 @@ services:
       INLOE_REDIS_URL: redis://redis:6379
       INLOE_INSTANCE_ID: gateway-mock
       INLOE_APPROVAL_TIMEOUT_MINUTES: ${INLOE_APPROVAL_TIMEOUT_MINUTES:-0}
+      INLOE_TASK_TIMEOUT_MS: ${INLOE_TASK_TIMEOUT_MS:-900000}
       MOCK_STEP_DELAY_MS: "60"
       INLOE_STORAGE_ROOT: /app/gateway/data/files
       INLOE_RESULT_ROOT: /app/gateway/data/results
@@ -105,6 +108,8 @@ services:
     volumes:
       - gateway-files:/app/gateway/data/files
       - gateway-results:/app/gateway/data/results
+      - gateway-file-owners:/app/gateway/data/file-owners
+      - gateway-scopes:/app/gateway/data/scopes
     ports:
       - "${INLOE_TEST_GATEWAY_PORT:-8092}:8090"
     healthcheck:
@@ -137,6 +142,7 @@ services:
       INLOE_REDIS_URL: redis://redis:6379
       INLOE_INSTANCE_ID: gateway-dsh
       INLOE_APPROVAL_TIMEOUT_MINUTES: ${INLOE_APPROVAL_TIMEOUT_MINUTES:-0}
+      INLOE_TASK_TIMEOUT_MS: ${INLOE_TASK_TIMEOUT_MS:-900000}
       INLOE_STORAGE_ROOT: /app/gateway/data/files
       INLOE_RESULT_ROOT: /app/gateway/data/results
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
@@ -148,6 +154,8 @@ services:
     volumes:
       - gateway-files:/app/gateway/data/files
       - gateway-results:/app/gateway/data/results
+      - gateway-file-owners:/app/gateway/data/file-owners
+      - gateway-scopes:/app/gateway/data/scopes
       - dsh-home:/opt/dsh/.dsh-home
     ports:
       - "${INLOE_TEST_GATEWAY_DSH_PORT:-8093}:8090"
@@ -221,4 +229,6 @@ volumes:
   minio-data:
   gateway-files:
   gateway-results:
+  gateway-file-owners:
+  gateway-scopes:
   dsh-home:

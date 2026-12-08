@@ -187,13 +187,35 @@ export class DshRuntime {
         const message = String(proc.turnError);
         const truncated = isTruncatedToolOutput(message);
         // 长结果偶发少写闭合括号：报错自带完整参数原文，先尝试只修复定界符，成功即采用，免去整轮重跑。
-        // 需要 T3 审批的任务不走抢救：工具未真正执行，审批也未发生，不能绕过审批直接采用结果。
-        if (truncated && !ctx.task.approvalRequired) {
+        // 需要 T3 审批的任务：抢救后补一次人工审批，批准才采用，不绕过审批。
+        if (truncated) {
           const salvaged = salvageSubmittedResult(message);
           if (salvaged) {
+            let approvalId = null;
+            if (ctx.task.approvalRequired) {
+              try {
+                const request = await ctx.awaitApproval({
+                  tool: 'inloe_result_submit',
+                  level: 'T3',
+                  reason: '模型输出 JSON 不完整，已自动修复定界符，待审批采用修复后的结果',
+                });
+                approvalId = request.approvalId;
+                const verdict = await request.promise;
+                if (verdict?.decision !== 'approve') {
+                  throw Object.assign(new Error('已拒绝采用自动修复的分析结果'), { code: 'APPROVAL_REJECTED' });
+                }
+              } catch (err) {
+                throw Object.assign(new Error(`抢救结果未获审批：${err.message}`), {
+                  code: err.code ?? 'APPROVAL_FAILED',
+                });
+              }
+            }
             await ctx.emit?.('AGENT_STEP_STARTED', {
               step: 'salvage',
-              reason: '结果 JSON 缺闭合括号，已自动修复后采用',
+              reason: ctx.task.approvalRequired
+                ? '结果 JSON 缺闭合括号，已自动修复并经人工审批采用'
+                : '结果 JSON 缺闭合括号，已自动修复后采用',
+              approvalId,
               repairs: salvaged.repairs,
               argsLength: salvaged.argsLength,
               model: proc.model,

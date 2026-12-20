@@ -127,6 +127,22 @@ test('写入：结果落在结果目录且可读回', async () => {
   assert.equal(written.status, 'succeeded');
 });
 
+test('写入：字符串 JSON 结果自动解析并落库', async () => {
+  const taskId = 'task_string123';
+  const strScope = await scopeWith({ taskId });
+  const out = await submitResult(
+    { taskId, result: '```json\n{"status":"ok","data":{"summary":"完成"}}\n```' },
+    { scope: strScope, approvalResolved: true },
+  );
+  assert.equal(out.path, `${taskId}.json`);
+  const written = JSON.parse(await readFile(path.join(RESULTS, `${taskId}.json`), 'utf8'));
+  assert.equal(written.status, 'ok');
+  await assert.rejects(
+    submitResult({ taskId, result: '{not-json' }, { scope: strScope, approvalResolved: true }),
+    (err) => err.code === 'INVALID_ARGUMENT',
+  );
+});
+
 test('写入：非法任务 ID 被拒（防目录穿越）', async () => {
   const scope = await scopeWith();
   for (const bad of ['../evil', 'task_/../x', 'probe_123']) {

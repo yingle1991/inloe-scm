@@ -10,8 +10,35 @@ import { LIMITS, TASK_ID_PATTERN, assertScopeTask, requireScope, sandboxError, w
 
 const RESULT_ROOT = process.env.INLOE_RESULT_ROOT ?? path.resolve(process.cwd(), 'data/results');
 
+// 模型工具参数改用字符串：上游网关对长嵌套对象工具参数不流式输出，超过空闲阈值会断流；
+// JSON 字符串按 token 流式返回，这里兼容对象与字符串两种入参。
+export function parseResultArg(result) {
+  if (typeof result !== 'string') return result;
+  let text = result.trim();
+  const fenced = text.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  if (fenced) text = fenced[1].trim();
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    const bad = new Error(`result 必须是合法 JSON 字符串：${err.message}`);
+    bad.code = 'INVALID_ARGUMENT';
+    bad.status = 400;
+    throw bad;
+  }
+  if (typeof parsed === 'string') {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      /* 保留单层字符串，由上层信封校验给出明确错误 */
+    }
+  }
+  return parsed;
+}
+
 export async function submitResult({ taskId, result }, ctx = {}) {
-  if (!taskId || !result) {
+  const normalized = parseResultArg(result);
+  if (!taskId || !normalized) {
     const err = new Error('taskId 与 result 必填');
     err.code = 'INVALID_ARGUMENT';
     err.status = 400;
@@ -29,7 +56,7 @@ export async function submitResult({ taskId, result }, ctx = {}) {
   const scope = requireScope(ctx);
   if (scope) assertScopeTask(scope, taskId);
 
-  const stored = await writeScopedJson(RESULT_ROOT, `${taskId}.json`, result, {
+  const stored = await writeScopedJson(RESULT_ROOT, `${taskId}.json`, normalized, {
     maxBytes: LIMITS.maxResultBytes,
   });
   return { stored: true, path: stored.path, bytes: stored.bytes };

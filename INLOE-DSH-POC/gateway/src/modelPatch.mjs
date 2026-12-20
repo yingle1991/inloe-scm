@@ -16,6 +16,11 @@ const q = (value) => JSON.stringify(String(value ?? ''));
 // 显式下发 max_tokens 让上游按 64K 输出，避免 tool 参数在中途被切断。
 const MODEL_MAX_TOKENS = positiveInt(process.env.INLOE_MODEL_MAX_TOKENS, 65536);
 
+// 底座 27B 默认开启长思考，复杂任务单轮思考即可超过上游 180s 连接上限并触发断流；
+// Qwen 系网关支持 enable_thinking=false，默认关闭思考可把最终作答压到数十秒内。
+// 设为 0 可恢复模型默认思考（模型仍可选择 low/high 档位）。
+const MODEL_DISABLE_THINKING = process.env.INLOE_MODEL_DISABLE_THINKING !== '0';
+
 // 长思考流式读空闲上限：DSH 默认 5 分钟，等满时任务往往已超时，来不及切备用模型。
 // 空闲达到上限会按 TIMEOUT 进入 DSH 重试/上报，网关再把剩余时间交给备用服务商。
 const MODEL_STREAM_IDLE_TIMEOUT_MS = positiveInt(process.env.INLOE_MODEL_STREAM_IDLE_TIMEOUT_MS, 90_000);
@@ -61,10 +66,21 @@ export function renderModelPatch(providers) {
     for (const model of provider.models) {
       lines.push(`          - id: ${q(model)}`);
       lines.push(`            maxTokens: ${MODEL_MAX_TOKENS}`);
+      if (MODEL_DISABLE_THINKING) {
+        // 声明推理档位使 pi-ai 走 Qwen enable_thinking 分支；未选档位时默认 off 即关闭思考
+        lines.push('            reasoningEfforts:');
+        lines.push('              off:');
+        lines.push('              low: "low"');
+        lines.push('              high: "high"');
+      }
       // 第三方网关不是 OpenAI 官方端点，自动探测会发 max_completion_tokens；
       // DeepSeek 系网关只认 max_tokens。
       lines.push('            compat:');
       lines.push('              maxTokensField: max_tokens');
+      if (MODEL_DISABLE_THINKING) {
+        lines.push('              thinkingFormat: qwen');
+        lines.push('              supportsReasoningEffort: true');
+      }
     }
   }
   lines.push(END);

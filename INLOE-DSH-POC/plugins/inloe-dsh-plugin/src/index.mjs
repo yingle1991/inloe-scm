@@ -133,10 +133,9 @@ export function apply(ctx) {
       parameters: {
         taskId: { type: 'string', required: true, description: '任务 ID（来自用户消息）' },
         result: {
-          type: 'object',
+          type: 'string',
           required: true,
-          additionalProperties: true,
-          description: '结构化结果：以任务提示词中的结果契约为准——BBMG 工作流信封 {status,data,issues}；行业方案信封 {status,data:{summary,decision,next_steps[],risk_notes[],citations[]},issues[]}；招标解析结构 {status,summary,overview,qualifications[],scoring{items[]},keyTerms[],risks[],clarifications[]}（每条结论带 evidence）',
+          description: '结构化结果的 JSON 字符串（必须传字符串，不要传嵌套对象，不要加 Markdown 代码围栏）：将任务提示词中的结果信封/结构序列化为紧凑 JSON 字符串传入，例如 "{\\"status\\":\\"ok\\",\\"data\\":{...},\\"issues\\":[]}"。以任务提示词中的结果契约为准——BBMG 工作流信封 {status,data,issues}；行业方案信封 {status,data:{summary,decision,next_steps[],risk_notes[],citations[]},issues[]}；招标解析结构 {status,summary,overview,qualifications[],scoring{items[]},keyTerms[],risks[],clarifications[]}（每条结论带 evidence）',
         },
       },
       output: jsonOutput(),

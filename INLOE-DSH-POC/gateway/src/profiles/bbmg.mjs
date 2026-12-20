@@ -142,7 +142,7 @@ export function buildBbmgPrompt({ task, payloadText = '' }) {
     COMMON_ENVELOPE,
     req.length ? `data 字段约束：${req.join('；')}。` : '',
     payloadText ? `以下是本次工作流载荷（contract=bbmg-dsh-workflow/v1，含 parameters 与 outputContract）：\n${payloadText}` : '',
-    '请只依据载荷中的资料与 parameters 完成任务，提取事实不得编造；完成后调用 inloe_result_submit 提交上述结果信封。',
+    '请只依据载荷中的资料与 parameters 完成任务，提取事实不得编造；完成后调用 inloe_result_submit 提交上述结果信封，result 传信封序列化后的紧凑 JSON 字符串（不要传嵌套对象）。',
   ].filter(Boolean).join('\n');
 }
 

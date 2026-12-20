@@ -160,6 +160,9 @@ test('modelPatch：生成 llm-pi-ai 路由并保留用户已有 patch 内容', (
   assert.match(block, /- id: "deepseek-ai\/DeepSeek-V3"/);
   assert.match(block, /maxTokens: 65536/, '应显式下发输出上限');
   assert.match(block, /maxTokensField: max_tokens/, '第三方网关按 max_tokens 传输出上限');
+  assert.match(block, /reasoningEfforts:\n\s+off:\n\s+low: "low"\n\s+high: "high"/, '默认关闭长思考');
+  assert.match(block, /thinkingFormat: qwen/);
+  assert.match(block, /supportsReasoningEffort: true/);
   assert.match(block, /streamIdleTimeoutMs: 90000/, '缩短长思考流空闲等待，尽快暴露断流');
   assert.match(block, /retryPolicy:\n\s+mode: normal\n\s+maxRetries: 1/, 'DSH 上游重试次数收敛');
   assert.match(block, /maxDelayMs: 5000/);

@@ -134,7 +134,7 @@ export function buildBidReviewPrompt({ task, fileId, docText, requirements, chec
     '执行步骤：',
     `1. 调用 inloe_project_query 查询项目 ${task.projectId} 确认任务上下文；`,
     '2. 如原文已给出则直接分析，否则调用 inloe_document_parse 解析文件；',
-    `3. 分析完成后必须调用一次 inloe_result_submit 提交结果：taskId 传入 ${task.taskId}，result 为上述结构；`,
+    `3. 分析完成后必须调用一次 inloe_result_submit 提交结果：taskId 传入 ${task.taskId}，result 传上述结构序列化后的紧凑 JSON 字符串（不要传嵌套对象）；`,
     '4. 只提交一次，提交成功后用一句话总结。',
     '兜底：若 inloe_result_submit 不可用，最终回答只输出与 result 相同结构的 JSON，不要加 Markdown 代码块或解释文字。',
   )

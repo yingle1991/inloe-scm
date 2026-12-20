@@ -1,0 +1,72 @@
+{
+  "skill_id": "管理层经营汇报",
+  "dsh_name": "ops-management-briefing",
+  "name": "管理层经营汇报 Skill",
+  "description": "面向数科/信息公司经理，基于知识库将经营分析整理为经营分析会汇报要点与决策建议。",
+  "instructions": "# 管理层经营汇报\n\n- 先调用 `skill` 加载 `ops-kb-query-protocol`，再使用 `inloe_kb_query` 检索绑定知识库 `133ce878-2fc0-41ca-925e-5f26cb40b1c9`。\n- 收集汇报要素：经营结论、关键指标及变化、重点项目/业务进展、主要风险与异常、已采取措施、需管理层关注或决策的事项。\n- 输出面向管理层的精炼结构：一句话结论 → 关键经营指标 → 重点项目与变化 → 主要风险/问题 → 建议与需决策事项 → 下一步跟踪。\n- 所有数字、结论、风险与建议必须可追溯到知识库切片；知识库未提及的内容要明确写“知识库未提供”，不得为了让汇报完整而补造。\n- 只提供汇报要点与建议，不代替管理层决策；涉及正式财务、审计、法律或人事决策时提示转人工。\n- 若汇报要点需要知识库未提供的具体合同/项目明细或统计，按 `ops-db-drilldown` 在知识库检索后优先调用 `inloe_ledger_query` 查询自有只读履约台账；仅在其返回 `LEDGER_UNAVAILABLE`、无结果或问题超出结构化字段范围时，才可用 `inloe_db_query` 兜底，并在 citations 标注来源，不得编造。\n- `citations` 标注 `documentName`、`chunkId`、`position`；最终结果通过 `inloe_result_submit` 提交。",
+  "input_schema": {
+    "type": "object",
+    "required": [
+      "user_request",
+      "context"
+    ],
+    "properties": {
+      "user_request": {
+        "type": "string",
+        "description": "用户关于经营汇报或会议材料的问题"
+      },
+      "context": {
+        "type": "string",
+        "description": "汇报期间、受众与重点关注事项"
+      }
+    }
+  },
+  "output_schema": {
+    "type": "object",
+    "properties": {
+      "summary": {
+        "type": "string"
+      },
+      "decision": {
+        "type": "string"
+      },
+      "next_steps": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "risk_notes": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "citations": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "example_input": {
+    "user_request": "请给出本季度经营分析会的汇报要点。",
+    "context": "面向数科/信息公司经理的季度经营分析会。"
+  },
+  "example_output": {
+    "summary": "已整理本季度经营分析会汇报要点",
+    "decision": "请管理层重点关注报告期内主要经营风险与重点项目进展",
+    "next_steps": [
+      "会前核对关键指标与正式报表一致性",
+      "会后按事项明确责任人与跟踪节点"
+    ],
+    "risk_notes": [
+      "汇报要点仅基于绑定知识库，正式数据以财务和管理层审批为准。"
+    ],
+    "citations": [
+      "documentName=季度经营分析报告，chunkId=xxx，position=第1页"
+    ]
+  },
+  "failure_message": "知识库未检索到所需汇报依据，请补充汇报期间或重点业务范围。"
+}

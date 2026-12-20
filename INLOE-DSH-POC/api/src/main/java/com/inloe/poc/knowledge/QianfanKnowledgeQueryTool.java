@@ -22,6 +22,8 @@ import org.springframework.stereotype.Component;
 public class QianfanKnowledgeQueryTool implements BidTool {
 
     private static final int MAX_TOP = 10;
+    // 仅保留引用与定位所需元数据；coord/neighbour_chunks 等字段会把工具结果放大 5-10 倍。
+    private static final Set<String> KEPT_META_KEYS = Set.of("title", "page_nums", "para_type", "word_count");
 
     private final QianfanKnowledgeService service;
     private final BidToolSpec spec;
@@ -58,6 +60,14 @@ public class QianfanKnowledgeQueryTool implements BidTool {
         }
         if (skip != null && skip < 0) {
             throw BidToolException.badParam("inloe_kb_query.skip 不能为负数");
+        }
+        List<String> kbScopeIds = context.kbScopeIds();
+        if (!kbScopeIds.isEmpty()) {
+            if (knowledgebaseIds == null || knowledgebaseIds.isEmpty()) {
+                knowledgebaseIds = kbScopeIds;
+            } else if (!kbScopeIds.containsAll(knowledgebaseIds)) {
+                throw BidToolException.forbidden("任务已绑定唯一知识库，禁止查询其他知识库");
+            }
         }
         QueryRequest request = new QueryRequest(null, query, knowledgebaseIds, type, top, skip,
                 null, null, null, null, null, null);
@@ -104,12 +114,24 @@ public class QianfanKnowledgeQueryTool implements BidTool {
         map.put("retrievalScore", chunk.retrievalScore());
         map.put("rankScore", chunk.rankScore());
         map.put("position", chunk.position());
-        map.put("meta", chunk.meta());
+        map.put("meta", compactMeta(chunk.meta()));
         map.put("locations", chunk.locations());
-        map.put("children", chunk.children());
         map.put("createTime", chunk.createTime());
         map.put("updateTime", chunk.updateTime());
         return map;
+    }
+
+    private static Map<String, Object> compactMeta(Map<String, Object> meta) {
+        if (meta == null || meta.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Object> compact = new LinkedHashMap<>();
+        KEPT_META_KEYS.forEach(key -> {
+            if (meta.containsKey(key)) {
+                compact.put(key, meta.get(key));
+            }
+        });
+        return compact;
     }
 
     private static Integer asInt(Map<String, Object> params, String key) {

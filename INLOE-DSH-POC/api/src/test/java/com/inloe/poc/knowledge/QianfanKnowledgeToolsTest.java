@@ -131,6 +131,33 @@ class QianfanKnowledgeToolsTest {
     }
 
     @Test
+    void queryDropsChildrenAndBulkyMetaToKeepToolResultSmall() {
+        when(client.queryKnowledge(any())).thenReturn(new QueryResponse(
+                "proj-default", "hybrid", List.of("kb-1"), "rerank-v1", 1,
+                List.of(new KnowledgeChunk("chunk-1", "kb-1", "doc-1", "经营月报.md", "paragraph",
+                        "收入同比增长", 12.0, 0.88, 3,
+                        Map.of("title", "经营月报", "page_nums", List.of(2),
+                                "coord", List.of(1, 2, 3, 4), "right_neighbors", List.of("x", "y")),
+                        Map.of("page_num", List.of(2)),
+                        List.of(Map.of("chunk_id", "child-1", "content", "子切片")),
+                        "2026-12-19T00:00:00Z", "2026-12-19T00:00:01Z"))));
+
+        Map<String, Object> result = queryTool.execute(context, Map.of("query", "收入"));
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> chunks = (List<Map<String, Object>>) result.get("chunks");
+        assertThat(chunks).hasSize(1);
+        Map<String, Object> chunk = chunks.get(0);
+        assertThat(chunk).doesNotContainKey("children")
+                .containsEntry("chunkId", "chunk-1")
+                .containsEntry("documentName", "经营月报.md")
+                .containsEntry("content", "收入同比增长");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> meta = (Map<String, Object>) chunk.get("meta");
+        assertThat(meta).containsOnlyKeys("title", "page_nums");
+    }
+
+    @Test
     void validatesBoundsAndMapsQianfanErrorsToToolExceptions() {
         assertThatThrownBy(() -> queryTool.execute(context, Map.of("query", "x", "top", 11)))
                 .isInstanceOfSatisfying(BidToolException.class, e -> {
@@ -217,5 +244,66 @@ class QianfanKnowledgeToolsTest {
                         .containsEntry("errorCode", BidToolException.PARAM_UNKNOWN))
                 .anySatisfy(map -> assertThat(map).containsEntry("status", "ERROR")
                         .containsEntry("errorCode", QianfanKnowledgeException.TIMEOUT));
+    }
+
+    @Test
+    void scopedContextForcesSingleKnowledgeBaseAndRejectsOthersAndList() {
+        when(client.queryKnowledge(any())).thenReturn(new QueryResponse(
+                "proj-default", "hybrid", List.of("kb-only"), "rerank-v1", 0, List.of()));
+        BidToolContext scoped = new BidToolContext("tenant_001", "org_1", "project_001", "task_ops",
+                "viewer", List.of("kb-only"));
+
+        queryTool.execute(scoped, Map.of("query", "本期经营情况"));
+        queryTool.execute(scoped, Map.of("query", "经营指标口径", "knowledgebaseIds", "kb-only"));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> body = ArgumentCaptor.forClass(Map.class);
+        verify(client, org.mockito.Mockito.times(2)).queryKnowledge(body.capture());
+        assertThat(body.getAllValues()).allSatisfy(map ->
+                assertThat(map).containsEntry("knowledgebase_ids", List.of("kb-only")));
+
+        assertThatThrownBy(() -> queryTool.execute(scoped,
+                        Map.of("query", "x", "knowledgebaseIds", "kb-other")))
+                .isInstanceOfSatisfying(BidToolException.class, e -> {
+                    assertThat(e.code()).isEqualTo(BidToolException.FORBIDDEN);
+                    assertThat(e.status()).isEqualTo(403);
+                });
+        assertThatThrownBy(() -> queryTool.execute(scoped,
+                        Map.of("query", "x", "knowledgebaseIds", "kb-only,kb-other")))
+                .isInstanceOfSatisfying(BidToolException.class,
+                        e -> assertThat(e.code()).isEqualTo(BidToolException.FORBIDDEN));
+        assertThatThrownBy(() -> listTool.execute(scoped, Map.of()))
+                .isInstanceOfSatisfying(BidToolException.class, e -> {
+                    assertThat(e.code()).isEqualTo(BidToolException.FORBIDDEN);
+                    assertThat(e.status()).isEqualTo(403);
+                });
+    }
+
+    @Test
+    void dispatcherPropagatesTokenKbScopeAndRejectsListTool() {
+        when(client.queryKnowledge(any())).thenReturn(new QueryResponse(
+                "proj-default", "hybrid", List.of("kb-only"), "rerank-v1", 0, List.of()));
+        InternalTokenService tokens = new InternalTokenService(new ObjectMapper(),
+                new InternalApiProperties("kb-tools-secret", 60));
+        BidToolDispatcher dispatcher = new BidToolDispatcher(
+                new BidToolRegistry(new ArrayList<BidTool>(List.of(listTool, queryTool))),
+                new BidToolValidator(), tokens, persistence);
+        String scoped = tokens.mint("tenant_001", null, "project_001", "task_ops", "viewer",
+                List.of("kb-only"), Duration.ofMinutes(5));
+
+        Map<String, Object> response = dispatcher.invoke("Bearer " + scoped, "inloe_kb_query",
+                Map.of("query", "经营情况"));
+
+        assertThat(response).containsEntry("tool", "inloe_kb_query");
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> body = ArgumentCaptor.forClass(Map.class);
+        verify(client).queryKnowledge(body.capture());
+        assertThat(body.getValue()).containsEntry("knowledgebase_ids", List.of("kb-only"));
+
+        assertThatThrownBy(() -> dispatcher.invoke("Bearer " + scoped, "inloe_kb_list", Map.of()))
+                .isInstanceOfSatisfying(BidToolException.class, e -> {
+                    assertThat(e.code()).isEqualTo(BidToolException.FORBIDDEN);
+                    assertThat(e.status()).isEqualTo(403);
+                });
     }
 }

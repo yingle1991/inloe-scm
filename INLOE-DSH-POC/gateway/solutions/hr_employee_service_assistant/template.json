@@ -10,11 +10,12 @@
     "组织与人才发展团队"
   ],
   "includes": [
-    "知识库",
+    "知识库（7 篇本地文档，知识库优先层）",
     "智能体",
     "Skills",
-    "EvoOntology HR 本体语义层",
-    "HR 只读数据工具",
+    "EvoOntology HR 本体语义层（数据下钻前必用）",
+    "HR 结构化只读下钻（画像 / 推荐 / 储备优先）",
+    "HR 只读 SQL 兜底（单条 SELECT/WITH）",
     "推荐问题",
     "演示脚本",
     "工作流"
@@ -30,6 +31,6 @@
     "中控操作员岗位推荐评分与管理岗有什么差异？"
   ],
   "install_minutes": 3,
-  "version": "2.0.0",
-  "data_policy": "员工制度为内部业务样例；人才数据来自本机 EvoOntology HR 语义层（ontology_v1）与 HR92GP6 只读库，只读访问、按需脱敏，仅用于问答演示与联调，不作为正式任免、薪酬或处分依据，具体以企业现行制度、劳动合同和当地政策为准。"
+  "version": "2.1.0",
+  "data_policy": "以本方案 7 篇本地知识文档为知识库优先层：制度流程、政策口径、数据口径与汇总说明仅依据知识库回答，不调用任何数据工具、不查询其他知识库；仅当用户需要具体人才明细或统计（员工画像、岗位推荐/储备、组织/学历/职称/技能统计等）时，先经 EvoOntology HR 语义层（ontology_v1）的 inloe_hr_ontology_resolve/browse 解析术语、表列映射、关系、约束与证据，再优先调用 inloe_hr_talent_profile / inloe_hr_talent_recommend / inloe_hr_talent_reserve 做结构化只读下钻；仅当结构化工具无法覆盖或需要自定义统计时，才按本体映射用 inloe_hr_db_tables/describe/query 执行单条只读 SELECT/WITH 兜底（单次问题最多 2 次，禁止写、多语句、FETCH、整表导出）。回答必须区分“知识库口径/汇总”“本体口径/约束”与“数据下钻明细”，按层标注 citations；只读访问、按需脱敏，仅用于问答演示与联调，不作为正式任免、薪酬或处分依据，具体以企业现行制度、劳动合同和当地政策为准。"
 }

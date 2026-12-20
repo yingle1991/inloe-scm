@@ -3,7 +3,7 @@
   "info": {
     "title": "INLOE × DSH POC API",
     "version": "1.8.0",
-    "description": "INLOE 招采数字员工可行性 POC 的接口契约。\n\n新增行业方案数字员工（router_agent solution_templates 迁移，`sol-*`，10 个，统一结果信封 {status,data:{summary,decision,next_steps,risk_notes},issues}）。\n\n包含两层：\n1. `/internal/**`：DSH 集成网关内部 API（Node，默认 8090），供 Java 业务侧调用。\n2. `/api/tasks/**`：Java 业务 API（默认 8080），供前端/业务系统调用，负责权限、落库、审批审计与事件投影。\n\n统一约定：\n- 任务状态为九态封闭状态机：CREATED → AUTHORIZED → QUEUED → RUNNING ⇄ WAITING_APPROVAL → COMPLETED，另有 FAILED / CANCELLED / TIMEOUT 终态；终态不可迁出，迟到结果被丢弃。\n- 建任务 `clientRequestId` 幂等；审批 `approvalId` 幂等；重复请求返回 `replayed: true`。\n- 错误统一为 `{\"error\":{\"code\",\"message\"}}`，HTTP 状态码随错误语义返回。\n- 事件流 `seq` 单调连续，支持 `Last-Event-ID` 续传；事件体不含模型思维链。\n- 任务超时：建任务可传 `context.deadlineAt`（ISO 8601，须晚于当前且不超过 24h），否则按 `INLOE_TASK_TIMEOUT_MS`（默认 300s）；到期转 `TIMEOUT` 并在途审批自动拒绝。每任务独立 DSH 子进程，超时/取消先拒绝未决审批并落终态，再 `SIGTERM` 终止所属进程，3s 未退出升级 `SIGKILL`；迟到事件、审批帧与结果文件全部丢弃，`gw_task_execution.cancel_requested_at/process_exited_at/exit_code` 记录真实取消时延。审批超时：`INLOE_APPROVAL_TIMEOUT_MINUTES`（默认 0 关闭）开启后，进入待审批按 min(timeoutAt, requestedAt+N) 计时；到期自动拒绝未决审批（reviewer=SYSTEM、reason=APPROVAL_TIMEOUT），任务转 TIMEOUT（GW_APPROVAL_TIMEOUT）并写 SYSTEM 审计。网关重启时扫描未终结任务：QUEUED 未过期则重新入队、过期转 TIMEOUT；RUNNING 转 FAILED（GW_RECOVERED_ORPHAN），不自动重跑；待审批任务在审批超时开启时沿用落库时间继续等待，否则按原行为转 FAILED。\n- 进程池：`INLOE_DSH_MAX_PROCESSES`（默认 8）、`INLOE_DSH_MAX_PROCESSES_PER_TENANT`（默认 4）限制并发，超出 FIFO 排队；`INLOE_DSH_QUEUE_TIMEOUT_MS`（默认 30s）排队超时任务失败并标记 `GW_QUEUE_TIMEOUT`（进程池内部 `GW_DSH_QUEUE_TIMEOUT` 统一映射）；启动失败/握手超时/异常退出映射 GW_DSH_SPAWN_FAILED / GW_DSH_STARTUP_TIMEOUT / GW_DSH_HANDSHAKE_FAILED / GW_DSH_PROCESS_EXITED。\n- 配额：租户活跃任务超限返回 429 `GW_QUOTA_EXCEEDED`（按 `gw_task` 非终态计数，多副本口径一致）；单任务工具调用超限报 `GW_TOOL_QUOTA_EXCEEDED`。\n- 状态外置故障：`INLOE_STATE_STORE=mysql` 时数据库不可用返回 503 `GW_DB_UNAVAILABLE`（不静默成功）；Redis 仅做实时通知，不可用时降级为按 `seq` 从 MySQL 回放，事件不丢。\n\nPOC 已知边界（生产需补）：文件归属仅绑定租户，尚未绑定项目；除建任务与审批待办外的内部读取接口依赖内网可信，未逐请求校验租户。\n\n主要错误码：GW_BAD_REQUEST / GW_BAD_JSON / GW_INVALID_FILENAME / GW_FILE_TOO_LARGE / GW_FILE_FORBIDDEN / GW_FILE_OWNER_WRITE_FAILED / GW_PAYLOAD_TOO_LARGE / GW_TENANT_MISMATCH / GW_PROJECT_FORBIDDEN / GW_TOOL_NOT_ALLOWED / GW_AGENT_PROFILE_UNKNOWN / GW_INVALID_DEADLINE / GW_QUOTA_EXCEEDED / GW_TOOL_QUOTA_EXCEEDED / GW_TASK_NOT_FOUND / GW_STATE_CONFLICT / GW_TASK_TERMINAL / GW_APPROVAL_NOT_FOUND / GW_SESSION_NOT_FOUND / GW_TASK_TIMEOUT / GW_APPROVAL_TIMEOUT / GW_QUEUE_TIMEOUT / GW_RECOVERED_ORPHAN / GW_DB_UNAVAILABLE / GW_DSH_QUEUE_TIMEOUT / GW_DSH_STARTUP_TIMEOUT / GW_DSH_SPAWN_FAILED / GW_DSH_HANDSHAKE_FAILED / GW_DSH_PROCESS_EXITED / GW_UPSTREAM_ERROR / GW_UNREACHABLE / SANDBOX_INVALID_FILE_ID / SANDBOX_FILE_NOT_FOUND。业务侧错误码：AUTH_REQUIRED / FORBIDDEN / BAD_REQUEST / TASK_NOT_FOUND / GW_UNREACHABLE / PROJECT_REQUIRED / FILE_NAME_INVALID / FILE_TOO_LARGE / FILE_TYPE_UNSUPPORTED / DOCUMENT_NOT_FOUND / DOCUMENT_STATE_CONFLICT / OBJECT_KEY_INVALID / OBJECT_NOT_FOUND / OBJECT_TOO_LARGE / OBJECT_SIZE_MISMATCH / OBJECT_CONTENT_TYPE_MISMATCH / OBJECT_HASH_MISMATCH / SCOPE_DENIED。招采工具内部通道错误码：BID_TOOL_NOT_FOUND / BID_TOOL_PARAM_INVALID / BID_TOOL_PARAM_UNKNOWN / BID_TOOL_FORBIDDEN / BID_TOOL_EXEC_FAILED / INTERNAL_TOKEN_MISSING / INTERNAL_TOKEN_INVALID / INTERNAL_TOKEN_EXPIRED；解析登记类：BID_DOCUMENT_NOT_FOUND / BID_DOCUMENT_NOT_READY / BID_PARSE_UNSUPPORTED / BID_PARSE_EMPTY / BID_PARSE_FAILED / BID_STORAGE_UNAVAILABLE；归口索引类：BID_CLAUSE_NOT_FOUND；评标结论类：BID_FINDING_NOT_FOUND；导出产物类：BID_ARTIFACT_NOT_FOUND。契约冻结：v1.0.0（2026-12-05），此后接口、枚举与错误码变更须同步本文件并通过 npm run openapi:check。 新增千帆知识库对接：Java `/api/knowledge-bases`（知识库列表）与 `/api/knowledge-bases/query`（知识库检索），错误码 QIANFAN_KB_UNAVAILABLE / QIANFAN_KB_INVALID / QIANFAN_KB_AUTH_FAILED / QIANFAN_KB_TIMEOUT / QIANFAN_KB_REJECTED / QIANFAN_KB_ERROR。 新增标书评标流程编排：Java `/api/bid-eval-flows`（定义、创建、详情、确认评分表、取消、JSON/HTML 评标报告），参照 BBMG 五阶段/九个数字员工，错误码 FLOW_NOT_FOUND / FLOW_NO_DOCUMENTS / FLOW_NO_BIDDERS / FLOW_NO_RUBRIC / FLOW_RUBRIC_EMPTY / FLOW_RUBRIC_INVALID / FLOW_GATE_INVALID / FLOW_NOT_AWAITING_RUBRIC / FLOW_NOT_CANCELLABLE / FLOW_REPORT_NOT_READY / FLOW_CONFLICT / FLOW_CANCELLED / FLOW_STEP_FAILED / FLOW_STEP_ERROR / FLOW_STATE_CONFLICT / FLOW_INTERNAL_ERROR / FLOW_TEMPLATE_NOT_FOUND / FLOW_TEMPLATE_INVALID / FLOW_REQUIRED_STEP / VALIDATION_ERROR。 新增轻量流程模板画布：`/api/bid-eval-flows/templates`（租户级模板列表/详情/保存，仅管理员可保存，固定五阶段 + 九数字员工启停/单步超时/评分项上限，人工确认评分表关卡锁定不可关闭）；模板定义在管理端 `/workbench/settings/flow-templates` 页面维护，招标工作台仅选择模板发起流程；创建流程可传 templateId 并快照模板配置。 新增视频知识模块：Java `/api/videos`（视频上传预签名/完成校验、解析管线状态与转写/关键帧/结论读取、人工修订与确认、混合知识切片、跨视频检索、视频问答、千帆知识库切片直接写入/JSONL 同步包导出/登记/推送），错误码 DISABLED / TYPE_UNSUPPORTED / TOO_LARGE / UPLOAD_INVALID / NOT_FOUND / ANALYSIS_NOT_READY / ANALYSIS_CONFIRMED / ANALYSIS_REQUIRED / STATE_CONFLICT / KB_REGISTER_INVALID / KB_SYNC_NOT_FOUND / KB_PUSH_UNCONFIGURED / KB_PUSH_FAILED / KB_QIANFAN_INVALID / KB_QIANFAN_DOCUMENT_REQUIRED / KB_QIANFAN_DOCUMENT_INVALID / KB_QIANFAN_UNCONFIGURED / KB_QIANFAN_SYNC_FAILED / QA_INVALID / STORAGE_UNAVAILABLE。"
+    "description": "INLOE 招采数字员工可行性 POC 的接口契约。\n\n新增行业方案数字员工（router_agent solution_templates 迁移，`sol-*`，10 个，统一结果信封 {status,data:{summary,decision,next_steps,risk_notes},issues}；另含 1 个绑定单一千帆知识库的「数科/信息公司经理经营分析助手」）。\n\n包含两层：\n1. `/internal/**`：DSH 集成网关内部 API（Node，默认 8090），供 Java 业务侧调用。\n2. `/api/tasks/**`：Java 业务 API（默认 8080），供前端/业务系统调用，负责权限、落库、审批审计与事件投影。\n\n统一约定：\n- 任务状态为九态封闭状态机：CREATED → AUTHORIZED → QUEUED → RUNNING ⇄ WAITING_APPROVAL → COMPLETED，另有 FAILED / CANCELLED / TIMEOUT 终态；终态不可迁出，迟到结果被丢弃。\n- 建任务 `clientRequestId` 幂等；审批 `approvalId` 幂等；重复请求返回 `replayed: true`。\n- 错误统一为 `{\"error\":{\"code\",\"message\"}}`，HTTP 状态码随错误语义返回。\n- 事件流 `seq` 单调连续，支持 `Last-Event-ID` 续传；事件体不含模型思维链。\n- 任务超时：建任务可传 `context.deadlineAt`（ISO 8601，须晚于当前且不超过 24h），否则按 `INLOE_TASK_TIMEOUT_MS`（默认 300s）；到期转 `TIMEOUT` 并在途审批自动拒绝。每任务独立 DSH 子进程，超时/取消先拒绝未决审批并落终态，再 `SIGTERM` 终止所属进程，3s 未退出升级 `SIGKILL`；迟到事件、审批帧与结果文件全部丢弃，`gw_task_execution.cancel_requested_at/process_exited_at/exit_code` 记录真实取消时延。审批超时：`INLOE_APPROVAL_TIMEOUT_MINUTES`（默认 0 关闭）开启后，进入待审批按 min(timeoutAt, requestedAt+N) 计时；到期自动拒绝未决审批（reviewer=SYSTEM、reason=APPROVAL_TIMEOUT），任务转 TIMEOUT（GW_APPROVAL_TIMEOUT）并写 SYSTEM 审计。网关重启时扫描未终结任务：QUEUED 未过期则重新入队、过期转 TIMEOUT；RUNNING 转 FAILED（GW_RECOVERED_ORPHAN），不自动重跑；待审批任务在审批超时开启时沿用落库时间继续等待，否则按原行为转 FAILED。\n- 进程池：`INLOE_DSH_MAX_PROCESSES`（默认 8）、`INLOE_DSH_MAX_PROCESSES_PER_TENANT`（默认 4）限制并发，超出 FIFO 排队；`INLOE_DSH_QUEUE_TIMEOUT_MS`（默认 30s）排队超时任务失败并标记 `GW_QUEUE_TIMEOUT`（进程池内部 `GW_DSH_QUEUE_TIMEOUT` 统一映射）；启动失败/握手超时/异常退出映射 GW_DSH_SPAWN_FAILED / GW_DSH_STARTUP_TIMEOUT / GW_DSH_HANDSHAKE_FAILED / GW_DSH_PROCESS_EXITED。\n- 配额：租户活跃任务超限返回 429 `GW_QUOTA_EXCEEDED`（按 `gw_task` 非终态计数，多副本口径一致）；单任务工具调用超限报 `GW_TOOL_QUOTA_EXCEEDED`。\n- 状态外置故障：`INLOE_STATE_STORE=mysql` 时数据库不可用返回 503 `GW_DB_UNAVAILABLE`（不静默成功）；Redis 仅做实时通知，不可用时降级为按 `seq` 从 MySQL 回放，事件不丢。\n\nPOC 已知边界（生产需补）：文件归属仅绑定租户，尚未绑定项目；除建任务与审批待办外的内部读取接口依赖内网可信，未逐请求校验租户。\n\n主要错误码：GW_BAD_REQUEST / GW_BAD_JSON / GW_INVALID_FILENAME / GW_FILE_TOO_LARGE / GW_FILE_FORBIDDEN / GW_FILE_OWNER_WRITE_FAILED / GW_PAYLOAD_TOO_LARGE / GW_TENANT_MISMATCH / GW_PROJECT_FORBIDDEN / GW_TOOL_NOT_ALLOWED / GW_AGENT_PROFILE_UNKNOWN / GW_INVALID_DEADLINE / GW_QUOTA_EXCEEDED / GW_TOOL_QUOTA_EXCEEDED / GW_TASK_NOT_FOUND / GW_STATE_CONFLICT / GW_TASK_TERMINAL / GW_APPROVAL_NOT_FOUND / GW_SESSION_NOT_FOUND / GW_TASK_TIMEOUT / GW_APPROVAL_TIMEOUT / GW_QUEUE_TIMEOUT / GW_RECOVERED_ORPHAN / GW_DB_UNAVAILABLE / GW_DSH_QUEUE_TIMEOUT / GW_DSH_STARTUP_TIMEOUT / GW_DSH_SPAWN_FAILED / GW_DSH_HANDSHAKE_FAILED / GW_DSH_PROCESS_EXITED / GW_UPSTREAM_ERROR / GW_UNREACHABLE / SANDBOX_INVALID_FILE_ID / SANDBOX_FILE_NOT_FOUND。业务侧错误码：AUTH_REQUIRED / FORBIDDEN / BAD_REQUEST / TASK_NOT_FOUND / GW_UNREACHABLE / PROJECT_REQUIRED / FILE_NAME_INVALID / FILE_TOO_LARGE / FILE_TYPE_UNSUPPORTED / DOCUMENT_NOT_FOUND / DOCUMENT_STATE_CONFLICT / OBJECT_KEY_INVALID / OBJECT_NOT_FOUND / OBJECT_TOO_LARGE / OBJECT_SIZE_MISMATCH / OBJECT_CONTENT_TYPE_MISMATCH / OBJECT_HASH_MISMATCH / SCOPE_DENIED。招采工具内部通道错误码：BID_TOOL_NOT_FOUND / BID_TOOL_PARAM_INVALID / BID_TOOL_PARAM_UNKNOWN / BID_TOOL_FORBIDDEN / BID_TOOL_EXEC_FAILED / INTERNAL_TOKEN_MISSING / INTERNAL_TOKEN_INVALID / INTERNAL_TOKEN_EXPIRED；解析登记类：BID_DOCUMENT_NOT_FOUND / BID_DOCUMENT_NOT_READY / BID_PARSE_UNSUPPORTED / BID_PARSE_EMPTY / BID_PARSE_FAILED / BID_STORAGE_UNAVAILABLE；归口索引类：BID_CLAUSE_NOT_FOUND；评标结论类：BID_FINDING_NOT_FOUND；导出产物类：BID_ARTIFACT_NOT_FOUND。契约冻结：v1.0.0（2026-12-05），此后接口、枚举与错误码变更须同步本文件并通过 npm run openapi:check。 新增千帆知识库对接：Java `/api/knowledge-bases`（知识库列表）与 `/api/knowledge-bases/query`（知识库检索），错误码 QIANFAN_KB_UNAVAILABLE / QIANFAN_KB_INVALID / QIANFAN_KB_AUTH_FAILED / QIANFAN_KB_TIMEOUT / QIANFAN_KB_REJECTED / QIANFAN_KB_ERROR。 新增标书评标流程编排：Java `/api/bid-eval-flows`（定义、创建、详情、确认评分表、取消、JSON/HTML 评标报告），参照 BBMG 五阶段/九个数字员工，错误码 FLOW_NOT_FOUND / FLOW_NO_DOCUMENTS / FLOW_NO_BIDDERS / FLOW_NO_RUBRIC / FLOW_RUBRIC_EMPTY / FLOW_RUBRIC_INVALID / FLOW_GATE_INVALID / FLOW_NOT_AWAITING_RUBRIC / FLOW_NOT_CANCELLABLE / FLOW_REPORT_NOT_READY / FLOW_CONFLICT / FLOW_CANCELLED / FLOW_STEP_FAILED / FLOW_STEP_ERROR / FLOW_STATE_CONFLICT / FLOW_INTERNAL_ERROR / FLOW_TEMPLATE_NOT_FOUND / FLOW_TEMPLATE_INVALID / FLOW_REQUIRED_STEP / VALIDATION_ERROR。 新增轻量流程模板画布：`/api/bid-eval-flows/templates`（租户级模板列表/详情/保存，仅管理员可保存，固定五阶段 + 九数字员工启停/单步超时/评分项上限，人工确认评分表关卡锁定不可关闭）；模板定义在管理端 `/workbench/settings/flow-templates` 页面维护，招标工作台仅选择模板发起流程；创建流程可传 templateId 并快照模板配置。 新增视频知识模块：Java `/api/videos`（视频上传预签名/完成校验、解析管线状态与转写/关键帧/结论读取、人工修订与确认、混合知识切片、跨视频检索、视频问答、千帆知识库切片直接写入/JSONL 同步包导出/登记/推送），错误码 DISABLED / TYPE_UNSUPPORTED / TOO_LARGE / UPLOAD_INVALID / NOT_FOUND / ANALYSIS_NOT_READY / ANALYSIS_CONFIRMED / ANALYSIS_REQUIRED / STATE_CONFLICT / KB_REGISTER_INVALID / KB_SYNC_NOT_FOUND / KB_PUSH_UNCONFIGURED / KB_PUSH_FAILED / KB_QIANFAN_INVALID / KB_QIANFAN_DOCUMENT_REQUIRED / KB_QIANFAN_DOCUMENT_INVALID / KB_QIANFAN_UNCONFIGURED / KB_QIANFAN_SYNC_FAILED / QA_INVALID / STORAGE_UNAVAILABLE。"
   },
   "servers": [
     {
@@ -2038,7 +2038,7 @@
         ],
         "operationId": "listGatewayProfiles",
         "summary": "数字员工能力目录（内部）",
-        "description": "返回网关已注册的全部数字员工及其工具白名单：标准 6 个（其中 bid-ask 招采问数附 templateId/promptVersion/skills，工具含数仓、千帆知识库、视频与招采本体）、BBMG 标书审查 9 个（family=bbmg）、行业方案 10 个（family=solution，附 templateId/industry/role/demoQuestions/skills）。BBMG/行业方案/招采问数数字员工均附带 schemaVersion、promptVersion。供业务服务与 Inloe 插件复用能力目录，不在调用方重复维护清单。",
+        "description": "返回网关已注册的全部数字员工及其工具白名单：标准 6 个（其中 bid-ask 招采问数附 templateId/promptVersion/skills，工具含数仓、千帆知识库、视频与招采本体）、BBMG 标书审查 9 个（family=bbmg）、行业方案 11 个（family=solution，附 templateId/industry/role/demoQuestions/skills，绑定单一千帆知识库的方案另附 knowledgeBase 且工具白名单额外放行 inloe_kb_query（经营分析方案还需 inloe_ledger_query 优先下钻自有只读履约台账，inloe_db_query 仅作可选兜底））。BBMG/行业方案/招采问数数字员工均附带 schemaVersion、promptVersion。供业务服务与 Inloe 插件复用能力目录，不在调用方重复维护清单。",
         "security": [
           {
             "tenantHeader": []
@@ -2116,6 +2116,25 @@
                           },
                           "role": {
                             "type": "string"
+                          },
+                          "knowledgeBase": {
+                            "type": "object",
+                            "nullable": true,
+                            "description": "绑定知识库信息；单库方案非空，其余数字员工为 null",
+                            "properties": {
+                              "provider": {
+                                "type": "string"
+                              },
+                              "mode": {
+                                "type": "string"
+                              },
+                              "knowledgebaseIds": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              }
+                            }
                           },
                           "description": {
                             "type": "string"
@@ -9647,6 +9666,7 @@
               "sol-education-course-consultant-assistant",
               "sol-finance-tax-compliance-assistant",
               "sol-hr-employee-service-assistant",
+              "sol-info-company-ops-manager-assistant",
               "sol-legal-contract-assistant",
               "sol-manufacturing-quality-assistant",
               "sol-medical-in-hospital-service-assistant",
@@ -9654,7 +9674,7 @@
               "sol-property-service-assistant",
               "sol-sales-enablement-assistant"
             ],
-            "description": "数字员工档案；BBMG 九个与行业方案十个数字员工的 taskType 与 agentProfile 同名成对，工具白名单仅 inloe_result_submit"
+            "description": "数字员工档案；BBMG 九个与行业方案十一个数字员工的 taskType 与 agentProfile 同名成对；工具白名单默认仅 inloe_result_submit，HR 方案额外放行 8 个只读 HR 工具，绑定单一千帆知识库的经营分析方案额外放行 inloe_kb_query、inloe_ledger_query 与可选 inloe_db_query（运行时由 INLOE_KB_SCOPE_IDS 与令牌 kbScopeIds 强制唯一知识库范围，禁止 inloe_kb_list 与其他知识库；inloe_ledger_query 仅在知识库汇总不足时查询自有只读履约台账，inloe_db_query 仅在自有台账返回 LEDGER_UNAVAILABLE、无结果或超出结构化字段范围时兜底，未配置应用凭据返回 QIANFAN_DB_UNAVAILABLE）"
           },
           "clientRequestId": {
             "type": "string",
@@ -9741,7 +9761,11 @@
                     "inloe_bid_response_check",
                     "inloe_bid_finding_list",
                     "inloe_bid_export_plan",
-                    "inloe_bid_export_report"
+                    "inloe_bid_export_report",
+                    "inloe_kb_list",
+                    "inloe_kb_query",
+                    "inloe_ledger_query",
+                    "inloe_db_query"
                   ]
                 }
               },

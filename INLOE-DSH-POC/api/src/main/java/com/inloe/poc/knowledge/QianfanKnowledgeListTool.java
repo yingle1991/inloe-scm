@@ -37,6 +37,9 @@ public class QianfanKnowledgeListTool implements BidTool {
 
     @Override
     public Map<String, Object> execute(BidToolContext context, Map<String, Object> params) {
+        if (context != null && !context.kbScopeIds().isEmpty()) {
+            throw BidToolException.forbidden("任务已绑定唯一知识库，禁止列举知识库");
+        }
         Integer pageNo = asInt(params, "pageNo");
         Integer pageSize = asInt(params, "pageSize");
         if (pageNo != null && pageNo < 1) {

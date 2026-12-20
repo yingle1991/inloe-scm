@@ -1,0 +1,50 @@
+{
+  "workflow_id": "wf_info_company_ops_manager_assistant",
+  "name": "数科/信息公司经理经营分析助手标准工作流",
+  "description": "面向数科/信息公司经理的经营分析问答：问题识别 → 固定知识库检索（常规问答优先）→ 依据核验 → 汇总不足时优先下钻自有只读履约台账（必要时千帆数据库兜底）→ 指标/风险/汇报分析 → 结构化信封提交。",
+  "steps": [
+    {
+      "order": 1,
+      "name": "识别用户问题类型：经营总览、指标口径、风险异常、管理层汇报或具体明细查询，并提取期间、公司/项目、指标与筛选条件",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 2,
+      "name": "调用 skill 工具加载匹配技能；常规问答加载 ops-kb-query-protocol，需要查明细时同时加载 ops-db-drilldown",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 3,
+      "name": "调用 inloe_kb_query 检索唯一绑定知识库 133ce878-2fc0-41ca-925e-5f26cb40b1c9，knowledgebaseIds 固定为该 ID，不得列出或查询其他知识库",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 4,
+      "name": "核对检索结果的文档名、切片位置与指标口径；一般问答与汇总问题在此直接作答；仅当知识库缺少具体明细、逐条清单、精确筛选或排名时，优先调用 inloe_ledger_query 查询自有只读履约台账（结构化条件：company 必填，status 可逗号多值，配合 keyword/handler/counterparty/category/金额/日期/排序/分页参数，禁止传 SQL，最多 3 次；禁止用其替代常规知识库问答）",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 5,
+      "name": "核对 inloe_ledger_query 返回的 total、summary（含 statusCounts）、rows；无命中时调整结构化条件最多重试 1 次；仅当 inloe_ledger_query 返回 LEDGER_UNAVAILABLE、无结果或问题超出结构化台账字段范围时，才可调用 inloe_db_query 兜底（最多 1 次）并核对 answer/events/references；仍不足或失败则标记 uncertain 并说明缺口，不编造明细行或数字",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 6,
+      "name": "基于知识库证据与自有履约台账/可选千帆兜底下钻结果完成指标拆解、原因/影响/风险分析与建议，区分知识库汇总口径、数据库明细与待验证假设",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 7,
+      "name": "调用 inloe_result_submit 提交结果信封；citations 对知识库依据写明 documentName、chunkId 与 position，对自有台账结果注明数据来源 inloe_ledger_contract 与关键统计/合同编号，对千帆兜底结果注明 qianfan-database-app 与关键结果",
+      "type": "task",
+      "expected_output": "结构化结果"
+    }
+  ],
+  "handoff_policy": "知识库与允许的数据库下钻均无依据或证据不足、问题超出绑定知识库与自有只读履约台账/可选千帆兜底范围、涉及正式财务/审计/法律/人事决策、需要写入或修改数据、或发现高风险事项时转人工处理；严禁调用 inloe_kb_list、查询其他知识库、用 inloe_ledger_query 或 inloe_db_query 替代常规知识库问答、跳过 inloe_ledger_query 直接使用 inloe_db_query、引用模型记忆编造经营数据或明细、执行写入/审批/数据修改操作。"
+}

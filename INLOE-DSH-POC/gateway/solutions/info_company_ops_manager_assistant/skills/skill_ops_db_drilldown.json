@@ -1,0 +1,74 @@
+{
+  "skill_id": "经营明细数据库下钻",
+  "dsh_name": "ops-db-drilldown",
+  "name": "经营明细台账下钻 Skill",
+  "description": "知识库汇总/口径无法回答具体明细时，规范优先调用 inloe_ledger_query 查询自有只读履约台账，必要时用 inloe_db_query 兜底，并标注来源。",
+  "instructions": "# 经营明细台账下钻\n\n- 本助手只有绑定知识库 `133ce878-2fc0-41ca-925e-5f26cb40b1c9` 是常规业务知识来源；一般问答、经营总览、指标口径、风险解释与管理层汇报必须先通过 `inloe_kb_query` 查知识库，禁止跳过知识库直接用 `inloe_ledger_query`，禁止跳过知识库直接用 `inloe_db_query`。\n- 仅当用户需要知识库汇总里没有的具体明细（例如某公司/某合同/某项目的逐条记录、合同编号、相对方、经办人、状态、日期、金额清单、精确筛选、排序或排名）时，才调用 `inloe_ledger_query` 下钻自有只读履约台账。\n- 调用前先完成至少一次 `inloe_kb_query`；若知识库已能回答，不得调用 `inloe_ledger_query`。\n- `inloe_ledger_query` 只接受结构化参数（禁止传入 SQL 文本）：`company` 必填（`信息公司` 或 `数科`）；`status` 可用英文或中文逗号传多值（`履约中`、`履约完成`、`履约延期`、`履约延期完成`、`履约未开始`、`已签署`、`已解除`）；可选 `keyword`（合同编号/合同名称/相对方/标的物字面包含）、`handler`（经办人精确）、`counterparty`（相对方字面包含）、`category`（合同一/二/三级分类字面包含）、`signingType`、`incomeExpenseType`、`openClosedType`、`relatedTransaction`、`minTotalAmount`、`maxTotalAmount`、`startDateFrom`、`startDateTo`、`endDateFrom`、`endDateTo`、`sortBy`（contractNo/totalAmount/executionStartDate/executionEndDate/createdDate/contractStatus）、`sortOrder`（asc/desc）、`limit`（1..100，默认 20）、`offset`（0..10000，默认 0）。\n- 返回字段包括 `source`（inloe-ledger）、`total`、`returned`、`summary`（`totalCount`、`totalAmountSum`、`receivedAmountSum`、`paidAmountSum`、`statusCounts`）与 `rows`（camelCase 字段）；`total` 大于 `returned` 时用 `offset` 翻页或收窄筛选，禁止臆造未返回的明细。\n- 单次问题最多调用 `inloe_ledger_query` 3 次：第一次按用户条件查询；无结果或字段不清时，仅调整结构化条件重试；仍无结果时如实说明。证据足够后立即提交结果，不要重复查询；只提炼 summary 与少量代表性合同编号，禁止在最终结果中粘贴全部 rows；提交成功后只回复“已提交”，不要复述结果。\n- 仅当 `inloe_ledger_query` 返回 `LEDGER_UNAVAILABLE`、无结果或问题超出结构化台账字段范围时，才可调用 `inloe_db_query` 兜底（自然语言 `query`，<=2000 字，写清公司、对象、筛选条件、指标与期间，最多 1 次）；不得跳过 `inloe_ledger_query` 直接使用 `inloe_db_query`。\n- 数据库返回结果必须与知识库内容区分：回答中分别标注“知识库汇总/口径”与“数据库下钻明细”，不得把数据库结果说成知识库原文，也不得编造筛选结果、合同明细、金额或统计数字。\n- `citations` 对自有台账结果必须标注数据来源（例如 `数据库下钻（inloe-ledger-contract）：履约台账查询汇总 + 关键统计/合同编号`）；对千帆兜底结果标注 `数据库下钻（qianfan-database-app）：查询摘要 + 关键结果`；对仍使用的知识库依据保留 `documentName`、`chunkId`、`position`。\n- 若自有台账查询或兜底查询报不可用/失败/无结果，或问题超出绑定数据库范围，必须在 `issues` 说明并在结果中使用 `status=uncertain`，必要时建议转人工；严禁执行任何写操作或修改数据。\n- 最终结果通过 `inloe_result_submit` 按结果信封提交。",
+  "input_schema": {
+    "type": "object",
+    "required": [
+      "user_request",
+      "context"
+    ],
+    "properties": {
+      "user_request": {
+        "type": "string",
+        "description": "用户需要查询明细的经营分析问题原文"
+      },
+      "context": {
+        "type": "string",
+        "description": "公司范围、业务对象、筛选条件、期间或知识库检索缺口说明"
+      }
+    }
+  },
+  "output_schema": {
+    "type": "object",
+    "properties": {
+      "summary": {
+        "type": "string"
+      },
+      "decision": {
+        "type": "string"
+      },
+      "next_steps": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "risk_notes": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "citations": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "example_input": {
+    "user_request": "帮我查一下信息公司履约台账中当前异常状态的合同明细。",
+    "context": "知识库总览只有汇总口径，没有逐条异常合同清单；公司=信息公司，状态=履约延期,履约延期完成。"
+  },
+  "example_output": {
+    "summary": "已通过自有只读履约台账查询获取信息公司异常状态合同明细",
+    "decision": "建议逐项核对异常合同的责任人与整改节点",
+    "next_steps": [
+      "核对台账返回的异常合同清单",
+      "结合知识库风险口径判断影响",
+      "将高风险事项转人工确认"
+    ],
+    "risk_notes": [
+      "台账结果来自自有只读履约台账，正式数据以业务系统为准。"
+    ],
+    "citations": [
+      "documentName=履约统一台账-信息公司｜知识库总览.md，chunkId=xxx，position=第2段",
+      "数据库下钻（inloe-ledger-contract）：信息公司履约延期/履约延期完成合同查询汇总与关键合同编号"
+    ]
+  },
+  "failure_message": "自有台账查询未返回可用明细，请补充公司、合同/项目名称、状态或日期范围后重试；不可用或仍不足时请转人工核查。"
+}

@@ -17,7 +17,12 @@ import { PROMPT_VERSION, buildBidReviewPrompt } from '../prompts/bid-review.mjs'
 import { PROMPT_VERSION as BID_DOMAIN_PROMPT_VERSION, buildBidDomainReviewPrompt } from '../prompts/bid-domain-review.mjs';
 import { PROMPT_VERSION as BID_ASK_PROMPT_VERSION, buildBidAskPrompt } from '../prompts/bid-ask.mjs';
 import { isBbmgTaskType, bbmgPromptVersion, buildBbmgPrompt } from '../profiles/bbmg.mjs';
-import { isSolutionTaskType, solutionPromptVersion, buildSolutionPrompt } from '../profiles/solutions.mjs';
+import {
+  isSolutionTaskType,
+  solutionPromptVersion,
+  solutionKnowledgeBase,
+  buildSolutionPrompt,
+} from '../profiles/solutions.mjs';
 import { mergeSolutionSkills, renderSolutionSkillDir, skillProfileFor } from '../profiles/solutionSkills.mjs';
 import { createSolutionSkillStore } from '../store/skillStore.mjs';
 import { bidRoleForAllowlist, mintBidToken } from '../bidToken.mjs';
@@ -522,6 +527,8 @@ export class DshRuntime {
     if (skillContext?.root) env.DSH_BUNDLED_SKILL_DIR = skillContext.root;
     if (!allowlist) return env;
     env.INLOE_TASK_ALLOWLIST = JSON.stringify(allowlist);
+    const kbScopeIds = solutionKnowledgeBase(task.taskType)?.knowledgebaseIds ?? null;
+    if (kbScopeIds?.length) env.INLOE_KB_SCOPE_IDS = JSON.stringify(kbScopeIds);
     const role = bidRoleForAllowlist(allowlist);
     if (!role) return env;
     const secret = process.env.INLOE_INTERNAL_TOKEN_SECRET;
@@ -538,6 +545,7 @@ export class DshRuntime {
       taskId: task.taskId,
       role,
       secret,
+      kbScopeIds: kbScopeIds ?? undefined,
       ttlSeconds: this.bidTokenTtlSeconds,
     });
     return env;

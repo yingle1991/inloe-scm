@@ -1,0 +1,34 @@
+[
+  {
+    "question": "本期公司经营情况如何？请概括收入、利润、现金流和主要风险。",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "数科/信息公司近期的重点项目和经营指标有哪些变化？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "目前经营分析中有哪些需要管理层重点关注的问题？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "请按知识库说明公司经营分析的核心指标口径。",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "项目毛利下降可能有哪些原因？下一步应如何跟踪？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "请给出本季度经营分析会的汇报要点。",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "应收账款和现金流指标出现波动时应如何分析？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "请结合知识库列出经营分析中常见的风险预警信号。",
+    "source_type": "template_recommended"
+  }
+]

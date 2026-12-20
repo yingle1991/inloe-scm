@@ -2,7 +2,7 @@
   "skill_id": "岗位人才推荐与储备",
   "dsh_name": "hr-talent-recommend",
   "name": "岗位人才推荐与储备 Skill",
-  "description": "按岗位关键词输出推荐人选与五步评分构成，或输出后备梯队 R/S 分层与健康度；严格遵循在职、经验降级与数据缺口口径。",
+  "description": "知识库口径不足且用户需要岗位推荐人选或后备梯队时，先经 EvoOntology 本体语义解析，再优先调用结构化只读工具输出推荐人选与五步评分构成或 R/S 分层健康度，严格遵循在职、经验降级与数据缺口口径。",
   "input_schema": {
     "type": "object",
     "required": [
@@ -40,6 +40,12 @@
         "items": {
           "type": "string"
         }
+      },
+      "citations": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
       }
     }
   },
@@ -57,8 +63,13 @@
     ],
     "risk_notes": [
       "快照口径与考核覆盖有限"
+    ],
+    "citations": [
+      "知识库：07_HR数据口径与约束清单·推荐/储备口径",
+      "本体：ontology_v1 term_recommend_score / con_hr_status / con_succ_caliber",
+      "数据下钻（inloe_hr_talent_recommend）：keyword=财务核算专员，top=10"
     ]
   },
   "failure_message": "岗位未匹配或工具不可用时，请说明原因并建议改用标准岗位名/岗位编码或补充条件。",
-  "instructions": "# 岗位人才推荐与储备（hr-talent-recommend）\n\n## 适用问题\n岗位适合人选/人才推荐、岗位推荐综合分、后备梯队 R/S 分层与健康度、继任/接班人、岗位人才池规模。\n\n## 步骤\n1. 先用 hr-ontology-semantics 解析核心概念：岗位推荐综合分、R/S储备分层、继任、标准岗位、岗位、在职、岗位说明书、绩效考核、关键工作经历，并读取约束 con_hr_status、con_job_level_sentinel、con_pkh_coverage、con_pwe_sparse、con_succ_caliber、con_family_enum、con_level_scale。\n2. 推荐：调用 inloe_hr_talent_recommend，参数 {\"keyword\":\"岗位名称/标准岗位/岗位编码\",\"top\":10,\"minWorkYears\":可选,\"maxWorkYears\":可选,\"pool\":300}；输出综合评分与五步评分构成，并说明各维度数据缺口。\n3. 储备/继任：调用 inloe_hr_talent_reserve，参数 {\"keyword\":\"岗位名称/标准岗位/岗位编码\",\"top\":10}；输出 R/S 分层、健康度与候选依据。\n4. 工具返回无匹配或 ok:false 时，说明无匹配并建议改用标准岗位名/岗位编码或放宽条件；不得编造候选人、评分或健康度。\n\n## 评分与口径要点\n- 推荐/继任候选必须在职（HR_STATUS='A'），排除不在岗（岗位分类“不在岗”）和仅离职记录。\n- 经验匹配按 同标准岗位 > 同岗位子序列 > 同岗位分类 降级；职级/技能等标签缺失时不计分、不猜测。\n- 绩效考核表覆盖有限，无记录标“无数据”；PWE 仅 4 行，D/B 度事项分量数据不足。\n- 岗位说明书文档与 POS_Z 有重叠但约 2/3 编码不在 POS_Z，不能强行 join；岗位职级区间以说明书文档 r6 为准（库内 DC_JOB_LEVEL 为哨兵不可用）。\n- 工龄/司龄为快照文本口径，不能当作实时值；输出时说明快照限制。\n- citations 写明 inloe_hr_talent_recommend / inloe_hr_talent_reserve、相关术语/mapping/约束/evidence id。"
+  "instructions": "# 岗位人才推荐与储备（hr-talent-recommend）\n\n## 知识库优先与适用问题\n- 先判断知识库是否足够：制度流程、推荐/储备口径、评分规则或汇总说明仅依据本方案 7 篇本地知识文档回答，不调用 HR 数据工具。\n- 仅当用户需要具体岗位的推荐人选、评分构成、后备梯队 R/S 分层或健康度明细时，才进入以下数据下钻；知识库口径与数据下钻明细需分开标注。\n\n## 步骤\n1. 先用 hr-ontology-semantics 解析核心概念：岗位推荐综合分、R/S储备分层、继任、标准岗位、岗位、在职、岗位说明书、绩效考核、关键工作经历，并读取约束 con_hr_status、con_job_level_sentinel、con_pkh_coverage、con_pwe_sparse、con_succ_caliber、con_family_enum、con_level_scale。\n2. 推荐：优先调用结构化只读工具 inloe_hr_talent_recommend，参数 {\"keyword\":\"岗位名称/标准岗位/岗位编码\",\"top\":10,\"minWorkYears\":可选,\"maxWorkYears\":可选,\"pool\":300}；输出综合评分与五步评分构成，并说明各维度数据缺口。\n3. 储备/继任：优先调用结构化只读工具 inloe_hr_talent_reserve，参数 {\"keyword\":\"岗位名称/标准岗位/岗位编码\",\"top\":10}；输出 R/S 分层、健康度与候选依据。\n4. 仅当结构化工具无法覆盖所需统计或返回无匹配/不可用时，才按本体映射转 hr-db-query 做只读 SQL 兜底（单次问题最多 2 次）；不得跳过本体或结构化工具直接查库。\n5. 工具返回无匹配或 ok:false 时，说明无匹配并建议改用标准岗位名/岗位编码或放宽条件；不得编造候选人、评分或健康度。\n\n## 评分与口径要点\n- 推荐/继任候选必须在职（HR_STATUS='A'），排除不在岗（岗位分类“不在岗”）和仅离职记录。\n- 经验匹配按 同标准岗位 > 同岗位子序列 > 同岗位分类 降级；职级/技能等标签缺失时不计分、不猜测。\n- 绩效考核表覆盖有限，无记录标“无数据”；PWE 仅 4 行，D/B 度事项分量数据不足。\n- 岗位说明书文档与 POS_Z 有重叠但约 2/3 编码不在 POS_Z，不能强行 join；岗位职级区间以说明书文档 r6 为准（库内 DC_JOB_LEVEL 为哨兵不可用）。\n- 工龄/司龄为快照文本口径，不能当作实时值；输出时说明快照限制。\n\n## 来源分层与提交\n- 回答必须区分“知识库口径/汇总”“本体口径/约束（ontology_v1）”与“数据下钻明细（结构化工具或只读 SQL）”；citations 写明工具名、相关术语/mapping/约束/evidence id 与关键非敏感参数摘要，不粘贴完整候选人名单。\n- 证据足够后立即通过 inloe_result_submit 提交紧凑 JSON 结果信封，只保留关键结论与代表性候选/统计；提交成功后只回复“已提交”。"
 }

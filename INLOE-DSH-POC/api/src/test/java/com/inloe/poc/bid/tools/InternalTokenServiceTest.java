@@ -68,4 +68,24 @@ class InternalTokenServiceTest {
                 .isInstanceOfSatisfying(BidToolException.class,
                         e -> assertThat(e.code()).isEqualTo(BidToolException.TOKEN_INVALID));
     }
+
+    @Test
+    void mintsAndVerifiesOptionalKbScopeIds() {
+        String token = service.mint("tenant_001", null, "project_001", "task_ops", "viewer",
+                java.util.List.of("kb-only", "kb-only"), Duration.ofMinutes(5));
+
+        InternalTokenService.Claims claims = service.verify(token);
+
+        assertThat(claims.kbScopeIds()).containsExactly("kb-only");
+        assertThat(claims.role()).isEqualTo("viewer");
+    }
+
+    @Test
+    void unscopedTokenHasEmptyKbScopeIds() {
+        String token = service.mint("tenant_001", "project_001", "task_001", "analyst", Duration.ofMinutes(5));
+
+        InternalTokenService.Claims claims = service.verify(token);
+
+        assertThat(claims.kbScopeIds()).isEmpty();
+    }
 }

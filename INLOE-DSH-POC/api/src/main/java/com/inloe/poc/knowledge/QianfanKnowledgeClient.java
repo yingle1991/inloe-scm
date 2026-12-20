@@ -50,6 +50,8 @@ public class QianfanKnowledgeClient {
     private static final DateTimeFormatter SIGN_TIME_FORMAT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final int MAX_SNIPPET = 300;
+    private static final int READ_ATTEMPTS = 3;
+    private static final long[] RETRY_BACKOFF_MS = {200, 500};
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() { };
 
     private final QianfanKnowledgeProperties props;
@@ -77,7 +79,7 @@ public class QianfanKnowledgeClient {
         body.put("projectId", projectId);
         body.put("pageNo", pageNo);
         body.put("pageSize", pageSize);
-        JsonNode root = post(ACTION_LIST, body);
+        JsonNode root = post(ACTION_LIST, body, READ_ATTEMPTS);
         JsonNode data = root.path("data");
         List<KnowledgeBaseView> items = new ArrayList<>();
         if (data.isArray()) {
@@ -98,7 +100,7 @@ public class QianfanKnowledgeClient {
 
     public QueryResponse queryKnowledge(Map<String, Object> requestBody) {
         requireConfigured();
-        JsonNode root = post(ACTION_QUERY, requestBody);
+        JsonNode root = post(ACTION_QUERY, requestBody, READ_ATTEMPTS);
         JsonNode chunksNode = root.path("chunks");
         if (!chunksNode.isArray()) {
             throw QianfanKnowledgeException.error(
@@ -130,7 +132,7 @@ public class QianfanKnowledgeClient {
         body.put("KnowledgeBaseID", kbId);
         body.put("PageNumber", pageNumber);
         body.put("PageSize", pageSize);
-        JsonNode root = post(ACTION_DOCUMENTS, body);
+        JsonNode root = post(ACTION_DOCUMENTS, body, READ_ATTEMPTS);
         JsonNode data = root.path("data");
         if (!data.isArray()) {
             throw QianfanKnowledgeException.error(
@@ -164,7 +166,7 @@ public class QianfanKnowledgeClient {
         body.put("KnowledgeBaseID", kbId);
         body.put("DocumentID", docId);
         body.put("content", content == null ? "" : content);
-        JsonNode root = post(ACTION_CREATE_CHUNK, body);
+        JsonNode root = post(ACTION_CREATE_CHUNK, body, 1);
         String chunkId = text(root, "id");
         if (chunkId.isBlank()) {
             chunkId = text(root, "chunkId");
@@ -192,7 +194,7 @@ public class QianfanKnowledgeClient {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("KnowledgeBaseID", kbId);
         body.put("ChunkID", targetChunkId);
-        post(ACTION_DELETE_CHUNK, body);
+        post(ACTION_DELETE_CHUNK, body, 1);
     }
 
     static String sign(String body, String secretKey, String requestId, String signTime) {
@@ -206,15 +208,29 @@ public class QianfanKnowledgeClient {
         }
     }
 
-    private JsonNode post(String action, Map<String, Object> body) {
+    private JsonNode post(String action, Map<String, Object> body, int maxAttempts) {
+        String serialized;
         try {
-            return post(action, json.writeValueAsString(body));
+            serialized = json.writeValueAsString(body);
         } catch (JsonProcessingException e) {
             throw QianfanKnowledgeException.error("千帆知识库请求序列化失败");
         }
+        QianfanKnowledgeException last = null;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            try {
+                return postOnce(action, serialized);
+            } catch (QianfanKnowledgeException e) {
+                last = e;
+                if (attempt >= maxAttempts || !retryable(e)) {
+                    throw e;
+                }
+                sleepBeforeRetry(attempt);
+            }
+        }
+        throw last;
     }
 
-    private JsonNode post(String action, String body) {
+    private JsonNode postOnce(String action, String body) {
         requireConfigured();
         String requestId = UUID.randomUUID().toString();
         String signTime = LocalDateTime.now().format(SIGN_TIME_FORMAT);
@@ -261,6 +277,30 @@ public class QianfanKnowledgeClient {
         }
         rejectIfError(root);
         return root;
+    }
+
+    /** 千帆读接口稳定幂等，可对上游 5xx/KBCE08 网络层瞬断做有限重试；写切片不重试以免重复写入。 */
+    private static boolean retryable(QianfanKnowledgeException e) {
+        String message = e.getMessage() == null ? "" : e.getMessage();
+        if (QianfanKnowledgeException.ERROR.equals(e.code())) {
+            return message.contains("HTTP 5") || message.contains("不可达");
+        }
+        if (QianfanKnowledgeException.REJECTED.equals(e.code())) {
+            return message.contains("KBCE08")
+                    || message.contains("Internal Server Error")
+                    || message.matches("(?s).*HTTP status code 5\\d\\d.*");
+        }
+        return false;
+    }
+
+    private static void sleepBeforeRetry(int attempt) {
+        int index = Math.min(attempt - 1, RETRY_BACKOFF_MS.length - 1);
+        try {
+            Thread.sleep(RETRY_BACKOFF_MS[index]);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw QianfanKnowledgeException.error("千帆知识库重试等待被中断");
+        }
     }
 
     private void rejectIfError(JsonNode root) {

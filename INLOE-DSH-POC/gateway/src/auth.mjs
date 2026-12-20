@@ -19,10 +19,10 @@ import {
 } from './profiles/bbmg.mjs';
 import {
   SOLUTION_AGENT_PROFILES,
-  SOLUTION_TOOL_ALLOWLIST,
   isSolutionProfile,
   isSolutionTaskType,
   listSolutionProfiles,
+  solutionToolAllowlist,
 } from './profiles/solutions.mjs';
 import { bidAskPublicProfile } from './profiles/bidAskProfile.mjs';
 
@@ -54,8 +54,8 @@ export const PROFILE_TOOL_ALLOWLIST = Object.freeze({
   ...Object.fromEntries(BBMG_AGENT_PROFILES.map((profile) => [profile, [...BBMG_TOOL_ALLOWLIST]])),
   ...Object.fromEntries(SOLUTION_AGENT_PROFILES.map((profile) => [profile,
     profile === 'sol-hr-employee-service-assistant'
-      ? [...SOLUTION_TOOL_ALLOWLIST, ...HR_ALLOWLIST]
-      : [...SOLUTION_TOOL_ALLOWLIST]])),
+      ? [...solutionToolAllowlist(profile), ...HR_ALLOWLIST]
+      : solutionToolAllowlist(profile)])),
 });
 
 export function assertTenant(callerTenant, bodyTenant) {

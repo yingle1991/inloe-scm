@@ -51,4 +51,26 @@ class BidToolValidatorTest {
         assertThatThrownBy(() -> validator.validate(spec, Map.of("query", "x", "kind", "other")))
                 .isInstanceOf(BidToolException.class);
     }
+
+    @Test
+    void validatesObjectAndArrayParams() {
+        BidToolSpec structured = new BidToolSpec("data_tool", "结构化", BidToolLevel.T1, "测试用",
+                List.of(BidToolParam.string("dataset", true, "数据集"),
+                        BidToolParam.object("filters", false, "筛选对象"),
+                        BidToolParam.array("metrics", false, "指标数组")));
+        assertThatCode(() -> validator.validate(structured,
+                Map.of("dataset", "ledger_contract",
+                        "filters", Map.of("company", Map.of("op", "eq", "value", "信息公司")),
+                        "metrics", List.of("totalCount")))).doesNotThrowAnyException();
+        assertThatThrownBy(() -> validator.validate(structured, Map.of("dataset", "ledger_contract",
+                "filters", "company = 信息公司")))
+                .isInstanceOfSatisfying(BidToolException.class,
+                        e -> org.assertj.core.api.Assertions.assertThat(e.code())
+                                .isEqualTo(BidToolException.PARAM_INVALID));
+        assertThatThrownBy(() -> validator.validate(structured, Map.of("dataset", "ledger_contract",
+                "metrics", "totalCount")))
+                .isInstanceOfSatisfying(BidToolException.class,
+                        e -> org.assertj.core.api.Assertions.assertThat(e.code())
+                                .isEqualTo(BidToolException.PARAM_INVALID));
+    }
 }

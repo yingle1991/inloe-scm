@@ -2,7 +2,7 @@
   "skill_id": "HR本体语义解析",
   "dsh_name": "hr-ontology-semantics",
   "name": "HR本体语义解析 Skill",
-  "description": "所有 HR 人才数据/口径问题在调用人才脚本或只读 SQL 前，先用 EvoOntology HR 语义层解析业务概念到术语、表列映射、关系、约束与证据。",
+  "description": "知识库口径/汇总不足且需要具体 HR 人才明细或统计时，在下钻数据前先用 EvoOntology HR 语义层解析业务概念到术语、表列映射、关系、约束与证据，并优先导向结构化只读工具。",
   "input_schema": {
     "type": "object",
     "required": [
@@ -40,25 +40,34 @@
         "items": {
           "type": "string"
         }
+      },
+      "citations": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
       }
     }
   },
   "example_input": {
     "user_request": "财务核算专员适合哪些推荐人选？",
-    "context": "需要先确认标准岗位、岗位、在职与推荐分口径。"
+    "context": "知识库只有口径说明，需要具体推荐明细；先确认标准岗位、岗位、在职与推荐分口径。"
   },
   "example_output": {
     "summary": "已解析 财务核算专员 → term_std_jobcode，并沿 rel_position_stdjob 关联岗位映射",
-    "decision": "按本体映射与约束选择只读工具取证",
+    "decision": "按本体映射与约束优先调用结构化只读工具取证",
     "next_steps": [
       "解析基础概念",
       "沿关系补充映射",
-      "按约束调用只读工具"
+      "优先调用人才推荐工具下钻"
     ],
     "risk_notes": [
       "数据为只读快照口径，不作为正式任免依据"
+    ],
+    "citations": [
+      "ontology_v1：term_std_jobcode / rel_position_stdjob / con_hr_status"
     ]
   },
   "failure_message": "业务概念未命中时，请改用短概念或别名并用 inloe_hr_ontology_browse 检索，不要猜表名或编造口径。",
-  "instructions": "# HR 本体语义解析（EvoOntology · ontology_v1）\n\n## 何时使用\n任何涉及 HR 人才数据、口径、组织、岗位、员工、学历、职称、技能、绩效、推荐、储备、画像、继任的问题，在调用人才脚本或只读 SQL 之前，必须先使用本技能。\n\n## 标准步骤\n1. 先解析核心概念：调用 inloe_hr_ontology_resolve，参数 {\"mentions\":\"概念1,概念2\",\"context\":\"用户问题要点\"}。mentions 用短概念或别名（如 在职、岗位、标准岗位、财务核算专员、人才画像、岗位推荐综合分、R/S储备分层），多个用逗号/顿号分隔；单次最多处理前 5 个，其余在 skipped 中。\n2. 读取返回：\n   - results[].term：术语 id/name/aliases/definition/scope/evidence_refs\n   - mappings[]：table/column/semantic_filter/grain/evidence_refs\n   - relations[]：relation_type/source/target/connection_condition\n   - constraints[]：id/severity(block|warning|info)/description/evidence_refs\n   - coverage_status：supported / partial / unavailable\n3. 未命中或 partial 时不要猜：调用 inloe_hr_ontology_browse（query 用短关键词或中文片段，kind=term/all，limit≤6）查找短概念或别名后重新 resolve；不支持全量枚举。\n4. 如果术语 mappings 为空，沿 relations 跟链继续解析目标术语。例如“财务核算专员”命中 term_std_jobcode，沿 rel_position_stdjob 指向“岗位” term_position，再 resolve “岗位” 获取 map_position_pos 等映射；必要时 browse kind=mapping 按表名或说明检索。\n5. 涉及业务主题时，用业务原始关键词调用对应只读工具（如 inloe_hr_talent_reserve 的 keyword 可直接用“财务管理部门正职”）；但表列口径与约束仍以解析结果为准。\n\n## 高频短概念/别名（未命中时改用这些）\n在职/离职/任职记录/员工状态 → term_employment；标准岗位/JOBCODE → term_std_jobcode；岗位/职位/POSITION_NBR → term_position；部门/组织机构 → term_dept；公司 → term_company；员工/人员/EMPLID → term_employee；岗位分类 → term_job_family；岗位子序列 → term_subsequence；教育经历/学历 → term_education；职称 → term_prof_title；技能等级 → term_skill_level；职业资格 → term_prof_qual；奖励 → term_award；关键工作经历/业绩事项 → term_key_experience；绩效考核/考核 → term_assessment；岗位说明书 → term_pos_document；工作职责 → term_duty；能力要求集 → term_competency_set；职级区间 → term_job_level_range；职业高度H/业务宽度B/专业深度D → term_degree_h/term_degree_b/term_degree_d；九宫格 → term_nine_grid；推荐分/适合人选 → term_recommend_score；后备梯队/R层/S层 → term_reserve_rs；人才画像/全景档案 → term_talent_profile；继任 → term_succession。\n“在职人员”可能未直接命中，优先用“在职”；“财务管理部门正职”“中控操作员”等岗位短语可拆分出“岗位/标准岗位/在职”等基础概念解析。\n\n## 强制约束\n- severity=block 的约束必须执行并写入 data.risk_notes；warning 必须说明口径影响；evidence_refs 与 mapping id 写入 citations。\n- 禁止跳过语义解析直接猜表名或列名；禁止用没有 mapping/evidence 的口径声称“已验证”；禁止调用写操作或请求修改 HR 数据。\n- 解析失败或 coverage_status=unavailable 时，明确说明无法确认口径，并建议转人工或补充数据，不得编造。"
+  "instructions": "# HR 本体语义解析（EvoOntology · ontology_v1）\n\n## 知识库优先与何时使用\n- 制度流程、政策解释、数据口径与汇总类问题先依据本方案 7 篇本地知识文档回答，不得调用 HR 数据工具；知识库已有口径或汇总能回答时，本技能无需启用。\n- 仅在需要具体 HR 人才明细或统计（员工画像、岗位推荐、后备梯队、组织/学历/职称/技能统计等）时使用本技能；本技能是所有 HR 数据下钻的前置步骤，必须先完成本体解析，再调用结构化工具或只读 SQL。\n\n## 标准步骤\n1. 先解析核心概念：调用 inloe_hr_ontology_resolve，参数 {\"mentions\":\"概念1,概念2\",\"context\":\"用户问题要点\"}。mentions 用短概念或别名（如 在职、岗位、标准岗位、财务核算专员、人才画像、岗位推荐综合分、R/S储备分层），多个用逗号/顿号分隔；单次最多处理前 5 个，其余在 skipped 中。\n2. 读取返回：\n   - results[].term：术语 id/name/aliases/definition/scope/evidence_refs\n   - mappings[]：table/column/semantic_filter/grain/evidence_refs\n   - relations[]：relation_type/source/target/connection_condition\n   - constraints[]：id/severity(block|warning|info)/description/evidence_refs\n   - coverage_status：supported / partial / unavailable\n3. 未命中或 partial 时不要猜：调用 inloe_hr_ontology_browse（query 用短关键词或中文片段，kind=term/all，limit≤6）查找短概念或别名后重新 resolve；不支持全量枚举。\n4. 如果术语 mappings 为空，沿 relations 跟链继续解析目标术语。例如“财务核算专员”命中 term_std_jobcode，沿 rel_position_stdjob 指向“岗位” term_position，再 resolve “岗位” 获取 map_position_pos 等映射；必要时 browse kind=mapping 按表名或说明检索。\n5. 按解析结果选择下钻工具：优先调用结构化只读工具（inloe_hr_talent_profile / inloe_hr_talent_recommend / inloe_hr_talent_reserve），业务 keyword 可直接使用用户原始岗位短语；只有结构化工具无法覆盖或需要自定义统计时，才按 mappings 走 hr-db-query 的 inloe_hr_db_tables → inloe_hr_db_describe → inloe_hr_db_query 兜底（单次问题最多 2 次）。\n\n## 高频短概念/别名（未命中时改用这些）\n在职/离职/任职记录/员工状态 → term_employment；标准岗位/JOBCODE → term_std_jobcode；岗位/职位/POSITION_NBR → term_position；部门/组织机构 → term_dept；公司 → term_company；员工/人员/EMPLID → term_employee；岗位分类 → term_job_family；岗位子序列 → term_subsequence；教育经历/学历 → term_education；职称 → term_prof_title；技能等级 → term_skill_level；职业资格 → term_prof_qual；奖励 → term_award；关键工作经历/业绩事项 → term_key_experience；绩效考核/考核 → term_assessment；岗位说明书 → term_pos_document；工作职责 → term_duty；能力要求集 → term_competency_set；职级区间 → term_job_level_range；职业高度H/业务宽度B/专业深度D → term_degree_h/term_degree_b/term_degree_d；九宫格 → term_nine_grid；推荐分/适合人选 → term_recommend_score；后备梯队/R层/S层 → term_reserve_rs；人才画像/全景档案 → term_talent_profile；继任 → term_succession。\n“在职人员”可能未直接命中，优先用“在职”；“财务管理部门正职”“中控操作员”等岗位短语可拆分出“岗位/标准岗位/在职”等基础概念解析。\n\n## 强制约束与来源分层\n- severity=block 的约束必须执行并写入 data.risk_notes；warning 必须说明口径影响；evidence_refs 与 mapping id 写入 citations。\n- 禁止跳过语义解析直接猜表名或列名；禁止用没有 mapping/evidence 的口径声称“已验证”；禁止调用写操作或请求修改 HR 数据。\n- 回答必须区分“知识库口径/汇总”“本体口径/约束（ontology_v1）”“数据下钻明细（结构化工具或只读 SQL）”；citations 写 ontology_v1 的术语/映射/约束/证据编号与数据工具名及关键参数摘要。\n- 证据足够后立即通过 inloe_result_submit 提交紧凑 JSON 结果信封，不要粘贴原始明细行；提交成功后只回复“已提交”。\n- 解析失败或 coverage_status=unavailable 时，明确说明无法确认口径，status=uncertain 并建议转人工或补充数据，不得编造。"
 }

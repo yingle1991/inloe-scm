@@ -1,0 +1,72 @@
+{
+  "skill_id": "经营指标口径问答",
+  "dsh_name": "ops-metric-definition-qa",
+  "name": "经营指标口径问答 Skill",
+  "description": "解释经营分析相关指标的定义、计算公式、统计范围、期间口径与常见口径差异。",
+  "instructions": "# 经营指标口径问答\n\n- 先调用 `skill` 加载 `ops-kb-query-protocol`，再使用 `inloe_kb_query` 检索绑定知识库 `133ce878-2fc0-41ca-925e-5f26cb40b1c9`。\n- 针对用户询问的指标名称（如营业收入、毛利率、经营性现金流、应收账款周转、项目毛利等）检索其定义、计算公式、统计范围、确认时点、期间口径与例外说明。\n- 回答结构：指标定义 → 计算公式/取数口径 → 统计范围与期间 → 常见误区或口径差异 → 使用建议。\n- 只引用知识库明确写出的口径；若知识库只给出部分口径，应说明缺失部分并使用 `status=uncertain`，不得自行套用通用会计定义冒充公司口径。\n- 若用户进一步要求按该口径统计具体明细或清单，按 `ops-db-drilldown` 在知识库检索后优先调用 `inloe_ledger_query` 查询自有只读履约台账；仅在其返回 `LEDGER_UNAVAILABLE`、无结果或问题超出结构化字段范围时，才可用 `inloe_db_query` 兜底，并区分口径来源与明细来源。\n- `citations` 标注 `documentName`、`chunkId`、`position`；最终结果通过 `inloe_result_submit` 提交。",
+  "input_schema": {
+    "type": "object",
+    "required": [
+      "user_request",
+      "context"
+    ],
+    "properties": {
+      "user_request": {
+        "type": "string",
+        "description": "用户关于经营指标口径的问题"
+      },
+      "context": {
+        "type": "string",
+        "description": "指标名称或业务背景"
+      }
+    }
+  },
+  "output_schema": {
+    "type": "object",
+    "properties": {
+      "summary": {
+        "type": "string"
+      },
+      "decision": {
+        "type": "string"
+      },
+      "next_steps": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "risk_notes": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "citations": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "example_input": {
+    "user_request": "请按知识库说明公司经营分析的核心指标口径。",
+    "context": "经营分析指标口径咨询。"
+  },
+  "example_output": {
+    "summary": "已按知识库给出指标定义、计算公式与统计口径",
+    "decision": "建议按公司知识库口径统一取数与分析",
+    "next_steps": [
+      "确认指标统计期间",
+      "核对取数范围与例外规则"
+    ],
+    "risk_notes": [
+      "知识库未明确的口径已标注，需向财务或经营管理部门确认。"
+    ],
+    "citations": [
+      "documentName=经营指标口径手册，chunkId=xxx，position=第1页"
+    ]
+  },
+  "failure_message": "知识库未找到该指标的口径说明，请补充指标全称或确认是否属于知识库覆盖范围。"
+}

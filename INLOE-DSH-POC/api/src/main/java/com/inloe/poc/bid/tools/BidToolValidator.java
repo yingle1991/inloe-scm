@@ -1,5 +1,6 @@
 package com.inloe.poc.bid.tools;
 
+import java.util.List;
 import java.util.Map;
 import org.springframework.stereotype.Component;
 
@@ -60,6 +61,16 @@ public class BidToolValidator {
                 if (!(value instanceof String s) || param.enumValues() == null
                         || !param.enumValues().contains(s)) {
                     throw BidToolException.badParam(where + " 取值不在枚举内：" + value);
+                }
+            }
+            case "object" -> {
+                if (!(value instanceof Map<?, ?>)) {
+                    throw BidToolException.badParam(where + " 应为对象");
+                }
+            }
+            case "array" -> {
+                if (!(value instanceof List<?>)) {
+                    throw BidToolException.badParam(where + " 应为数组");
                 }
             }
             default -> throw BidToolException.badParam(where + " 声明了不支持的类型：" + param.type());

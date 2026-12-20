@@ -9,7 +9,7 @@ import { queryProject } from '../../inloe-demo-plugin/src/tools/project-query.mj
 import { parseDocument } from '../../inloe-demo-plugin/src/tools/parse-document.mjs'
 import { submitResult } from '../../inloe-demo-plugin/src/tools/result-submit.mjs'
 import { TASK_ID_PATTERN, loadTaskScope } from '../../inloe-demo-plugin/src/sandbox.mjs'
-import { HR_ONTOLOGY_TOOLS, INLOE_TOOLS, LEGACY_TOOL_ALLOWLIST, PROCUREMENT_ONTOLOGY_TOOLS } from '../../inloe-demo-plugin/src/bid-catalog.mjs'
+import { DATAHUB_TOOLS, HR_ONTOLOGY_TOOLS, INLOE_TOOLS, LEDGER_QUERY_TOOLS, LEGACY_TOOL_ALLOWLIST, PROCUREMENT_ONTOLOGY_TOOLS, QIANFAN_DB_QUERY_TOOLS } from '../../inloe-demo-plugin/src/bid-catalog.mjs'
 import {
   assertTaskToolAllowed,
   bidToolsRequested,
@@ -150,7 +150,7 @@ export function apply(ctx) {
     }))
   }
 
-  for (const tool of [...INLOE_TOOLS, ...HR_ONTOLOGY_TOOLS]) {
+  for (const tool of [...INLOE_TOOLS, ...LEDGER_QUERY_TOOLS, ...DATAHUB_TOOLS, ...QIANFAN_DB_QUERY_TOOLS, ...HR_ONTOLOGY_TOOLS]) {
     if (!shouldRegister(tool.name)) continue
     ctx.tools.register(defineTool({
       name: tool.name,

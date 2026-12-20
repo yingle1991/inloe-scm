@@ -143,6 +143,46 @@ const KB_TOOLS = [
   },
 ]
 
+/** 自有只读履约台账查询工具（T1 只读）：经营分析助手优先使用的明细下钻能力，不进入 bid-ask/bid-review 白名单。 */
+const LEDGER_TOOLS = [
+  {
+    name: 'inloe_ledger_query',
+    level: 'T1',
+    title: '履约台账只读查询',
+    description: '经营分析助手优先使用的自有只读履约台账查询：用结构化条件筛选信息公司/数科合同明细，返回总数、汇总指标与明细行；仅当绑定知识库汇总/口径不足时使用。只读。',
+    params: 'company 必填（信息公司|数科）；status（逗号多值：履约中|履约完成|履约延期|履约延期完成|履约未开始|已签署|已解除）/keyword/handler/counterparty/category/signingType/incomeExpenseType/openClosedType/relatedTransaction/minTotalAmount/maxTotalAmount/startDateFrom/startDateTo/endDateFrom/endDateTo/sortBy/sortOrder/limit/offset 可选',
+  },
+]
+
+/** 轻量只读数据中台工具（T1 只读）：仅绑定知识库的行业方案任务可用，由数据集元数据与 allowed_kb_scope_ids 二次授权。 */
+const DATAHUB_TOOL_DEFS = [
+  {
+    name: 'inloe_data_describe',
+    level: 'T1',
+    title: '数据集语义说明',
+    description: '查询数据中台已登记数据集的逻辑字段、类型、枚举、可筛选/排序/分组能力、指标口径与数据新鲜度；查询明细前若不确定字段名先调用本工具。只读。',
+    params: 'dataset 必填（数据集编码，如 ledger_contract）',
+  },
+  {
+    name: 'inloe_data_query',
+    level: 'T1',
+    title: '数据集结构化只读查询',
+    description: '按数据集元数据执行结构化只读查询：filters 为 {字段:{op,value}}，op 仅支持 eq/in/contains/gte/lte/between；可选 groupBy、metrics、sort、limit、offset；不支持 SQL、物理表名/列名或表达式。只读。',
+    params: 'dataset 必填；filters（{逻辑字段:{op,value}}）/groupBy/metrics/sort/limit（1..100）/offset（0..10000）可选',
+  },
+]
+
+/** 千帆数据库问答下钻工具（T1 只读）：仅经营分析助手在知识库汇总不足时使用，不进入 bid-ask/bid-review 白名单。 */
+const QIANFAN_DB_TOOLS = [
+  {
+    name: 'inloe_db_query',
+    level: 'T1',
+    title: '经营明细数据库问答',
+    description: '仅当绑定知识库的汇总/口径不足以回答明细问题时调用：通过千帆数据库问答应用下钻只读履约台账，返回 answer、查询事件与 references。只读。',
+    params: 'query 必填（写清公司、对象、筛选条件、指标与期间，<=2000字）',
+  },
+]
+
 /** 视频知识内部工具（T1 只读）：视频资产列表、详情、带时间点检索与多模态问答。 */
 const VIDEO_TOOLS = [
   {
@@ -250,6 +290,12 @@ export const BID_DOMAIN_TOOLS = Object.freeze(TOOLS.map((tool) => Object.freeze(
 export const BID_DOMAIN_ALLOWLIST = Object.freeze(BID_DOMAIN_TOOLS.map((tool) => tool.name))
 export const KNOWLEDGE_BASE_TOOLS = Object.freeze(KB_TOOLS.map((tool) => Object.freeze(tool)))
 export const KB_ALLOWLIST = Object.freeze(KNOWLEDGE_BASE_TOOLS.map((tool) => tool.name))
+export const LEDGER_QUERY_TOOLS = Object.freeze(LEDGER_TOOLS.map((tool) => Object.freeze(tool)))
+export const LEDGER_ALLOWLIST = Object.freeze(LEDGER_QUERY_TOOLS.map((tool) => tool.name))
+export const DATAHUB_TOOLS = Object.freeze(DATAHUB_TOOL_DEFS.map((tool) => Object.freeze(tool)))
+export const DATAHUB_ALLOWLIST = Object.freeze(DATAHUB_TOOLS.map((tool) => tool.name))
+export const QIANFAN_DB_QUERY_TOOLS = Object.freeze(QIANFAN_DB_TOOLS.map((tool) => Object.freeze(tool)))
+export const QIANFAN_DB_ALLOWLIST = Object.freeze(QIANFAN_DB_QUERY_TOOLS.map((tool) => tool.name))
 export const VIDEO_KNOWLEDGE_TOOLS = Object.freeze(VIDEO_TOOLS.map((tool) => Object.freeze(tool)))
 export const VIDEO_ALLOWLIST = Object.freeze(VIDEO_KNOWLEDGE_TOOLS.map((tool) => tool.name))
 export const INLOE_TOOLS = Object.freeze([
@@ -268,7 +314,7 @@ const BID_DOMAIN_LEVELS = Object.freeze(
 )
 export const INLOE_TOOL_LEVELS = Object.freeze(
   Object.fromEntries(
-    [...INLOE_TOOLS, ...PROCUREMENT_ONTOLOGY_TOOLS, ...HR_ONTOLOGY_TOOLS]
+    [...INLOE_TOOLS, ...LEDGER_QUERY_TOOLS, ...DATAHUB_TOOLS, ...QIANFAN_DB_QUERY_TOOLS, ...PROCUREMENT_ONTOLOGY_TOOLS, ...HR_ONTOLOGY_TOOLS]
       .map((tool) => [tool.name, tool.level]),
   ),
 )
@@ -308,5 +354,6 @@ export function bidToolLevel(name) {
 }
 
 export function bidTool(name) {
-  return [...INLOE_TOOLS, ...ONTOLOGY_TOOLS, ...HR_TOOLS].find((tool) => tool.name === name) ?? null
+  return [...INLOE_TOOLS, ...LEDGER_QUERY_TOOLS, ...DATAHUB_TOOLS, ...QIANFAN_DB_QUERY_TOOLS, ...ONTOLOGY_TOOLS, ...HR_TOOLS]
+    .find((tool) => tool.name === name) ?? null
 }

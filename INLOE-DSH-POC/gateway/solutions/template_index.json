@@ -27,28 +27,38 @@
   },
   {
     "template_id": "hr_employee_service_assistant",
-    "name": "HR 员工服务助手",
-    "industry": "人力资源 / 行政 / 员工服务",
-    "difficulty": "低",
+    "name": "HR 员工服务与人才数据助手",
+    "industry": "人力资源 / 行政 / 员工服务 / 人才数据",
+    "difficulty": "中",
     "recommended_for": [
       "企业 HR",
       "行政团队",
-      "人事共享服务中心"
+      "人事共享服务中心",
+      "组织与人才发展团队"
     ],
     "includes": [
-      "知识库",
+      "知识库（7 篇本地文档，知识库优先层）",
       "智能体",
       "Skills",
-      "工作流",
+      "EvoOntology HR 本体语义层（数据下钻前必用）",
+      "HR 结构化只读下钻（画像 / 推荐 / 储备优先）",
+      "HR 只读 SQL 兜底（单条 SELECT/WITH）",
       "推荐问题",
-      "演示脚本"
+      "演示脚本",
+      "工作流"
     ],
     "demo_questions": [
       "年假怎么计算？",
-      "请假流程怎么走？",
-      "报销需要哪些票据？"
+      "报销需要哪些票据？",
+      "财务核算专员适合哪些推荐人选？请说明评分构成。",
+      "财务管理部门正职的后备梯队 R/S 分层健康度如何？",
+      "高级技师和首席技师的技能等级人员主要分布在哪些行业和岗位？",
+      "岗位说明书文档能和 POS_Z 岗位表直接关联吗？",
+      "员工人才画像包含哪些内容？查询时需要注意哪些数据口径？",
+      "中控操作员岗位推荐评分与管理岗有什么差异？"
     ],
-    "install_minutes": 3
+    "install_minutes": 3,
+    "version": "2.1.0"
   },
   {
     "template_id": "ecommerce_after_sales_assistant",
@@ -256,5 +266,49 @@
       "首件检验需要检查哪些内容？"
     ],
     "install_minutes": 3
+  },
+  {
+    "template_id": "info_company_ops_manager_assistant",
+    "name": "数科/信息公司经理经营分析助手",
+    "industry": "数字科技 / 信息技术 / 企业经营分析",
+    "difficulty": "中",
+    "recommended_for": [
+      "数科/信息公司经理",
+      "经营分析人员",
+      "财务与业务管理人员"
+    ],
+    "includes": [
+      "绑定千帆知识库（单库限定）",
+      "绑定自有只读履约台账（优先下钻）",
+      "可选千帆数据库（兜底下钻）",
+      "智能体",
+      "Skills",
+      "工作流",
+      "推荐问题",
+      "演示脚本",
+      "校验用例"
+    ],
+    "demo_questions": [
+      "本期公司经营情况如何？请概括收入、利润、现金流和主要风险。",
+      "数科/信息公司近期的重点项目和经营指标有哪些变化？",
+      "目前经营分析中有哪些需要管理层重点关注的问题？",
+      "请按知识库说明公司经营分析的核心指标口径。",
+      "项目毛利下降可能有哪些原因？下一步应如何跟踪？",
+      "请给出本季度经营分析会的汇报要点。",
+      "帮我查一下信息公司履约台账中当前异常状态的合同明细。"
+    ],
+    "install_minutes": 3,
+    "knowledge_base": {
+      "provider": "qianfan",
+      "mode": "only",
+      "knowledgebase_ids": [
+        "133ce878-2fc0-41ca-925e-5f26cb40b1c9"
+      ]
+    },
+    "tool_allowlist": [
+      "inloe_kb_query",
+      "inloe_ledger_query",
+      "inloe_db_query"
+    ]
   }
 ]

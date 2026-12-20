@@ -45,12 +45,33 @@ public class BidToolDispatcher {
             audit(claims, spec, "DENIED", 0, denied.code(), params);
             throw denied;
         }
+        if (!claims.kbScopeIds().isEmpty()
+                && (spec.name().equals("inloe_kb_list") || spec.name().startsWith("inloe_video_"))) {
+            BidToolException denied = BidToolException.forbidden(
+                    "任务已绑定唯一知识库，禁止调用 " + spec.name());
+            audit(claims, spec, "DENIED", 0, denied.code(), params);
+            throw denied;
+        }
+        if ((spec.name().equals("inloe_db_query") || spec.name().equals("inloe_ledger_query"))
+                && claims.kbScopeIds().isEmpty()) {
+            BidToolException denied = BidToolException.forbidden(
+                    spec.name() + " 仅限绑定知识库的行业方案任务调用");
+            audit(claims, spec, "DENIED", 0, denied.code(), params);
+            throw denied;
+        }
+        if ((spec.name().equals("inloe_data_describe") || spec.name().equals("inloe_data_query"))
+                && claims.kbScopeIds().isEmpty()) {
+            BidToolException denied = new BidToolException(403, "DATAHUB_FORBIDDEN",
+                    spec.name() + " 仅限绑定知识库的行业方案任务调用");
+            audit(claims, spec, "DENIED", 0, denied.code(), params);
+            throw denied;
+        }
         long start = System.nanoTime();
         try {
             validator.validate(spec, params);
             Map<String, Object> result = tool.execute(
                     new BidToolContext(claims.tenantId(), claims.orgId(), claims.projectId(),
-                            claims.taskId(), claims.role()),
+                            claims.taskId(), claims.role(), claims.kbScopeIds()),
                     params == null ? Map.of() : params);
             long elapsed = elapsedMs(start);
             audit(claims, spec, "OK", elapsed, null, params);

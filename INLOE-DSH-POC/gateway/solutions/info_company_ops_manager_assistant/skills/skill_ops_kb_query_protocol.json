@@ -1,0 +1,73 @@
+{
+  "skill_id": "经营分析知识库检索规程",
+  "dsh_name": "ops-kb-query-protocol",
+  "name": "经营分析知识库检索规程 Skill",
+  "description": "规范经营分析问答的知识库检索：常规问答仅调用 inloe_kb_query 查询绑定知识库 133ce878-2fc0-41ca-925e-5f26cb40b1c9；汇总缺少明细时再按 ops-db-drilldown 优先查询自有只读履约台账，必要时千帆数据库兜底。",
+  "instructions": "# 经营分析知识库检索规程\n\n- 唯一允许的知识工具是 `inloe_kb_query`；`knowledgebaseIds` 必须固定为 `133ce878-2fc0-41ca-925e-5f26cb40b1c9`（或省略由运行时强制补全）。\n- 禁止调用 `inloe_kb_list`，禁止指定、查询或引用任何其他知识库 ID；不得使用模型记忆替代知识库证据。\n- 先从用户问题中提炼检索词：保留公司/项目名称、期间、指标名、异常现象等关键词；必要时拆成 1-3 次检索。\n- 参数建议：`query` 为检索问题或关键词，`type` 使用 `hybrid`（默认），`top` 默认 6，`skip` 默认 0；单次 `top` 不超过 10。\n- 一般问答、经营总览、指标口径、风险解释与管理层汇报必须先在知识库中取证；仅当知识库只有汇总口径而缺少具体明细（合同/项目/客户逐条明细、精确筛选、排名等）时，先加载 `ops-db-drilldown`，再优先调用 `inloe_ledger_query` 查询自有只读履约台账；仅在该工具返回 `LEDGER_UNAVAILABLE`、无结果或问题超出结构化字段范围时，才可选调用 `inloe_db_query` 兜底，禁止用数据库查询替代常规知识库问答。\n- 检索无命中或证据不足时，可更换同义词或更短关键词重试 1-2 次；仍不足时在结果中标记 `status=uncertain`，在 `issues` 说明缺少哪类依据，禁止编造。\n- 若 `inloe_kb_query` 返回服务异常（如 KBCE08、HTTP 5xx、超时），不要用相同条件反复重试；最多更换一次关键词，仍失败则改用台账下钻或直接说明缺口并标记 `status=uncertain`。\n- 回答中的每条业务依据必须在 `citations` 写出 `documentName`（文档名）、`chunkId` 与 `position`，并可附关键原文摘要；使用 `inloe_ledger_query` 时补充数据来源 `inloe-ledger-contract` 与关键统计/合同编号，使用 `inloe_db_query` 兜底时补充 `qianfan-database-app` 与关键结果，不得编造未返回的明细。\n- 只读问答，不执行任何写入、审批或数据修改操作；证据足够后立即通过 `inloe_result_submit` 按结果信封提交，不要重复检索或加载非必要技能；最终结果保持极度紧凑（summary/decision 各不超 100 字、citations 最多 3 条且每条不超 60 字），禁止粘贴台账原始行或大段原文；提交成功后只回复“已提交”，不要复述结果。",
+  "input_schema": {
+    "type": "object",
+    "required": [
+      "user_request",
+      "context"
+    ],
+    "properties": {
+      "user_request": {
+        "type": "string",
+        "description": "用户经营分析问题原文"
+      },
+      "context": {
+        "type": "string",
+        "description": "业务背景、期间、项目或材料摘要"
+      }
+    }
+  },
+  "output_schema": {
+    "type": "object",
+    "properties": {
+      "summary": {
+        "type": "string"
+      },
+      "decision": {
+        "type": "string"
+      },
+      "next_steps": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "risk_notes": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "citations": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "example_input": {
+    "user_request": "本期公司经营情况如何？",
+    "context": "用户需要基于公司经营分析知识库回答问题。"
+  },
+  "example_output": {
+    "summary": "已检索绑定知识库并整理经营分析依据",
+    "decision": "按知识库中的指标口径回答，并标注引用来源",
+    "next_steps": [
+      "检索收入、利润、现金流等经营指标",
+      "核对指标口径与期间",
+      "输出结论、风险与建议"
+    ],
+    "risk_notes": [
+      "仅基于绑定知识库回答，知识库无依据时说明信息不足。"
+    ],
+    "citations": [
+      "documentName=经营分析报告，chunkId=xxx，position=第3页"
+    ]
+  },
+  "failure_message": "知识库无命中或证据不足，请补充期间、公司/项目名称或具体指标后重试；不要编造数据。"
+}

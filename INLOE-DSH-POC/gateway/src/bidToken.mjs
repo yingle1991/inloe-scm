@@ -1,6 +1,7 @@
 /**
  * 任务级内部令牌：与 Java InternalTokenService 同格式。
- * v1.<b64url(payload)>.<b64url(hmacSHA256(body))>，payload 含 tenantId/projectId/taskId/role/exp。
+ * v1.<b64url(payload)>.<b64url(hmacSHA256(body))>，payload 含 tenantId/projectId/taskId/role/exp，
+ * 绑定知识库的行业方案额外带 kbScopeIds（可选）。
  * 只由网关在拉起每任务 DSH 子进程时签发，不写入任务记录或日志。
  */
 import { createHmac } from 'node:crypto';
@@ -25,6 +26,7 @@ export function mintBidToken({
   projectId,
   taskId,
   role,
+  kbScopeIds,
   secret,
   ttlSeconds = 21600,
   now = Date.now(),
@@ -36,12 +38,16 @@ export function mintBidToken({
     throw err;
   }
   if (!ROLE_ORDER.includes(role)) throw new Error(`未知内部角色：${role}`);
+  const scope = Array.isArray(kbScopeIds)
+    ? [...new Set(kbScopeIds.filter((id) => typeof id === 'string' && id.trim()).map((id) => id.trim()))]
+    : [];
   const payload = {
     tenantId,
     ...(orgId ? { orgId } : {}),
     ...(projectId ? { projectId } : {}),
     taskId: taskId ?? '',
     role,
+    ...(scope.length > 0 ? { kbScopeIds: scope } : {}),
     exp: Math.floor(now / 1000) + Math.max(1, Math.floor(ttlSeconds)),
   };
   const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');

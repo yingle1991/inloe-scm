@@ -91,6 +91,34 @@ test('内部令牌：与 Java 同格式，角色按白名单最高等级决定',
   );
 });
 
+test('内部令牌可选携带 kbScopeIds 绑定唯一知识库范围', () => {
+  const token = mintBidToken({
+    tenantId: TENANT,
+    projectId: 'project_001',
+    taskId: 'task_ops',
+    role: 'viewer',
+    kbScopeIds: ['kb-only', 'kb-only', 'kb-two'],
+    secret: 's3cret',
+    ttlSeconds: 600,
+    now: 1_700_000_000_000,
+  });
+  const [, body] = token.split('.');
+  const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+  assert.deepEqual(payload.kbScopeIds, ['kb-only', 'kb-two']);
+  assert.equal(payload.role, 'viewer');
+
+  const unscoped = mintBidToken({
+    tenantId: TENANT,
+    taskId: 'task_plain',
+    role: 'viewer',
+    secret: 's3cret',
+    ttlSeconds: 600,
+    now: 1_700_000_000_000,
+  });
+  const plainPayload = JSON.parse(Buffer.from(unscoped.split('.')[1], 'base64url').toString('utf8'));
+  assert.equal('kbScopeIds' in plainPayload, false);
+});
+
 test('域提示词：列全 18 个工具且不混入 legacy 结果提交', () => {
   const prompt = buildBidDomainReviewPrompt({
     task: { taskId: 'task_1', taskType: 'bid-domain-review', projectId: 'project_001' },

@@ -278,6 +278,61 @@ class QianfanKnowledgeClientTest {
     }
 
     @Test
+    void queryKnowledgeRetriesTransientKbce08AndSucceeds() {
+        java.util.concurrent.atomic.AtomicInteger attempts = new java.util.concurrent.atomic.AtomicInteger();
+        QianfanKnowledgeClient client = client("http://qf.example:9000", "ak-1", "sk-1",
+                (url, headers, body) -> {
+                    if (attempts.incrementAndGet() < 3) {
+                        return new QianfanKnowledgeClient.Raw(200, """
+                                {"code":"KBCE08","message":"[KBCE08] CE error: response handler failed: HTTP status code 500: Internal Server Error"}
+                                """);
+                    }
+                    return new QianfanKnowledgeClient.Raw(200, """
+                            {"chunks":[{"chunk_id":"chunk-1","knowledgebase_id":"kb-1",
+                              "document_id":"doc-1","document_name":"经营月报.md","content":"收入同比增长"}]}
+                            """);
+                });
+        Map<String, Object> body = Map.of("type", "hybrid", "query", "收入", "projectId", "proj-1");
+
+        QueryResponse response = client.queryKnowledge(body);
+
+        assertThat(attempts.get()).isEqualTo(3);
+        assertThat(response.chunks()).hasSize(1);
+        assertThat(response.chunks().get(0).content()).isEqualTo("收入同比增长");
+    }
+
+    @Test
+    void queryKnowledgeDoesNotRetryBusinessReject() {
+        java.util.concurrent.atomic.AtomicInteger attempts = new java.util.concurrent.atomic.AtomicInteger();
+        QianfanKnowledgeClient client = client("http://qf.example:9000", "ak-1", "sk-1",
+                (url, headers, body) -> {
+                    attempts.incrementAndGet();
+                    return new QianfanKnowledgeClient.Raw(200,
+                            "{\"code\":\"InvalidParameter\",\"message\":\"knowledgebase_ids 不能为空\"}");
+                });
+
+        assertThatThrownBy(() -> client.queryKnowledge(Map.of("type", "hybrid", "query", "x")))
+                .isInstanceOfSatisfying(QianfanKnowledgeException.class,
+                        e -> assertThat(e.code()).isEqualTo(QianfanKnowledgeException.REJECTED));
+        assertThat(attempts.get()).isEqualTo(1);
+    }
+
+    @Test
+    void createChunkDoesNotRetryServerError() {
+        java.util.concurrent.atomic.AtomicInteger attempts = new java.util.concurrent.atomic.AtomicInteger();
+        QianfanKnowledgeClient client = client("http://qf.example:9000", "ak-1", "sk-1",
+                (url, headers, body) -> {
+                    attempts.incrementAndGet();
+                    return new QianfanKnowledgeClient.Raw(502, "bad gateway");
+                });
+
+        assertThatThrownBy(() -> client.createChunk("kb-1", "doc-1", "切片正文"))
+                .isInstanceOfSatisfying(QianfanKnowledgeException.class,
+                        e -> assertThat(e.code()).isEqualTo(QianfanKnowledgeException.ERROR));
+        assertThat(attempts.get()).isEqualTo(1);
+    }
+
+    @Test
     void mapsGatewayFailureWithBlankCodeAndRejectsMissingPayloadFields() {
         QianfanKnowledgeException authFail = (QianfanKnowledgeException) catchException(
                 client("http://qf.example:9000", "ak", "sk",

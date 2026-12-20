@@ -2,6 +2,7 @@ package com.inloe.poc.bid.tools;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.inloe.poc.config.InternalApiProperties;
 import java.nio.charset.StandardCharsets;
@@ -9,7 +10,10 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashSet;
+import java.util.List;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.slf4j.Logger;
@@ -18,7 +22,7 @@ import org.springframework.stereotype.Component;
 
 /**
  * 任务级内部令牌：v1.<b64url(payload)>.<b64url(hmacSHA256)>。
- * payload 含 tenantId/projectId/taskId/role/exp，租户与任务身份以令牌为准。
+ * payload 含 tenantId/projectId/taskId/role/exp，绑定单一知识库的任务额外含 kbScopeIds。
  */
 @Component
 public class InternalTokenService {
@@ -48,11 +52,16 @@ public class InternalTokenService {
     }
 
     public String mint(String tenantId, String projectId, String taskId, String role, Duration ttl) {
-        return mint(tenantId, null, projectId, taskId, role, ttl);
+        return mint(tenantId, null, projectId, taskId, role, null, ttl);
     }
 
     public String mint(String tenantId, String orgId, String projectId, String taskId, String role,
             Duration ttl) {
+        return mint(tenantId, orgId, projectId, taskId, role, null, ttl);
+    }
+
+    public String mint(String tenantId, String orgId, String projectId, String taskId, String role,
+            List<String> kbScopeIds, Duration ttl) {
         if (tenantId == null || tenantId.isBlank()) {
             throw new IllegalArgumentException("tenantId 不能为空");
         }
@@ -66,6 +75,11 @@ public class InternalTokenService {
         }
         payload.put("taskId", taskId == null ? "" : taskId);
         payload.put("role", role == null ? "viewer" : role);
+        List<String> scope = normalizeScope(kbScopeIds);
+        if (!scope.isEmpty()) {
+            ArrayNode array = payload.putArray("kbScopeIds");
+            scope.forEach(array::add);
+        }
         payload.put("exp", Instant.now().plus(ttl).getEpochSecond());
         try {
             String body = B64.encodeToString(mapper.writeValueAsBytes(payload));
@@ -107,12 +121,36 @@ public class InternalTokenService {
         if (Instant.now().getEpochSecond() > exp + clockSkewSeconds) {
             throw BidToolException.unauthorized(BidToolException.TOKEN_EXPIRED, "内部令牌已过期");
         }
+        List<String> kbScopeIds = new ArrayList<>();
+        JsonNode scopeNode = payload.path("kbScopeIds");
+        if (scopeNode.isArray()) {
+            for (JsonNode item : scopeNode) {
+                if (item.isTextual() && !item.asText().isBlank()
+                        && !kbScopeIds.contains(item.asText().trim())) {
+                    kbScopeIds.add(item.asText().trim());
+                }
+            }
+        }
         return new Claims(tenantId,
                 payload.path("orgId").isMissingNode() ? null : payload.path("orgId").asText(null),
                 payload.path("projectId").isMissingNode() ? null : payload.path("projectId").asText(null),
                 payload.path("taskId").asText(""),
                 payload.path("role").asText("viewer"),
-                exp);
+                exp,
+                kbScopeIds);
+    }
+
+    private static List<String> normalizeScope(List<String> raw) {
+        if (raw == null || raw.isEmpty()) {
+            return List.of();
+        }
+        LinkedHashSet<String> ids = new LinkedHashSet<>();
+        for (String id : raw) {
+            if (id != null && !id.isBlank()) {
+                ids.add(id.trim());
+            }
+        }
+        return List.copyOf(ids);
     }
 
     private byte[] sign(String body) {
@@ -125,6 +163,16 @@ public class InternalTokenService {
         }
     }
 
-    public record Claims(String tenantId, String orgId, String projectId, String taskId, String role, long exp) {
+    public record Claims(String tenantId, String orgId, String projectId, String taskId, String role,
+            long exp, List<String> kbScopeIds) {
+
+        public Claims {
+            kbScopeIds = kbScopeIds == null ? List.of() : List.copyOf(kbScopeIds);
+        }
+
+        public Claims(String tenantId, String orgId, String projectId, String taskId, String role,
+                long exp) {
+            this(tenantId, orgId, projectId, taskId, role, exp, List.of());
+        }
     }
 }

@@ -22,6 +22,27 @@ export function taskToolAllowlist() {
   }
 }
 
+export function taskKbScopeIds() {
+  const raw = process.env.INLOE_KB_SCOPE_IDS;
+  if (raw == null || raw === '') return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    const err = new Error('任务知识库范围配置非法');
+    err.code = 'GW_TOOL_KB_SCOPE_INVALID';
+    throw err;
+  }
+  if (!Array.isArray(parsed)
+      || parsed.some((item) => typeof item !== 'string' || !item.trim())) {
+    const err = new Error('任务知识库范围配置非法');
+    err.code = 'GW_TOOL_KB_SCOPE_INVALID';
+    throw err;
+  }
+  const ids = [...new Set(parsed.map((item) => item.trim()))];
+  return ids.length > 0 ? ids : null;
+}
+
 /** 无环境变量时保持旧行为；有白名单时严格只放行清单内工具。 */
 export function assertTaskToolAllowed(name) {
   const allowlist = taskToolAllowlist();
@@ -36,6 +57,35 @@ export function bidToolsRequested(allowlist = taskToolAllowlist()) {
   return Array.isArray(allowlist) && allowlist.some(isInloeTool);
 }
 
+function denyKbScope(reason) {
+  const err = new Error(reason);
+  err.code = 'GW_TOOL_KB_SCOPE_DENIED';
+  err.status = 403;
+  return err;
+}
+
+function requestedKbIds(value) {
+  if (value == null) return [];
+  if (typeof value !== 'string') {
+    throw denyKbScope('任务已绑定指定知识库，knowledgebaseIds 必须为字符串');
+  }
+  return [...new Set(value.split(/[,，\s]+/).map((part) => part.trim()).filter(Boolean))];
+}
+
+/** 绑定单一知识库的任务：强制 knowledgebaseIds 为注入范围，拒绝列举/其他知识库工具。 */
+function enforceKbScope(name, params, scopeIds) {
+  if (!scopeIds?.length) return params;
+  if (name === 'inloe_kb_list' || name.startsWith('inloe_video_')) {
+    throw denyKbScope(`任务已绑定唯一知识库，禁止调用 ${name}`);
+  }
+  if (name !== 'inloe_kb_query') return params;
+  const requested = requestedKbIds(params?.knowledgebaseIds);
+  if (requested.some((id) => !scopeIds.includes(id))) {
+    throw denyKbScope('任务已绑定唯一知识库，禁止查询其他知识库');
+  }
+  return { ...(params ?? {}), knowledgebaseIds: scopeIds.join(',') };
+}
+
 export async function invokeBidTool(name, params = {}, { signal } = {}) {
   const allowlist = taskToolAllowlist();
   if (!allowlist || !allowlist.includes(name)) {
@@ -48,6 +98,17 @@ export async function invokeBidTool(name, params = {}, { signal } = {}) {
     err.code = 'BID_TOOL_NOT_FOUND';
     throw err;
   }
+  const scopeIds = taskKbScopeIds();
+  const SCOPE_REQUIRED_TOOLS = new Set([
+    'inloe_db_query',
+    'inloe_ledger_query',
+    'inloe_data_describe',
+    'inloe_data_query',
+  ]);
+  if (SCOPE_REQUIRED_TOOLS.has(name) && !scopeIds?.length) {
+    throw denyKbScope(`${name} 仅限绑定知识库的经营分析任务调用`);
+  }
+  const effectiveParams = enforceKbScope(name, params, scopeIds);
   const token = process.env.INLOE_BID_TOKEN;
   if (!token) {
     const err = new Error('任务内部令牌缺失，拒绝调用 Java 招采工具');
@@ -68,7 +129,7 @@ export async function invokeBidTool(name, params = {}, { signal } = {}) {
         'Content-Type': 'application/json',
         Accept: 'application/json',
       },
-      body: JSON.stringify({ params }),
+      body: JSON.stringify({ params: effectiveParams }),
       signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
     });
   } catch (e) {

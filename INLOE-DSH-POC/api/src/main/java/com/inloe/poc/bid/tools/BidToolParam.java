@@ -4,7 +4,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** 工具参数声明：类型仅 string/integer/number/boolean/enum，足以覆盖参数白名单校验。 */
+/** 工具参数声明：支持基础类型与结构化对象/数组，嵌套字段由具体工具按元数据校验。 */
 public record BidToolParam(String name, String type, boolean required, String description,
         List<String> enumValues) {
 
@@ -22,6 +22,14 @@ public record BidToolParam(String name, String type, boolean required, String de
 
     public static BidToolParam bool(String name, boolean required, String description) {
         return new BidToolParam(name, "boolean", required, description, null);
+    }
+
+    public static BidToolParam object(String name, boolean required, String description) {
+        return new BidToolParam(name, "object", required, description, null);
+    }
+
+    public static BidToolParam array(String name, boolean required, String description) {
+        return new BidToolParam(name, "array", required, description, null);
     }
 
     public static BidToolParam enumOf(String name, boolean required, String description, List<String> values) {

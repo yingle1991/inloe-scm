@@ -26,14 +26,25 @@ import {
   SOLUTION_AGENT_PROFILES,
   SOLUTION_TASK_PROFILES,
   buildSolutionPrompt,
+  solutionKnowledgeBase,
   solutionProfile,
+  solutionToolAllowlist,
   validateSolutionEnvelope,
 } from '../src/profiles/solutions.mjs';
 import { request, socketPathFor, cleanupSocket, jsonHeaders } from './uds-client.mjs';
 
 const TENANT = 'tenant_001';
 const LEGAL = 'sol-legal-contract-assistant';
+const OPS = 'sol-info-company-ops-manager-assistant';
+const OPS_TEMPLATE = 'info_company_ops_manager_assistant';
+const OPS_KB = '133ce878-2fc0-41ca-925e-5f26cb40b1c9';
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function expectedAllowlist(profile) {
+  if (profile === 'sol-hr-employee-service-assistant') return ['inloe_result_submit', ...HR_ALLOWLIST];
+  if (profile === OPS) return ['inloe_result_submit', 'inloe_kb_query', 'inloe_ledger_query', 'inloe_db_query'];
+  return ['inloe_result_submit'];
+}
 
 function okEnvelope(taskType) {
   const profile = solutionProfile(taskType);
@@ -44,7 +55,7 @@ function okEnvelope(taskType) {
       decision: '建议按知识库规则继续核验',
       next_steps: ['补充必要材料', '匹配知识库规则', '输出处理建议'],
       risk_notes: [profile.riskBoundary],
-      citations: [profile.knowledgeDocs[0].title],
+      citations: [profile.knowledgeDocs[0]?.title ?? '（本地 mock：未调用真实知识库）'],
     },
     issues: [],
   };
@@ -110,16 +121,19 @@ function createPayload(taskType, extra = {}) {
   };
 }
 
-test('10 套行业方案模板全部注册为 sol-* 数字员工，仅 HR 方案额外允许 HR 只读工具', () => {
-  assert.equal(SOLUTION_AGENT_PROFILES.length, 10);
-  assert.equal(Object.keys(SOLUTION_TASK_PROFILES).length, 10);
+test('11 套行业方案模板全部注册为 sol-* 数字员工，仅 HR 额外允许 HR 工具、经营分析方案额外允许单库检索与只读数据库下钻', () => {
+  assert.equal(SOLUTION_AGENT_PROFILES.length, 11);
+  assert.equal(Object.keys(SOLUTION_TASK_PROFILES).length, 11);
   const HR = 'sol-hr-employee-service-assistant';
   for (const profile of SOLUTION_AGENT_PROFILES) {
-    const expected = profile === HR ? ['inloe_result_submit', ...HR_ALLOWLIST] : ['inloe_result_submit'];
+    const expected = expectedAllowlist(profile);
     assert.match(profile, /^sol-[a-z0-9-]+$/);
     assert.ok(AGENT_PROFILES.includes(profile));
     assert.deepEqual(resolveToolAllowlist(null, profile), expected);
     assert.deepEqual(PROFILE_TOOL_ALLOWLIST[profile], expected);
+    assert.deepEqual(solutionToolAllowlist(profile), profile === OPS
+      ? ['inloe_result_submit', 'inloe_kb_query', 'inloe_ledger_query', 'inloe_db_query']
+      : ['inloe_result_submit']);
     assert.equal(assertTaskProfile(profile, profile), true);
     assert.throws(
       () => resolveToolAllowlist(['inloe_project_query'], profile),
@@ -131,6 +145,12 @@ test('10 套行业方案模板全部注册为 sol-* 数字员工，仅 HR 方案
         (err) => err.code === 'GW_TOOL_NOT_ALLOWED',
       );
     }
+    if (profile !== OPS) {
+      assert.throws(
+        () => resolveToolAllowlist(['inloe_kb_query'], profile),
+        (err) => err.code === 'GW_TOOL_NOT_ALLOWED',
+      );
+    }
     assert.throws(
       () => assertTaskProfile(profile, 'bid-analysis'),
       (err) => err.code === 'GW_TASK_PROFILE_MISMATCH',
@@ -139,6 +159,27 @@ test('10 套行业方案模板全部注册为 sol-* 数字员工，仅 HR 方案
   assert.equal(HR_ALLOWLIST.length, 8);
   assert.ok(HR_ALLOWLIST.every((name) => name.startsWith('inloe_hr_')));
   assert.deepEqual(resolveToolAllowlist(HR_ALLOWLIST, HR), [...HR_ALLOWLIST]);
+  assert.deepEqual(resolveToolAllowlist(['inloe_kb_query'], OPS), ['inloe_kb_query']);
+  assert.deepEqual(
+    resolveToolAllowlist(['inloe_kb_query', 'inloe_result_submit'], OPS),
+    ['inloe_kb_query', 'inloe_result_submit'],
+  );
+  assert.deepEqual(
+    resolveToolAllowlist(['inloe_kb_query', 'inloe_ledger_query', 'inloe_db_query', 'inloe_result_submit'], OPS),
+    ['inloe_kb_query', 'inloe_ledger_query', 'inloe_db_query', 'inloe_result_submit'],
+  );
+  assert.deepEqual(
+    resolveToolAllowlist(['inloe_kb_query', 'inloe_ledger_query'], OPS),
+    ['inloe_kb_query', 'inloe_ledger_query'],
+  );
+  assert.throws(
+    () => resolveToolAllowlist(['inloe_kb_list'], OPS),
+    (err) => err.code === 'GW_TOOL_NOT_ALLOWED',
+  );
+  assert.throws(
+    () => resolveToolAllowlist(['inloe_db_query'], LEGAL),
+    (err) => err.code === 'GW_TOOL_NOT_ALLOWED',
+  );
   assert.throws(
     () => resolveToolAllowlist(['inloe_hr_talent_profile'], LEGAL),
     (err) => err.code === 'GW_TOOL_NOT_ALLOWED',
@@ -156,9 +197,18 @@ test('10 套行业方案模板全部注册为 sol-* 数字员工，仅 HR 方案
 test('每套迁移模板都包含知识库、Skills、工作流与校验用例', () => {
   for (const taskType of SOLUTION_AGENT_PROFILES) {
     const profile = solutionProfile(taskType);
-    const expectedDocs = taskType === 'sol-hr-employee-service-assistant' ? 7 : 5;
-    assert.equal(profile.knowledgeDocs.length, expectedDocs, `${taskType} 知识库篇数不对`);
-    assert.ok(profile.knowledgeDocs.every((doc) => doc.content.length > 200 && doc.title));
+    if (taskType === OPS) {
+      assert.equal(profile.knowledgeDocs.length, 0, '单库方案不得注入本地知识文档');
+      assert.equal(profile.knowledgeBase.provider, 'qianfan');
+      assert.equal(profile.knowledgeBase.mode, 'only');
+      assert.deepEqual(profile.knowledgeBase.knowledgebaseIds, [OPS_KB]);
+      assert.deepEqual(profile.toolAllowlist, ['inloe_result_submit', 'inloe_kb_query', 'inloe_ledger_query', 'inloe_db_query']);
+      assert.equal(profile.templateId, OPS_TEMPLATE);
+    } else {
+      const expectedDocs = taskType === 'sol-hr-employee-service-assistant' ? 7 : 5;
+      assert.equal(profile.knowledgeDocs.length, expectedDocs, `${taskType} 知识库篇数不对`);
+      assert.ok(profile.knowledgeDocs.every((doc) => doc.content.length > 200 && doc.title));
+    }
     assert.ok(profile.skills.length >= 4, `${taskType} Skills 数量不足`);
     assert.ok(profile.skills.every((skill) => skill.skillId && skill.name && skill.description));
     assert.ok(profile.workflow.steps.length >= 5, `${taskType} 工作流步骤不足`);
@@ -168,20 +218,77 @@ test('每套迁移模板都包含知识库、Skills、工作流与校验用例',
   }
 });
 
-test('内部能力目录返回 10 个行业方案数字员工及方案元数据', async (t) => {
+test('数科/信息公司经理经营分析数字员工提示词与技能强约束唯一千帆知识库', async (t) => {
+  assert.deepEqual(solutionKnowledgeBase(OPS), {
+    provider: 'qianfan',
+    mode: 'only',
+    knowledgebaseIds: [OPS_KB],
+  });
+  const profile = solutionProfile(OPS);
+  assert.equal(profile.label, '数科/信息公司经理经营分析助手');
+  assert.equal(profile.knowledgeDocs.length, 0);
+  const prompt = buildSolutionPrompt({
+    task: { taskId: 'task_ops_prompt', taskType: OPS, agentProfile: OPS },
+    payloadText: '本期公司经营情况如何？请概括收入、利润、现金流和主要风险。',
+  });
+  assert.ok(prompt.includes('数科/信息公司经理经营分析助手'));
+  assert.ok(prompt.includes('唯一业务知识来源'));
+  assert.ok(prompt.includes(OPS_KB));
+  assert.ok(prompt.includes('inloe_kb_query'));
+  assert.ok(prompt.includes('inloe_ledger_query'));
+  assert.ok(prompt.includes('inloe_db_query'));
+  assert.ok(prompt.includes('ops-db-drilldown'));
+  assert.ok(prompt.includes('禁止传入 SQL'));
+  assert.ok(prompt.includes('LEDGER_UNAVAILABLE'));
+  assert.ok(prompt.includes('inloe_ledger_contract'));
+  assert.ok(prompt.includes('仅在知识库汇总/口径不足时'));
+  assert.ok(prompt.includes('知识库汇总/口径'));
+  assert.ok(prompt.includes('数据库下钻'));
+  assert.ok(prompt.includes('禁止调用 inloe_kb_list'));
+  assert.ok(prompt.includes('禁止查询、列举、引用或切换任何其他知识库'));
+  assert.ok(prompt.includes('status 使用 uncertain'));
+  assert.ok(prompt.includes('documentName'));
+  assert.ok(prompt.includes('chunkId'));
+  assert.ok(prompt.includes('position'));
+  assert.ok(!prompt.includes('本方案未配置知识库'));
+  assert.ok(!prompt.includes('以下是本方案的知识库资料'));
+
+  const root = path.join(tmpdir(), `inloe-ops-skill-render-${process.pid}-${Math.random().toString(36).slice(2, 6)}`);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const active = await renderSolutionSkillDir({ root, skills: mergeSolutionSkills(profile.skills, []) });
+  assert.equal(active.length, 6);
+  const protocol = await readFile(path.join(root, 'ops-kb-query-protocol', 'SKILL.md'), 'utf8');
+  assert.ok(protocol.includes(OPS_KB));
+  assert.ok(protocol.includes('inloe_kb_query'));
+  assert.ok(protocol.includes('inloe_ledger_query'));
+  assert.ok(protocol.includes('inloe_db_query'));
+  assert.ok(protocol.includes('ops-db-drilldown'));
+  assert.ok(protocol.includes('禁止调用 `inloe_kb_list`'));
+  const drilldown = await readFile(path.join(root, 'ops-db-drilldown', 'SKILL.md'), 'utf8');
+  assert.ok(drilldown.includes('inloe_ledger_query'));
+  assert.ok(drilldown.includes('inloe_db_query'));
+  assert.ok(drilldown.includes('必须先在知识库中取证') || drilldown.includes('必须先通过 `inloe_kb_query`'));
+  assert.ok(drilldown.includes('禁止跳过知识库直接用 `inloe_ledger_query`'));
+  assert.ok(drilldown.includes('禁止跳过知识库直接用 `inloe_db_query`'));
+  assert.ok(drilldown.includes('LEDGER_UNAVAILABLE'));
+  assert.ok(drilldown.includes('inloe-ledger-contract'));
+  assert.ok(drilldown.includes('status=uncertain'));
+  for (const name of ['ops-dashboard-review', 'ops-metric-definition-qa', 'ops-risk-analysis', 'ops-management-briefing']) {
+    const md = await readFile(path.join(root, name, 'SKILL.md'), 'utf8');
+    assert.ok(md.includes(OPS_KB), `${name} 缺少绑定知识库 ID`);
+    assert.ok(md.includes('inloe_kb_query'), `${name} 缺少检索工具约束`);
+  }
+});
+
+test('内部能力目录返回 11 个行业方案数字员工及方案元数据', async (t) => {
   const { sock, headers } = await boot(t, 'solution-profiles');
   const res = await request({ socketPath: sock, path: '/internal/agent/profiles', headers });
   assert.equal(res.status, 200);
   const solutions = res.json.profiles.filter((p) => p.family === 'solution');
-  assert.equal(solutions.length, 10);
+  assert.equal(solutions.length, 11);
   for (const p of solutions) {
     assert.equal(p.taskType, p.agentProfile);
-    assert.deepEqual(
-      p.toolAllowlist,
-      p.agentProfile === 'sol-hr-employee-service-assistant'
-        ? ['inloe_result_submit', ...HR_ALLOWLIST]
-        : ['inloe_result_submit'],
-    );
+    assert.deepEqual(p.toolAllowlist, expectedAllowlist(p.agentProfile));
     assert.ok(p.templateId);
     assert.ok(p.label);
     assert.ok(p.industry);
@@ -196,6 +303,16 @@ test('内部能力目录返回 10 个行业方案数字员工及方案元数据'
   const legal = solutions.find((p) => p.agentProfile === LEGAL);
   assert.equal(legal.templateId, 'legal_contract_assistant');
   assert.equal(legal.label, '企业法律合同审查助手');
+  assert.equal(legal.knowledgeBase, null);
+  const ops = solutions.find((p) => p.agentProfile === OPS);
+  assert.equal(ops.templateId, OPS_TEMPLATE);
+  assert.equal(ops.label, '数科/信息公司经理经营分析助手');
+  assert.deepEqual(ops.knowledgeBase, {
+    provider: 'qianfan',
+    mode: 'only',
+    knowledgebaseIds: [OPS_KB],
+  });
+  assert.deepEqual(ops.toolAllowlist, ['inloe_result_submit', 'inloe_kb_query', 'inloe_ledger_query', 'inloe_db_query']);
   const wrongProfile = res.json.profiles.find((p) => p.agentProfile === 'bbmg-bid-outline');
   assert.equal(wrongProfile.family, 'bbmg');
 });
@@ -258,6 +375,18 @@ test('HR 数字员工提示词包含 EvoOntology 语义闭环、HR 只读工具�
   assert.ok(prompt.includes('rel_position_stdjob'));
   assert.ok(prompt.includes('severity=block'));
   assert.ok(prompt.includes('inloe_result_submit'));
+  assert.ok(prompt.includes('知识库优先'));
+  assert.ok(prompt.includes('EvoOntology 本体语义解析'));
+  assert.ok(prompt.includes('HR 结构化只读下钻'));
+  assert.ok(prompt.includes('只读 SQL 兜底'));
+  assert.ok(prompt.includes('inloe_hr_talent_profile'));
+  assert.ok(prompt.includes('inloe_hr_talent_recommend'));
+  assert.ok(prompt.includes('inloe_hr_talent_reserve'));
+  assert.ok(prompt.includes('来源分层'));
+  assert.ok(prompt.includes('知识库口径/汇总'));
+  assert.ok(prompt.includes('本体口径/约束'));
+  assert.ok(prompt.includes('数据下钻明细'));
+  assert.ok(prompt.includes('只回复“已提交”'));
 });
 
 test('HR 内置技能自定义指令透传并渲染到 SKILL.md', async (t) => {
@@ -272,11 +401,26 @@ test('HR 内置技能自定义指令透传并渲染到 SKILL.md', async (t) => {
   assert.ok(md.includes('inloe_hr_ontology_browse'));
   assert.ok(md.includes('rel_position_stdjob'));
   assert.ok(md.includes('severity=block'));
+  assert.ok(md.includes('知识库优先'));
+  assert.ok(md.includes('结构化只读工具'));
+  assert.ok(md.includes('inloe_hr_db_query'));
   const recommendMd = await readFile(path.join(root, 'hr-talent-recommend', 'SKILL.md'), 'utf8');
   assert.ok(recommendMd.includes('inloe_hr_talent_recommend'));
+  assert.ok(recommendMd.includes('知识库优先'));
+  assert.ok(recommendMd.includes('结构化只读工具'));
+  assert.ok(recommendMd.includes('inloe_result_submit'));
+  const profileMd = await readFile(path.join(root, 'hr-talent-profile', 'SKILL.md'), 'utf8');
+  assert.ok(profileMd.includes('inloe_hr_talent_profile'));
+  assert.ok(profileMd.includes('知识库优先'));
+  assert.ok(profileMd.includes('inloe_result_submit'));
   const dbMd = await readFile(path.join(root, 'hr-db-query', 'SKILL.md'), 'utf8');
   assert.ok(dbMd.includes('inloe_hr_db_query'));
   assert.ok(dbMd.includes('HR_STATUS'));
+  assert.ok(dbMd.includes('只读 SQL 兜底'));
+  assert.ok(dbMd.includes('最多尝试 2 次'));
+  const policyMd = await readFile(path.join(root, 'policy-qa', 'SKILL.md'), 'utf8');
+  assert.ok(policyMd.includes('不调用任何 HR 数据工具'));
+  assert.ok(policyMd.includes('inloe_result_submit'));
 });
 
 test('Skills 覆盖层合并、SKILL.md 渲染与停用过滤正确', async (t) => {
@@ -528,7 +672,7 @@ test('行业方案结果信封校验接受合法结构并拒绝坏结构', () =>
   );
 });
 
-test('10 个行业方案任务结果原样落库，不被 tender-analysis 归一化', async (t) => {
+test('11 个行业方案任务结果原样落库，不被 tender-analysis 归一化', async (t) => {
   const { sock, headers } = await boot(t, 'solution-result');
   for (const taskType of SOLUTION_AGENT_PROFILES) {
     const expected = okEnvelope(taskType);
@@ -589,7 +733,7 @@ test('行业方案不允许混用其他数字员工或未授权工具', async (t
   assert.equal(badTool.json.error.code, 'GW_TOOL_NOT_ALLOWED');
 });
 
-test('10 个行业方案任务在网关 mock 运行时下链路可通', async (t) => {
+test('11 个行业方案任务在网关 mock 运行时下链路可通', async (t) => {
   const { sock, headers } = await boot(t, 'solution-mock', new MockRuntime({ stepDelayMs: 5 }));
   for (const taskType of SOLUTION_AGENT_PROFILES) {
     const created = await request({

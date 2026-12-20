@@ -7,3 +7,6 @@ data:
   # 主清单里的完全限定名在 inloe-poc 下不成立，改为同命名空间短名
   INLOE_DB_HOST: mysql
   INLOE_REDIS_URL: redis://redis:6379
+  INLOE_TASK_TIMEOUT_MS: "600000"
+  INLOE_MODEL_DISABLE_THINKING: "1"
+  INLOE_DSH_STARTUP_TIMEOUT_MS: "30000"

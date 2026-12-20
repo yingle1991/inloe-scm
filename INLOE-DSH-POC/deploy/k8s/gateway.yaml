@@ -31,6 +31,10 @@ data:
   INLOE_OWNER_LEASE_MS: "30000"
   INLOE_DRAIN_TIMEOUT_MS: "30000"
   INLOE_APPROVAL_TIMEOUT_MINUTES: "0"
+  # 复杂行业方案在多步检索下可能超过 5 分钟，默认放宽到 10 分钟；仍可用 context.deadlineAt 覆盖
+  INLOE_TASK_TIMEOUT_MS: "600000"
+  # K8s 节点首次拉起 DSH 进程 initialize 握手实测约 8.6–9.2s，默认 8000ms 会误超时
+  INLOE_DSH_STARTUP_TIMEOUT_MS: "30000"
   INLOE_DSH_MAX_PROCESSES: "8"
   INLOE_DSH_MAX_PROCESSES_PER_TENANT: "4"
   INLOE_STORAGE_ROOT: /data/files
@@ -40,6 +44,8 @@ data:
   INLOE_SCOPE_ROOT: /data/scopes
   DSH_PROVIDER: deepseek-official
   DSH_MODEL: deepseek-flash
+  # 底座 27B 默认长思考会超过上游 180s 连接上限；默认关闭思考，设为 0 可恢复
+  INLOE_MODEL_DISABLE_THINKING: "1"
   DSH_BIN: /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js
   DSH_HOME: /opt/dsh/.dsh-home
 ---

@@ -4,7 +4,7 @@
 **用户上传一份招标文件 → Java 创建任务 → DSH 调度数字员工 → 调用文件解析工具 → 返回结构化招标分析结果**；
 现已扩展为 INLOE 招采平台试点工程：统一承载招标文件分析、企业标注清单、标书评标流程与标书撰写、招采问数、千帆知识库、视频知识与 HR 数字员工等能力。
 
-> 文档版本：2026-12-20。当前 K8s `inloe-poc` 运行镜像：`inloe-api:k8s-ann1`、`inloe-gateway:k8s-ann1`、`inloe-web:k8s-ann1`；数据库 54 张表（迁移至 `20261230_annotation_amount_scope.sql`）。
+> 文档版本：2026-12-20。当前 K8s `inloe-poc` 运行镜像：`inloe-api:k8s-ann1`、`inloe-gateway:k8s-ann1`、`inloe-web:k8s-ann1`；当前 K8s 数据库 54 张表（迁移至 `20261230_annotation_amount_scope.sql`）；仓库新增 `20261231_ledger_contract.sql`（履约台账）与 `20261232_datahub.sql`（轻量只读数据中台 5 张表及 `ledger_contract` 数据集元数据），共 60 张表，待部署。
 > 本文第 4 节按模块保留完整功能与实测记录；第 0 节给出面向新人的整体架构速览。
 
 ## 0. 整体架构总览（2026-12-20）
@@ -43,7 +43,7 @@ inloe-api（Spring Boot :8080，业务主系统）
  ├─ hr/files/storage         HR 工具调用、对象存储预签名、Tika 抽取
  └─ 依赖调用
      ├─ inloe-gateway :8090（/internal/agent/*、/internal/files）
-     ├─ MySQL 8（54 张业务/网关表）
+     ├─ MySQL 8（60 张业务/网关表）
      ├─ MinIO（inloe-poc-results 桶；浏览器经预签名直传）
      ├─ 千帆 OpenAPI 8847（知识库 / xiaoe OCR；Pod 经宿主机 18084 转发）
      ├─ zc-mcp-gateway（Streamable HTTP MCP，组织绑定令牌与范围头）
@@ -59,7 +59,7 @@ inloe-gateway（Node 24，:8090）
  ├─ runtime/dshPool.mjs + dshProcess.mjs               进程池（全局/租户上限、排队、超时、取消）
  ├─ runtime/dshWatchdog*.mjs + orphanReaper.mjs        子进程看门狗与孤儿回收
  ├─ modelSettings.mjs + modelPatch.mjs                 租户模型配置 → cordis.patch.yml
- ├─ profiles/ + prompts/ + results/ + checklist.mjs    25 个数字员工、提示词、结果归一化/抢救
+ ├─ profiles/ + prompts/ + results/ + checklist.mjs    26 个数字员工、提示词、结果归一化/抢救
  └─ 每任务一个子进程
      └─ DSH runtime（@deepseek-ai/dsh） + plugins/inloe-dsh-plugin 工具树
          ├─ 本地只读/写工具（scope 沙箱；T3 写操作走审批）
@@ -83,7 +83,7 @@ inloe-gateway（Node 24，:8090）
 | --- | --- | --- |
 | 招标文件分析与审批任务 | SSR `/`、`/workbench/tasks/{taskId}`；SPA `/agents` | 上传文件 → 建任务 → DSH 执行 → 审批 → `tender-analysis/v1.1` 结果；见第 4 节与 5.1 |
 | 企业标注清单（W4） | SPA `/checklists`、`/coverage`；`/api/annotations` | 清单 CRUD、条目、版本、导入导出、集团审核、默认清单、覆盖率看板；W4-A6 价格区间规则（5 档左闭右开，限价 > 预算 > 报价合计） |
-| 数字员工与技能 | SPA `/agents`；`/api/digital-employees` | 网关能力目录 25 个 profile（标准 6 + BBMG 9 + 行业方案 10），技能查看/编辑/导入导出/版本/用量 |
+| 数字员工与技能 | SPA `/agents`；`/api/digital-employees` | 网关能力目录 26 个 profile（标准 6 + BBMG 9 + 行业方案 11），技能查看/编辑/导入导出/版本/用量 |
 | 标书评标流程与模板 | SSR `/workbench/bid/workflow`、`/workbench/settings/flow-templates` | BBMG 五阶段/九员工、人工确认评分表、模板启停/超时/兜底、流程状态与报告 |
 | 投标工作台与事前审核 | SSR `/workbench/bid/documents`、`clauses`、`matrix`、`precheck` | 条款归口、条款分布、响应矩阵、A05/P01 事前审核与报告；`SUPPLIER` 只读结论/流程/评分 |
 | 标书撰写 | SSR `/workbench/bid/writing` | 格式优先目录、事实门禁、证据包、章节生成/改写/版本还原、一致性检查、Markdown/DOCX 导出 |
@@ -137,14 +137,16 @@ inloe-gateway（Node 24，:8090）
 
 - 租户是企业边界（跨租户一律拒绝）；租户内数据可见范围 = 所属组织子树（`sys_org` 物化路径 `path`）+ 例外授权子树（`sys_user_org_grant`）；管理员看全租户。`SUPPLIER` 额外要求 `bid_project.bidder_role=BIDDER` 且用户绑定项目一致。
 - 角色：`ADMIN`、`SUBMITTER`、`APPROVER`、`ANALYST`、`SUPPLIER`；审批人不能审批自己创建的任务；写操作需会话 + CSRF；登录失败锁定、闲置/绝对会话超时；审计统一脱敏并限制单条 detail 16KB。
-- MySQL 54 张表按域划分：
+- MySQL 60 张表按域划分：
   - 身份/组织/配置：`sys_tenant`、`sys_user`、`sys_org`、`sys_user_org_grant`、`inloe_model_provider`、`inloe_data_credential`、`inloe_org_data_credential`、`inloe_solution_skill*`；
   - 任务与网关运行态：`bid_task`、`bid_task_event`、`bid_evidence`、`bid_agent_execution`、`bid_tool_call`、`gw_task`、`gw_task_approval`、`gw_task_event`、`gw_task_execution`、`sys_audit_log`；
   - 标注清单：`bid_annotation_profile/version/item/project_binding`；
   - 标书域：`bid_project`、`bid_document`、`bid_block`、`bid_clause`、`bid_finding`、`bid_artifact`、`bid_review`、`bid_eval_flow*`、`bid_eval_flow_template`、`bid_writing_*`、`supplier_material_*`；
   - 问数与知识：`ask_conversation`、`ask_message`；
-  - 视频知识：`video_asset/job/transcript_segment/keyframe/analysis/review/knowledge_chunk/kb_sync/kb_chunk_map`。
-- 迁移入口：`db/schema.sql`（新库）与 `db/migrations/20261205~20261230`（存量幂等；最新 `20261230_annotation_amount_scope.sql`）。
+  - 视频知识：`video_asset/job/transcript_segment/keyframe/analysis/review/knowledge_chunk/kb_sync/kb_chunk_map`；
+  - 经营台账：`inloe_ledger_contract`（信息公司/数科履约统一台账只读明细，`ledger_contract` 数据集首期迁移）；
+  - 轻量数据中台：`dh_dataset`、`dh_dataset_field`、`dh_metric`、`dh_import_job`、`dh_dataset_quality`（数据集/字段/指标语义元数据，导入任务与质量记录）。
+- 迁移入口：`db/schema.sql`（新库）与 `db/migrations/20261205~20261232`（存量幂等；最新 `20261232_datahub.sql`）。
 
 ### 0.6 部署拓扑（当前 POC 环境）
 
@@ -154,7 +156,7 @@ inloe-gateway（Node 24，:8090）
 | `inloe-gateway` | Deployment 1 副本 `inloe-gateway:k8s-ann1`；Service `inloe-gateway:8090`；PVC `inloe-gateway-data` 2Gi 挂 `/data`；ConfigMap `inloe-gateway-config` |
 | `inloe-web` | Deployment 2 副本 `inloe-web:k8s-ann1`；Service `web:80`；ConfigMap `inloe-web-nginx` 挂载 `/etc/nginx/conf.d/default.conf`；Ingress `inloe.example.com`（占位域名/TLS） |
 | 基础设施 | MySQL StatefulSet `mysql-0`（20Gi）、Redis StatefulSet `redis-0`（5Gi）、MinIO Deployment（20Gi）；命名空间配额 PVC=4 |
-| 数据库状态 | 54 张表；`20261229_model_fallback.sql`、`20261230_annotation_amount_scope.sql` 已执行 |
+| 数据库状态 | 54 张表；`20261229_model_fallback.sql`、`20261230_annotation_amount_scope.sql` 已执行；仓库新增 `20261231_ledger_contract.sql`（履约台账）与 `20261232_datahub.sql`（轻量数据中台 5 张表），共 60 张表，尚未部署到当前 K8s |
 | 宿主机/容器转发 | `18082 → svc/web:80`、`19000 → svc/minio:9000`、`18084 → 10.0.53.71:8847`（千帆）、`18080 → 10.0.53.71:8080`（模型网关）、`18710`（hr-bridge）、`18100`（video-provider）、`8710`（zc-mcp-gateway MCP） |
 | 本地隔离测试栈 | `deploy/docker-compose.test.yml`：Web 8082 / API 8081 / 网关 mock 8092 / 网关 DSH 8093 / MySQL 3307 / Redis 6380 / MinIO 9102、9103（见 3.1） |
 
@@ -191,13 +193,13 @@ INLOE-DSH-POC/
 │   ├── src/broadcast/redis.mjs 零依赖 Redis Pub/Sub 广播（多副本）
 │   ├── src/runtime/          mock 与真实 DSH：dsh.mjs 编排、dshProcess/dshPool、watchdog/orphanReaper、toolCallMeta
 │   ├── src/modelSettings.mjs + modelPatch.mjs 租户模型配置、备用模型与 cordis.patch.yml 生成
-│   ├── src/profiles/         bbmg.mjs（9）、solutions.mjs（10）、bidAskProfile.mjs、solutionSkills.mjs
+│   ├── src/profiles/         bbmg.mjs（9）、solutions.mjs（11）、bidAskProfile.mjs、solutionSkills.mjs
 │   ├── src/prompts/          bid-review/v5、bid-domain-review、bid-ask
 │   ├── src/results/          tender-analysis/v1.1 归一化、salvage 修复、evidence
 │   ├── src/checklist.mjs     清单入参校验与注入辅助
-│   ├── solutions/            router_agent solution_templates 迁移的 10 套行业方案包
+│   ├── solutions/            10 套 router_agent 迁移方案包 + 1 套单库经营分析方案包（共 11 套）
 │   ├── ontology/             招采本体口径与工具目录数据
-│   ├── test/                 node:test 契约、状态机、多副本、OpenAPI 漂移等（227 项）
+│   ├── test/                 node:test 契约、状态机、多副本、OpenAPI 漂移等（230 项）
 │   └── scripts/              e2e、probe、drill、load-test 等脚本
 ├── plugins/
 │   ├── inloe-demo-plugin/    本地工具实现、bid-catalog 工具目录、scope 沙箱
@@ -205,8 +207,8 @@ INLOE-DSH-POC/
 ├── dsh-runtime/              官方 @deepseek-ai/dsh 安装目录（0.2.2-rc.5）
 ├── tools/video-provider/     宿主机视频能力参考服务（ASR/OCR，18100）
 ├── scripts/                  HR 只读桥接（scripts/hr-bridge/）、标注导入、评测与迁移脚本
-├── db/schema.sql             POC 表集（MySQL 8.0，54 张表）
-├── db/migrations/            增量迁移（20261205 ~ 20261230，幂等可重复执行）
+├── db/schema.sql             POC 表集（MySQL 8.0，60 张表）
+├── db/migrations/            增量迁移（20261205 ~ 20261232，幂等可重复执行）
 ├── deploy/                   Docker Compose（含隔离测试栈）、Dockerfile、k8s/ 主清单、poc/ 叠加层、observability/
 ├── docs/openapi.json         OpenAPI 3.0.3 契约（网关内部 API + Java 对外 API，v1.8.0）
 ├── docs/                     设计、验收、部署、压测与待决策文档
@@ -485,10 +487,20 @@ export INLOE_DRAIN_TIMEOUT_MS=30000      # SIGTERM 后等待在途任务的上�
 - 实现：按千帆鉴权说明计算 `Token=SHA-256(body+SK+X-Bce-Request-ID+Sign-Time)`；HTTP 客户端固定使用 HTTP/1.1，避免默认 h2c 升级头被千帆网关误判为 WebSocket 请求（`the request is not a websocket request`）；网关返回 `success=false`（即使 `code` 为空）或缺少 `data`/`chunks` 时严格报错，不再静默返回空结果；请求未传时使用配置默认的 projectId / knowledgebaseIds / rerankModelName；`query` 超过 1024 字自动截断，默认 `hybrid`、`top=6`；历史 `chunk_id` 超过 36 位截取最后 36 位；`metadataFilters`、`pipelineConfig` 原样透传为 `metadata_filters`、`pipeline_config`（可用 `pipelineConfig.pipeline=[{name:"step1",type:"elastic_search"}]` 做不重排检索）。
 - 错误：统一 `{error:{code,message}}`，`QIANFAN_KB_UNAVAILABLE`(503 未配置)、`QIANFAN_KB_INVALID`(400)、`QIANFAN_KB_AUTH_FAILED`(502)、`QIANFAN_KB_TIMEOUT`(504)、`QIANFAN_KB_REJECTED`(400/429)、`QIANFAN_KB_ERROR`(502)。
 - 审计：每次检索写 `QIANFAN_KB_QUERY`，仅记录 `result/queryLength/knowledgebaseIds/top/chunkCount/elapsedMs/errorCode`，不记录检索正文与切片内容；失败同样留痕。
-- 数字员工工具：新增 `inloe_kb_list` / `inloe_kb_query`（T1 只读，复用 `/internal/bid/tools` 内部通道与任务令牌），已纳入 `bid-ask`（16 个只读工具）与 `bid-domain-review`（18 个工具）白名单；提示词列出工具用法，知识库引用类型为 `knowledge`（id 用 chunkId）；工具调用审计写 `BID_TOOL_INVOKED` 与 `QIANFAN_KB_QUERY`（actorType=AGENT），只记录参数键与脱敏摘要，不落 query 原文与切片内容。
+- 数字员工工具：`inloe_kb_list` / `inloe_kb_query`、轻量数据中台工具 `inloe_data_describe` / `inloe_data_query` 与经营分析明细下钻工具 `inloe_ledger_query`（台账兼容适配器，优先）/ `inloe_db_query`（千帆应用，可选兜底）均为 T1 只读，复用 `/internal/bid/tools` 内部通道与任务令牌；`inloe_kb_list` / `inloe_kb_query` 纳入 `bid-ask`（17 个只读工具）与 `bid-domain-review`（18 个工具）白名单，`inloe_ledger_query` 与 `inloe_db_query` 仅对绑定单一千帆知识库的经营分析方案开放（知识库优先、汇总不足时下钻，排除在问数/域审查白名单之外）；`inloe_data_describe` / `inloe_data_query` 已注册到工具目录并纳入 DSH 插件知识库范围校验，Phase 1 暂未加入 OPS 模板默认白名单；提示词列出工具用法，知识库引用类型为 `knowledge`（id 用 chunkId）；工具调用审计写 `BID_TOOL_INVOKED`、`DATAHUB_QUERY`（台账兼容查询与数据中台查询）、`QIANFAN_KB_QUERY` 与 `QIANFAN_DB_APP_QUERY`（actorType=AGENT），只记录参数键与脱敏摘要，不落 query 原文、切片内容、筛选值、明细行或数据库回答正文。
 - 管理端页面：`inloe-web` 新增 `/knowledge`（“知识库”菜单，仅 ADMIN/ANALYST 可见）与 `src/views/KnowledgeView.vue`，支持知识库列表刷新、多选检索范围、策略（hybrid/semantic/fulltext）与 top 选择、切片结果卡片（文档名、重排/召回分数、页码、切片 ID、原文）及 403/503 错误提示；已完成 `npm run build`，测试栈 8082 与 K8s `inloe-poc`（`inloe-web:k8s-kb1`）均通过浏览器真实检索验证。
 - 测试：`QianfanKnowledgeClientTest` / `QianfanKnowledgeServiceTest` / `QianfanKnowledgeControllerTest` / `QianfanKnowledgeToolsTest` 共 26 项（含 HTTP/1.1 无升级头回归用例与工具通道/审计用例）；契约 `docs/openapi.json` v1.5.0 新增 `business-knowledge`。
 - 已联调环境（2026-12-19）：OpenAPI 网关 `http://10.0.53.71:8847`，项目 `proj-yk5xau4gpor5y921`，知识库 `招采问答知识库`（`83c56e86-7007-4ca4-a84d-22810ed78e7d`），rerank 模型 `lzw-vl-rerank-2b`；`DescribeKnowledgeBases` 返回 1 个知识库，`QueryKnowledge`（hybrid, top=3）返回 3 个切片；已通过测试栈 REST 端到端验证（`GET /api/knowledge-bases`、`POST /api/knowledge-bases/query`）并确认 `QIANFAN_KB_QUERY` 审计成功落库。K8s `inloe-poc` 的 `inloe-api-config` / `inloe-api-secrets` 已写入千帆配置并完成滚动更新：`inloe-api:k8s-bid9`（含 `inloe_kb_list`/`inloe_kb_query` 工具）、`inloe-gateway:k8s-kb3`（能力目录含知识库白名单）、`inloe-web:k8s-kb1`（知识库页面）；测试栈 `api`/`gateway`/`gateway-dsh` 镜像也已重建为当前代码，测试栈 8082 与 K8s Web 均通过浏览器真实检索验证。本地 `deploy/.env`、`deploy/.env.test` 已持久化同名变量（被 `.gitignore` 忽略）。
+
+### 4.19.1 轻量只读数据中台与履约台账数据集（inloe_data_describe / inloe_data_query / inloe_ledger_query）
+
+- 目标：在现有 Java API 内新增 `com.inloe.poc.datahub` 模块（不新建微服务/数据库，复用 MySQL、内部任务令牌、DSH 工具通道与审计），以“数据集/字段/指标语义元数据 + 结构化只读 DSL”统一承接问数；首期将履约台账迁移为 `ledger_contract` 数据集，保留 `inloe_ledger_query` 作为兼容适配器。
+- 数据与迁移：`db/migrations/20261231_ledger_contract.sql` 与 `db/schema.sql` 创建 `inloe_ledger_contract`（主键 `company + contract_no`）；`db/migrations/20261232_datahub.sql` 与 `db/schema.sql` 创建 `dh_dataset`、`dh_dataset_field`、`dh_metric`、`dh_import_job`、`dh_dataset_quality`，并幂等登记 `ledger_contract` 数据集（行级范围列 `company`，允许知识库 `133ce878-2fc0-41ca-925e-5f26cb40b1c9`，44 个逻辑字段 + `keyword`/`category` 虚拟检索字段、4 个指标；不重置既有 `row_count`/`freshness_at`）。
+- 导入：`python3 scripts/import-ledger.py --info-csv "<信息公司CSV>" --digital-csv "<数科CSV>" --output /tmp/ledger-import.sql`，再以 `mysql --default-character-set=utf8mb4 ... < /tmp/ledger-import.sql` 执行；或加 `--execute` 由脚本调用 `mysql`（口令仅从 `MYSQL_PWD` 读取）。脚本仅用 Python 标准库、校验重复合同编号与金额/日期/布尔值、规范公司名（`信息公司` / `数科`）、按 50 行分批幂等 upsert，不删除存量行；同一事务登记 `dh_import_job`（RUNNING→SUCCEEDED）、`dh_dataset_quality`（主键重复/空值/金额汇总校验）并更新 `dh_dataset.row_count`/`freshness_at`。本地测试库实测导入信息公司 1365 行 + 数科 212 行 = 1577 行，重复执行新增 0、更新 1577，质量记录 PASS。
+- 数据中台工具：`inloe_data_describe` 返回数据集逻辑字段、允许操作符、指标口径与新鲜度（不返回物理表名、物理列名或检索列映射）；`inloe_data_query` 仅接受结构化 DSL：`dataset`、`filters`（最多 20 个，操作符 `eq|in|contains|gte|lte|between`，`in` 最多 50 项）、可选 `groupBy`（最多 3 个）、`metrics`、`sort`、`limit`（默认 20，最大 100）、`offset`（默认 0，最大 10000）；禁止 SQL、物理表/列名与聚合表达式，查询必须命中数据集行级范围字段（`ledger_contract` 为 `company` 的 `eq`/`in`）；执行超时 5 秒，错误映射 `DATAHUB_INVALID` 400、`DATAHUB_FORBIDDEN` 403、`DATAHUB_UNAVAILABLE` 503、`DATAHUB_TIMEOUT` 504。两工具为 T1 只读，仅绑定该数据集允许知识库范围的任务可调用（DSH 插件 `INLOE_KB_SCOPE_IDS` 校验 + Java `BidToolDispatcher` `kbScopeIds` 校验）。
+- 台账兼容工具：`inloe_ledger_query`（`LedgerQueryTool`，T1 只读，不进入 `bid-ask` / `bid-domain-review` 白名单）保持原结构化参数（`company` 必填、`status` 逗号多值、`keyword`/`handler`/`counterparty`/`category`/`signingType`/`incomeExpenseType`/`openClosedType`/`relatedTransaction`/金额与日期区间、`sortBy`/`sortOrder`/`limit`/`offset`）与旧返回结构（`source=inloe-ledger`、`total`、`returned`、`summary` 含 `statusCounts`、`rows`）；内部通过 `QueryPlanner` 参数化 `?` 生成明细与状态分组两次数据中台查询，`DATAHUB_INVALID`→400 `BID_TOOL_PARAM_INVALID`，数据库异常/表未初始化→503 `LEDGER_UNAVAILABLE`。
+- 返回与审计：`inloe_data_query` 返回 `source=datahub`、`total`、`returned`、`offset`/`limit`、`summary`（含 `totalCount` 与请求指标）、`groups`/`rows` 与 `freshness`；`LedgerQueryService` 将明细与 `contractStatus` 分组结果拼装为旧台账结构，空状态归为 `未填写`。查询链路 `DatasetRegistry → QueryValidator → QueryPlanner → DatasetConnector（5 秒超时，参数化 SQL）→ DatahubAuditService`，每次查询写 `DATAHUB_QUERY` 审计，仅记录模式、逻辑筛选字段名、分组、指标、排序、分页、行数、耗时与错误码，不记录筛选值与明细行；本地真实库核对 `inloe_ledger_query` 与 `inloe_data_query` 的 1365 条信息公司数据总数、金额汇总、状态计数与明细行完全一致。
+- OPS 数字员工：知识库仍为唯一业务知识来源；仅在知识库汇总/口径不足以回答具体明细时，完成至少一次 `inloe_kb_query` 后优先调用 `inloe_ledger_query`（单次任务最多 3 次），仅在其返回 `LEDGER_UNAVAILABLE`、无结果或超出结构化字段范围时才可调用 `inloe_db_query` 兜底（最多 1 次）；回答必须区分“知识库汇总/口径”与“数据库下钻明细”，引用标注为 `inloe-ledger-contract` 或 `qianfan-database-app`。
 
 ### 4.20 数字员工能力目录与直接使用页面
 
@@ -617,12 +629,19 @@ export INLOE_DRAIN_TIMEOUT_MS=30000      # SIGTERM 后等待在途任务的上�
 
 ### 4.26 HR 数字员工接入 EvoOntology 语义问答（改造既有 `HR 员工服务助手`）
 
-- 改造对象：既有行业方案数字员工 `sol-hr-employee-service-assistant`（模板 `hr_employee_service_assistant`，显示名改为“HR 员工服务与人才数据助手”），保留原制度流程与入离职/报销等 4 个内置技能，同时新增 4 个 HR 数据技能：`hr-ontology-semantics`（HR本体语义解析）、`hr-talent-profile`（人才画像分析）、`hr-talent-recommend`（岗位人才推荐与储备）、`hr-db-query`（HR数据库只读查询）；知识库扩为 7 篇（新增 `06_EvoOntology_HR语义问答规程.md`、`07_HR数据口径与约束清单.md`），工作流更新为“识别问题类型 → 制度检索或 HR 本体语义解析（resolve/browse→relations→mapping/constraints/evidence）→ 按映射与约束选只读工具 → 核验缺口/重名/快照/脱敏 → 结果信封与 citations”。
+- 改造对象：既有行业方案数字员工 `sol-hr-employee-service-assistant`（模板 `hr_employee_service_assistant`，显示名改为“HR 员工服务与人才数据助手”），保留原制度流程与入离职/报销等 4 个内置技能，同时新增 4 个 HR 数据技能：`hr-ontology-semantics`（HR本体语义解析）、`hr-talent-profile`（人才画像分析）、`hr-talent-recommend`（岗位人才推荐与储备）、`hr-db-query`（HR数据库只读查询）；知识库扩为 7 篇（新增 `06_EvoOntology_HR语义问答规程.md`、`07_HR数据口径与约束清单.md`），工作流更新为“识别问题类型与知识库优先判断 → 制度/口径仅知识库回答 → 需要明细时本体语义解析（resolve/browse→relations→mapping/constraints/evidence）→ 结构化只读工具优先（画像/推荐/储备）→ 仅无法覆盖或自定义统计时只读 SQL 兜底 → 核验缺口/重名/快照/脱敏 → 分层结果信封与 citations”。
+- 查询模式（对齐经营分析“知识库优先 + 数据下钻”并配合本体）：
+  - **知识库优先层**：本方案 7 篇本地知识文档（制度流程、数据口径与约束、EvoOntology 语义问答规程）是唯一业务知识来源；制度流程、政策解释、数据口径与汇总类问题只依据知识库回答，不调用任何 HR 数据工具，不查询其他知识库。现状核查：只读调用千帆知识库列表仅有 `数科运营分析`、`视频测试`、`招采问答知识库` 3 个，无 HR 专用知识库，因此仍采用“本地文档注入 + 本地知识库优先层”的方式，不误绑定其他知识库、不新建共享 KB。
+  - **本体配合**：需要具体人才明细或统计时，下钻前必须先经 `inloe_hr_ontology_resolve`（未命中/partial 先用 `inloe_hr_ontology_browse`）解析术语、表列映射、关系、约束与证据，沿 `relations` 跟链补全映射；`severity=block` 约束必须执行并写入 `risk_notes`。
+  - **结构化只读下钻优先**：按本体映射优先调用 `inloe_hr_talent_profile`（人才画像）、`inloe_hr_talent_recommend`（岗位推荐）、`inloe_hr_talent_reserve`（后备梯队/继任）。
+  - **只读 SQL 兜底**：仅当结构化工具无法覆盖（如自定义统计、交叉分析、组织/学历/职称/技能分布）或返回无匹配/不可用时，才按 mapping 调用 `inloe_hr_db_tables → inloe_hr_db_describe → inloe_hr_db_query`（单条 SELECT/WITH、最多 200 行、单次问题最多尝试 2 次），不得跳过本体或结构化工具直接查库。
+  - **来源分层与紧凑提交**：回答区分“知识库口径/汇总”“本体口径/约束（ontology_v1）”“数据下钻明细（结构化工具或只读 SQL）”；citations 分别标注知识库文档标题（可附小节）、ontology_v1 术语/映射/约束/证据编号、数据工具名与关键非敏感参数摘要/关键统计；最终结果提交紧凑 JSON 信封，提交成功后只回复“已提交”。
 - 工具白名单：仅 `sol-hr-employee-service-assistant` 在 `inloe_result_submit` 之外额外放行 8 个 T1 只读 HR 工具 `inloe_hr_ontology_resolve / inloe_hr_ontology_browse / inloe_hr_talent_profile / inloe_hr_talent_recommend / inloe_hr_talent_reserve / inloe_hr_db_tables / inloe_hr_db_describe / inloe_hr_db_query`；其余 9 套行业方案、`bid-ask`、`bid-domain-review` 白名单不变，HR 工具经 Java `/internal/bid/tools` 内部通道执行并写 `BID_TOOL_INVOKED` 审计。
 - 架构（容器无 Python/oracledb，HR 凭证与本体不进入 K8s）：新增主机侧只读桥接 `scripts/hr-bridge/server.py`（仅绑定 `127.0.0.1:18710`，POST 需 Bearer 令牌，令牌文件 `~/.config/inloe/hr-bridge-token`，日志不记录令牌/凭证），封装本机 EvoOntology HR 语义层（store `~/ai_workspace/hr-ontology/.evoontology`，当前 `ontology_v1`）、`hr-talent` 脚本（人才画像/岗位推荐/后备梯队）与 `hr-db-reader`（只读 SQL 守卫：单条 SELECT/WITH、拦截写关键字/多语句/FETCH、最多 200 行）；Java 新增 `com.inloe.poc.hr`：`HrBridgeProperties` + `HrBridgeClient` + 8 个 T1 `BidTool`（参数校验、错误码 `HR_BRIDGE_UNAVAILABLE / HR_BRIDGE_UNAUTHORIZED / HR_BRIDGE_TIMEOUT` 等），通过 `INLOE_HR_BRIDGE_URL` / `INLOE_HR_BRIDGE_TOKEN` / `INLOE_HR_BRIDGE_TIMEOUT_SECONDS` 配置；K8s 中 API Pod 通过 `host.docker.internal:18710` 访问宿主机桥接，令牌由 `inloe-api-secrets/hr-bridge-token` 注入（`deploy/k8s/api.yaml`、`deploy/poc/api-env-patch.yaml`、`deploy/k8s/secrets.example.yaml` 已同步；宿主机端口转发守护脚本已纳入 `hr-bridge` 进程）。
 - 关键数据口径（写入知识库与技能指令）：在职=`JOB_Z.HR_STATUS='A'` 且一人可多任期；`EDU_Z` 字段实际含义（`DESCR` 教育形式、`DESCR1` 专业、`DESCR2` 学历、`DESCR3` 学位）；`JOB_Z.DC_JOB_LEVEL` 仅哨兵 `'0'` 不可用，岗位职级区间以岗位说明书 r6 为准；年龄/工龄/司龄为 `DC_INT_DT` 快照文本（最新 2026-10-27）非实时；绩效考核仅约 1699 条、PWE 仅 4 行，缺失标“无数据/数据不足”；岗位说明书约 2/3 岗位编码不在 `POS_Z`，不能强行 join；推荐/储备候选须在职，经验按同标准岗位 > 同子序列 > 同分类降级，缺标签不计分不猜。
-- 测试：Java 全量 601 项通过（0 失败、4 跳过；含 `HrBridgeToolsTest` 4 项）；网关 `solution-templates.test.mjs` 13 项通过（含 HR 白名单隔离、7 篇知识库、8 技能、自定义指令渲染到 `SKILL.md`、提示词包含语义闭环与工具名）；`bid-ask-skills / bid-review-prompt / knowledge-tools / skill-package / ask` 等回归通过；另修复 OpenAPI 契约测试对 P2 技能动态路由（`skills/export|import|versions|usage|versions/{versionId}/restore`）的漏扫，`openapi.test.mjs` 9/9 通过，网关全量 209 项通过（14 跳过）。
+- 测试：Java 全量 601 项通过（0 失败、4 跳过；含 `HrBridgeToolsTest` 4 项）；网关 `solution-templates.test.mjs` 14 项通过（含 HR 白名单隔离、7 篇知识库、8 技能、自定义指令渲染到 `SKILL.md`、提示词包含知识库优先/本体解析/结构化下钻/只读 SQL 兜底/来源分层与工具名，渲染后的技能指令同步校验分层规则）；`bid-ask-skills / bid-review-prompt / knowledge-tools / skill-package / ask` 等回归通过；另修复 OpenAPI 契约测试对 P2 技能动态路由（`skills/export|import|versions|usage|versions/{versionId}/restore`）的漏扫，`openapi.test.mjs` 9/9 通过，网关全量 209 项通过（14 跳过）。
 - 实机验证（2026-12-20）：已增量发布 `inloe-api:k8s-hr1`、`inloe-gateway:k8s-hr1` 并更新 `inloe-poc` 的 ConfigMap/Secret/Deployment；`hr-bridge` 已由宿主机 LaunchAgent 端口转发守护托管（18710/18082/19000/18080/18084/8710 全部健康）。管理端 `/agents` 可见 HR 助手（8 技能、8 示例问题）；`/api/digital-employees`、技能列表/版本/观测/导出均正常；8 个 T1 HR 工具经 live `/internal/bid/tools/{name}` 实测通过（`inloe_hr_ontology_resolve` 约 64ms 解析“在职→term_employment+map_employment_job+con_hr_status”，`db_query`、`talent_recommend`、`talent_reserve`、`talent_profile`、`browse/tables/describe` 均返回预期结果，SQL 写操作/多语句/FETCH 返回 `HR_SQL_FORBIDDEN`）；真机 DSH 任务已打通 `skill → inloe_hr_ontology_resolve`（58ms，bridge 200）链路。完整端到端回答暂受既有 `qwen38-27b` 上游流式中断影响：DSH 会话日志显示多次 `llm/retry` `UND_ERR_SOCKET: terminated: other side closed`，同一时段法律方案任务亦同样超时，非 HR 改造回归。
+- 增量发布与 18082 实机验证（2026-12-20，分层查询模式改造后）：基于 `inloe-gateway:k8s-perf4` 构建小体积增量镜像 `inloe-gateway:k8s-hr2`（仅覆盖 `gateway/src/profiles/solutions.mjs`、`gateway/solutions/template_index.json` 与 `hr_employee_service_assistant/`，镜像仅增约 264KB），滚动更新后新 Pod 内文件哈希与本地一致；因新 Pod 实测 DSH `initialize` 握手耗时约 8.6–9.2s（超过默认 8000ms 触发 `GW_DSH_STARTUP_TIMEOUT`），已在 `deployment/inloe-gateway` 增加 `INLOE_DSH_STARTUP_TIMEOUT_MS=30000`（`deploy/k8s/gateway.yaml` 与 `deploy/poc/gateway-env-patch.yaml` 已同步）。经 `http://127.0.0.1:18082` 管理员登录实测：`/api/digital-employees` 返回 26 个数字员工，HR 方案为 `family=solution`、8 个 Skill；知识库问题“年假怎么计算？”任务 `task_68fcc07e00b14f429e41` 耗时 43.4s `COMPLETED`，工具事件仅 `skill` 与 `inloe_result_submit`、未调用任何 HR 数据工具；具体人才问题“财务核算专员适合哪些推荐人选？请说明评分构成。”任务 `task_eff32774111340beac23` 耗时 75.6s `COMPLETED`，调用链为 `skill ×2 → inloe_hr_ontology_resolve (72ms) → inloe_hr_talent_recommend (27.4s) → inloe_result_submit`，未走 SQL 兜底，结果信封 `status=ok`、引用同时包含文档/本体/工具三层。验证期间另复现一次既有网关孤儿扫描竞态（15s 周期扫描对新任务“已入队未认领”窗口重复 `runTask` 导致 `GW_STATE_CONFLICT`），换幂等键重试即成功，该竞态与本次 HR 改动无关。
 
 ## 5. 内部 API
 
@@ -635,7 +654,7 @@ export INLOE_DRAIN_TIMEOUT_MS=30000      # SIGTERM 后等待在途任务的上�
 | /internal/agent/tasks/{id}/approve | POST | 提交审批，`approvalId` 幂等 |
 | /internal/agent/sessions/{id} | GET | 会话元信息 |
 | /internal/agent/approvals | GET | 审批待办查询（租户必填，可选项目/状态/创建人排除/时间/游标） |
-| /internal/agent/profiles | GET | 已注册数字员工能力目录（标准 6 + BBMG 9 + 行业方案 10；含白名单、schema/prompt 版本与方案元数据；需 `x-inloe-tenant`） |
+| /internal/agent/profiles | GET | 已注册数字员工能力目录（标准 6 + BBMG 9 + 行业方案 11；含白名单、schema/prompt 版本与方案元数据；需 `x-inloe-tenant`） |
 | /healthz | GET | 存活检查：实例 ID、Pod 名、进程数、按状态任务计数、最老排队时长 |
 | /metrics | GET | Prometheus 指标文本（不鉴权；存储异常仍 200，注释暴露错误码） |
 | /readyz | GET | 就绪检查：恢复完成、MySQL、Redis、进程池、draining |
@@ -655,13 +674,13 @@ export INLOE_DRAIN_TIMEOUT_MS=30000      # SIGTERM 后等待在途任务的上�
 
 ### 5.3 行业方案数字员工（router_agent solution_templates 迁移）
 
-从 `router_agent/solution_templates` 迁移的 10 套行业方案包（智能体配置 + 5 篇知识库 + 4~5 个 Skills + 工作流 + 推荐问题/校验用例）落盘于 `gateway/solutions/**`，在网关注册为 `sol-<template_id>` 数字员工（`sol-legal-contract-assistant`、`sol-hr-employee-service-assistant`、`sol-finance-tax-compliance-assistant` 等 10 个）：
+从 `router_agent/solution_templates` 迁移的 10 套行业方案包（智能体配置 + 5 篇知识库 + 4~5 个 Skills + 工作流 + 推荐问题/校验用例）与 1 套自定义单库经营分析方案包落盘于 `gateway/solutions/**`，在网关注册为 `sol-<template_id>` 数字员工（共 11 个，含 `sol-legal-contract-assistant`、`sol-hr-employee-service-assistant`、`sol-finance-tax-compliance-assistant`、`sol-info-company-ops-manager-assistant` 等）：
 
-- 注册与配对校验：`gateway/src/profiles/solutions.mjs` + `gateway/src/auth.mjs`；`taskType = agentProfile = sol-*`，工具白名单仅 `inloe_result_submit`
-- 提示词：`buildSolutionPrompt`（角色/风格/风险边界 + Skills + 工作流 + 知识库全文 + 用户请求/附件 + 统一结果信封）；`runtime/dsh.mjs` 注入 `input.requirements` 与最多 5 个 `fileIds` 附件（单附件 64KB 截断）
+- 注册与配对校验：`gateway/src/profiles/solutions.mjs` + `gateway/src/auth.mjs`；`taskType = agentProfile = sol-*`，默认工具白名单仅 `inloe_result_submit`（HR 方案额外放行 HR 只读工具，经营分析方案额外放行 `inloe_kb_query`、`inloe_ledger_query`（台账兼容优先）与可选兜底 `inloe_db_query`，且强制单一千帆知识库 `133ce878-2fc0-41ca-925e-5f26cb40b1c9`；`inloe_data_describe`/`inloe_data_query` 已纳入工具目录与 DSH 插件范围校验，Phase 1 暂未加入 OPS 模板默认白名单）
+- 提示词：`buildSolutionPrompt`（角色/风格/风险边界 + Skills + 工作流 + 知识库全文或单库约束 + 用户请求/附件 + 统一结果信封）；`runtime/dsh.mjs` 注入 `input.requirements` 与最多 5 个 `fileIds` 附件（单附件 64KB 截断），并为绑定知识库的方案注入 `INLOE_KB_SCOPE_IDS` 与内部令牌 `kbScopeIds`
 - 结果契约：`{status: ok|uncertain|error, data:{summary,decision,next_steps[],risk_notes[],citations[]}, issues[]}`；`server.mjs setResult` 对不合契约结果返回 `GW_RESULT_INVALID`，跳过 tender-analysis 归一化
 - mock 与测试：`runtime/mock.mjs` 返回合法最小信封；`gateway/test/solution-templates.test.mjs` 覆盖注册/配对、模板完整性、能力目录、提示词、信封校验、结果落库与 mock 全链路
-- 能力目录：`GET /internal/agent/profiles` 返回 `family=solution` 的 `templateId/industry/role/demoQuestions/skills/schemaVersion/promptVersion`；接入方按该目录分组展示
+- 能力目录：`GET /internal/agent/profiles` 返回 `family=solution` 的 `templateId/industry/role/demoQuestions/skills/knowledgeBase/schemaVersion/promptVersion`；接入方按该目录分组展示
 - 迁移边界与后续分期见 [docs/router-agent迁移说明.md](docs/router-agent迁移说明.md)
 
 网关 `GET /internal/agent/profiles` 是能力目录的唯一真源；管理端已通过 `/api/digital-employees` + `inloe-web` `/agents` 页面展示并可直接发起任务（见 4.20）。Inloe 插件侧的“数字员工能力”面板尚未实现（文档此前提到的 `GET /api/inloe/capabilities` 在代码中不存在）；后续接入时由插件服务端代理该网关接口（需 `INLOE_DSH_GATEWAY_URL` 如 `http://127.0.0.1:8090`、可选 `INLOE_DSH_TENANT_ID` 默认 `tenant_001`），不要在插件侧重复维护清单。
@@ -712,7 +731,7 @@ export INLOE_SUBMITTER_PASSWORD='<至少10位>'
 export INLOE_APPROVER_PASSWORD='<至少10位>'
 
 cd api && mvn spring-boot:run            # 8080，需 JDK 17
-mysql -u root -p < db/schema.sql         # 54 张表（含组织/授权/数仓凭证/标书/视频知识/标注金额区间）
+mysql -u root -p < db/schema.sql         # 60 张表（含组织/授权/数仓凭证/标书/视频知识/标注金额区间/履约台账/数据中台）
 cd deploy && docker compose up -d        # 容器编排；HTTPS 部署时设 INLOE_SESSION_COOKIE_SECURE=true
 ```
 

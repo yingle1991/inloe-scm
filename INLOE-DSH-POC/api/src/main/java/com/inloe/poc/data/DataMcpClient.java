@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.inloe.poc.bid.tools.BidToolException;
 import java.io.IOException;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -76,7 +77,7 @@ public class DataMcpClient {
         body.put("id", 1);
         body.put("method", "tools/call");
         body.put("params", params);
-        Raw raw = transport.post(endpoint.url(), endpoint.token(), write(body));
+        Raw raw = transport.post(endpoint.url(), endpoint.token(), endpoint.scopeHeaders(), write(body));
         if (raw.status() == 401) {
             throw new BidToolException(401, UNAUTHORIZED, "数仓网关拒绝令牌（可能已吊销），请联系管理员重铸");
         }
@@ -163,14 +164,16 @@ public class DataMcpClient {
                 if (url == null || url.isBlank()) {
                     throw new BidToolException(503, UNAVAILABLE, "该租户尚未配置数仓地址");
                 }
-                return new Endpoint(url, found.token());
+                String effectiveTenant = firstNonBlank(found.tenantId(), tenantId);
+                return new Endpoint(url, found.token(), null, effectiveTenant,
+                        trimToNull(found.companyName()), trimToNull(found.companyCode()));
             }
         }
         if (!props.configured()) {
             throw new BidToolException(503, UNAVAILABLE,
                     "招采数仓通道未配置（INLOE_DATA_MCP_URL / INLOE_DATA_MCP_TOKEN）");
         }
-        return new Endpoint(props.url(), props.token());
+        return new Endpoint(props.url(), props.token(), null, null, null, null);
     }
 
     /** 组织级凭证优先；组织配置存在但不可用时失败关闭，不静默串用其他企业令牌。 */
@@ -178,7 +181,8 @@ public class DataMcpClient {
         if (orgId == null || orgId.isBlank()) {
             return null;
         }
-        var credential = credentials.findOrg(orgId);
+        String requestedOrg = trimToNull(orgId);
+        var credential = credentials.findOrg(requestedOrg);
         if (credential.isEmpty()) {
             return null;
         }
@@ -190,11 +194,17 @@ public class DataMcpClient {
             throw new BidToolException(503, UNAVAILABLE,
                     "该组织尚未配置数仓企业令牌，请联系管理员在组织设置中补充");
         }
+        String boundTenant = trimToNull(found.tenantId());
+        String requestedTenant = trimToNull(tenantId);
+        if (boundTenant != null && requestedTenant != null && !boundTenant.equals(requestedTenant)) {
+            throw new BidToolException(403, FORBIDDEN, "组织数据凭证与当前租户不匹配，请联系管理员");
+        }
         String url = found.baseUrl() == null || found.baseUrl().isBlank() ? props.url() : found.baseUrl();
         if (url == null || url.isBlank()) {
             throw new BidToolException(503, UNAVAILABLE, "该组织尚未配置数仓地址");
         }
-        return new Endpoint(url, found.token());
+        return new Endpoint(url, found.token(), requestedOrg, firstNonBlank(boundTenant, requestedTenant),
+                trimToNull(found.companyName()), trimToNull(found.companyCode()));
     }
 
     private String write(Object body) {
@@ -213,14 +223,52 @@ public class DataMcpClient {
         return flat.length() <= MAX_SNIPPET ? flat : flat.substring(0, MAX_SNIPPET) + "…";
     }
 
+    private static String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String text = value.trim();
+        return text.isEmpty() ? null : text;
+    }
+
+    private static String firstNonBlank(String preferred, String fallback) {
+        String first = trimToNull(preferred);
+        return first != null ? first : trimToNull(fallback);
+    }
+
+    private static String encodeHeaderValue(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8);
+    }
+
     record Raw(int status, String body) {
     }
 
-    record Endpoint(String url, String token) {
+    record Endpoint(String url, String token, String orgId, String tenantId, String companyName,
+            String companyCode) {
+
+        /** 组织/租户/公司范围请求头（UTF-8 百分号编码），交由数仓网关强制行级过滤。 */
+        Map<String, String> scopeHeaders() {
+            Map<String, String> headers = new LinkedHashMap<>();
+            putScopeHeader(headers, "X-Inloe-Org-Id", orgId);
+            putScopeHeader(headers, "X-Inloe-Tenant-Id", tenantId);
+            putScopeHeader(headers, "X-Inloe-Company-Name", companyName);
+            putScopeHeader(headers, "X-Inloe-Company-Code", companyCode);
+            return headers;
+        }
+
+        private static void putScopeHeader(Map<String, String> headers, String name, String value) {
+            if (value != null && !value.isBlank()) {
+                headers.put(name, encodeHeaderValue(value.trim()));
+            }
+        }
     }
 
     interface Transport {
         Raw post(String url, String token, String body);
+
+        default Raw post(String url, String token, Map<String, String> headers, String body) {
+            return post(url, token, body);
+        }
     }
 
     private static Transport httpTransport(DataMcpProperties props) {
@@ -228,26 +276,38 @@ public class DataMcpClient {
                 .connectTimeout(Duration.ofSeconds(Math.min(5, props.timeoutSeconds())))
                 .build();
         Duration timeout = Duration.ofSeconds(props.timeoutSeconds());
-        return (url, token, body) -> {
-            HttpRequest request = HttpRequest.newBuilder(URI.create(url))
-                    .timeout(timeout)
-                    .header("Content-Type", "application/json")
-                    .header("Accept", "application/json, text/event-stream")
-                    .header("Authorization", "Bearer " + token)
-                    .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
-                    .build();
-            try {
-                HttpResponse<String> response = http.send(request,
-                        HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-                return new Raw(response.statusCode(), response.body());
-            } catch (HttpTimeoutException e) {
-                throw new BidToolException(504, TIMEOUT,
-                        "数仓查询超时（" + props.timeoutSeconds() + "s），请缩小时间范围或减少 limit 后重试");
-            } catch (IOException e) {
-                throw new BidToolException(502, ERROR, "数仓网关不可达：" + e.getMessage());
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new BidToolException(502, ERROR, "数仓查询被中断");
+        return new Transport() {
+            @Override
+            public Raw post(String url, String token, String body) {
+                return post(url, token, Map.of(), body);
+            }
+
+            @Override
+            public Raw post(String url, String token, Map<String, String> headers, String body) {
+                HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
+                        .timeout(timeout)
+                        .header("Content-Type", "application/json")
+                        .header("Accept", "application/json, text/event-stream")
+                        .header("Authorization", "Bearer " + token);
+                if (headers != null) {
+                    headers.forEach(builder::header);
+                }
+                HttpRequest request = builder
+                        .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
+                        .build();
+                try {
+                    HttpResponse<String> response = http.send(request,
+                            HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                    return new Raw(response.statusCode(), response.body());
+                } catch (HttpTimeoutException e) {
+                    throw new BidToolException(504, TIMEOUT,
+                            "数仓查询超时（" + props.timeoutSeconds() + "s），请缩小时间范围或减少 limit 后重试");
+                } catch (IOException e) {
+                    throw new BidToolException(502, ERROR, "数仓网关不可达：" + e.getMessage());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new BidToolException(502, ERROR, "数仓查询被中断");
+                }
             }
         };
     }

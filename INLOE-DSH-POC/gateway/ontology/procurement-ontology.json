@@ -1,0 +1,294 @@
+{
+  "ontologyId": "procurement-domain",
+  "name": "招采领域本体",
+  "version": "0.1.0",
+  "description": "INLOE 招采问数使用的领域本体，覆盖术语定义、指标口径、业务约束、数据映射、关系与证据。内容依据 zc-mcp-gateway 工具规范、zc-procurement Skill 与 jd_data 招采数仓表结构整理，供问数数字员工与 Skill 只读检索。",
+  "sources": [
+    "zc-mcp-gateway/zc_gateway/tools.py（工具参数与口径 notes）",
+    "zc-mcp-gateway/data/packages/skill/zc-procurement-0.0.0.tgz（zc-procurement Skill）",
+    "zc-mcp-gateway/config/policy.json（权限策略 v0.1：脱敏与采购范围）",
+    "jd_data 招采数仓表：dwd_zc_company_base_info、dwd_zc_scheme_deal_info、dwd_zc_scheme_quote_info"
+  ],
+  "entries": [
+    {
+      "id": "term-scheme_code",
+      "type": "term",
+      "name": "采购方案编号（scheme_code）",
+      "aliases": ["scheme_code", "方案编号", "采购方案", "招采方案", "标段", "方案"],
+      "definition": "采购方案（标段）的业务主键；同一 scheme_code 下可能包含多条物料报价或成交明细行，成交与参与统计均以方案为去重粒度。",
+      "details": [
+        "中标/定标记录按 scheme_code 去重返回。",
+        "参与/中标方案数统计使用 COUNT(DISTINCT scheme_code)。",
+        "金额汇总不能把同一 scheme_code 的明细行直接相加。"
+      ],
+      "evidence": ["evidence-zc-procurement-skill", "evidence-zc-tools-spec"]
+    },
+    {
+      "id": "term-supplier_name",
+      "type": "term",
+      "name": "供应商名称（supplier_name）",
+      "aliases": ["supplier_name", "供应商", "供应商名称", "中标供应商", "中标单位", "成交供应商", "报价供应商"],
+      "definition": "参与报价或中标/成交的供应商名称；在 dwd_zc_scheme_deal_info 中 supplier_name 非空即表示该方案已定标。",
+      "details": [
+        "supplier_profile、deal_query、quote_query 的 supplier_name 参数要求精确全称；模糊找全称应先用 supplier_search。",
+        "统计供应商总数时按 company_code 去重，而不是简单按名称计数。"
+      ],
+      "evidence": ["evidence-zc-procurement-skill", "evidence-zc-tools-spec"]
+    },
+    {
+      "id": "term-tax_total",
+      "type": "term",
+      "name": "含税金额（tax_total）",
+      "aliases": ["tax_total", "含税金额", "成交金额", "中标金额", "成交额", "中标额", "报价金额", "金额"],
+      "definition": "成交表 dwd_zc_scheme_deal_info 中 tax_total 为方案级整单含税金额；报价表 dwd_zc_scheme_quote_info 中 tax_total 为该供应商该方案的报价总额（含税）。",
+      "details": [
+        "成交金额按方案 scheme_code 去重后取 MAX(tax_total)。",
+        "报价明细行金额另有 detail_* 列，quote_query 默认返回 tax_total，不汇总明细行金额。",
+        "金额可能按角色脱敏为区间（band）或隐藏（hide），不得反推原值。"
+      ],
+      "evidence": ["evidence-zc-procurement-skill", "evidence-zc-tools-spec"]
+    },
+    {
+      "id": "term-create_time",
+      "type": "term",
+      "name": "方案创建时间（create_time）",
+      "aliases": ["create_time", "创建时间", "成交时间", "中标时间", "定标时间", "统计区间"],
+      "definition": "create_time 是采购方案创建时间，不是定标/成交时间；日期筛选与统计区间均基于方案创建时间。",
+      "details": [
+        "deal_query、quote_query 的 date_from/date_to 按 YYYY-MM-DD 过滤 create_time（含边界，ceil 到次日）。",
+        "招采看板统计区间相对数据截至日 data_as_of 动态计算。"
+      ],
+      "evidence": ["evidence-zc-procurement-skill", "evidence-zc-tools-spec"]
+    },
+    {
+      "id": "term-is_quote",
+      "type": "term",
+      "name": "实际报价标记（is_quote）",
+      "aliases": ["is_quote", "实际报价", "是否报价", "报名", "参与报价"],
+      "definition": "dwd_zc_scheme_quote_info 中 is_quote='1' 表示实际报价，'0' 表示未报价/仅报名记录；quote_query 默认仅返回 is_quote='1'。",
+      "details": [
+        "quote_query 的 is_quote 可取 1（默认）/0/all。",
+        "参与报价方案数统计需注意是否限定 is_quote。"
+      ],
+      "evidence": ["evidence-zc-tools-spec"]
+    },
+    {
+      "id": "term-purchase_method_desc",
+      "type": "term",
+      "name": "采购方式（purchase_method_desc）",
+      "aliases": ["purchase_method_desc", "采购方式", "单一来源", "询比价", "招标方式"],
+      "definition": "采购方案采用的采购方式描述（如“单一来源”“询比价”），deal_query 按精确值过滤。",
+      "details": ["不同采购方式可分别统计成交方案数与金额分布。"],
+      "evidence": ["evidence-zc-tools-spec"]
+    },
+    {
+      "id": "constraint-deal-amount-dedup",
+      "type": "constraint",
+      "name": "成交金额按方案去重口径",
+      "aliases": ["成交金额口径", "中标金额口径", "金额去重", "去重", "MAX(tax_total)", "成交金额", "中标金额"],
+      "definition": "成交金额必须按 scheme_code 去重，取每个方案的 MAX(tax_total) 后再求和；不得对明细行 tax_total 直接 SUM。",
+      "details": [
+        "供应商画像中的中标金额为按方案去重（MAX(tax_total)）后的定标合计。",
+        "招采看板成交金额同样按方案 scheme_code 去重 MAX(tax_total) 后合计。",
+        "报价金额是供应商该方案报价总额，不应与成交金额混用。"
+      ],
+      "evidence": ["evidence-zc-procurement-skill", "evidence-zc-tools-spec"]
+    },
+    {
+      "id": "constraint-participation-count",
+      "type": "constraint",
+      "name": "参与与中标方案数口径",
+      "aliases": ["参与数", "参与方案数", "投标数", "报名数", "中标数", "中标方案数", "COUNT(DISTINCT scheme_code)"],
+      "definition": "参与/报价方案数与中标方案数均按 COUNT(DISTINCT scheme_code) 去重统计，不能按报价明细行数或成交明细行数计数。",
+      "details": [
+        "供应商画像返回近一年参与方案数（报价表）与中标方案数（成交表）。",
+        "看板中参与报价方案数按报价表 scheme_code 去重。"
+      ],
+      "evidence": ["evidence-zc-procurement-skill", "evidence-zc-tools-spec"]
+    },
+    {
+      "id": "constraint-awarded-definition",
+      "type": "constraint",
+      "name": "已定标判定口径",
+      "aliases": ["已定标", "定标", "中标", "成交", "supplier_name IS NOT NULL"],
+      "definition": "“已定标/已成交”指 dwd_zc_scheme_deal_info 中 supplier_name 非空；空 supplier_name 不计入已定标。",
+      "details": [
+        "deal_query 固定过滤 supplier_name IS NOT NULL。",
+        "create_time 为方案创建时间，不能把 create_time 当作定标时间。"
+      ],
+      "evidence": ["evidence-zc-procurement-skill", "evidence-zc-tools-spec"]
+    },
+    {
+      "id": "constraint-t-plus-one",
+      "type": "constraint",
+      "name": "数仓数据时效（T+1）",
+      "aliases": ["T+1", "数据时效", "数据更新", "data_as_of", "数据截至日", "数据截至", "最新数据"],
+      "definition": "zc-mcp-gateway 招采数仓数据约 T+1 更新；data_as_of 为动态探测的数据截至日（成交表 MAX(create_time)）。",
+      "details": [
+        "回答数据类问题必须披露 meta.data_as_of，并在 limits 中注明 T+1 时效。",
+        "统计区间相对 data_as_of 动态计算，不是相对本地当前日期随意推断。"
+      ],
+      "evidence": ["evidence-zc-tools-spec"]
+    },
+    {
+      "id": "constraint-mask-level",
+      "type": "constraint",
+      "name": "数据脱敏级别（mask_level）",
+      "aliases": ["mask_level", "脱敏", "脱敏级别", "band", "hide", "full", "金额区间", "打码"],
+      "definition": "mask_level 取值：full=原值；band=金额区间化、姓名/编码/地址按规则打码；hide=完全屏蔽。",
+      "details": [
+        "金额 band 区间化后以区间字符串返回，不得反推精确金额。",
+        "敏感列包括 tax_total、detail_* 金额、supplier_code/company_code、reg_address、member_real_name 等（见 policy.json）。",
+        "回答必须保留 meta.mask_level 并说明脱敏对结论的影响。"
+      ],
+      "evidence": ["evidence-zc-policy", "evidence-zc-tools-spec"]
+    },
+    {
+      "id": "constraint-procurement-scope",
+      "type": "constraint",
+      "name": "招采数据范围（scope）",
+      "aliases": ["scope", "数据范围", "口径范围", "本公司口径", "全平台", "采购单位口径", "procurement_scope"],
+      "definition": "procurement_scope 策略：platform=全平台（管理员）；company=仅本公司（采购单位口径，默认锁定）。meta.scope.kind 标识实际范围。",
+      "details": [
+        "非管理员默认锁定本公司；指定其他公司会被拒绝。",
+        "返回 meta.scope.kind=company 时，回答必须说明“本公司口径”，不得表述为全集团/全平台。",
+        "company 口径不返回城市/类型/采购单位 TOP 三项全平台榜单。"
+      ],
+      "evidence": ["evidence-zc-policy", "evidence-zc-tools-spec"]
+    },
+    {
+      "id": "constraint-literal-substring-match",
+      "type": "constraint",
+      "name": "模糊匹配为字面子串匹配",
+      "aliases": ["模糊匹配", "关键字", "通配符", "%", "_", "project_name", "company_name", "keyword", "INSTR"],
+      "definition": "supplier_search.keyword、deal_query/quote_query 的 project_name 与 company_name 等模糊查询使用字面子串匹配（INSTR），% 和 _ 不是通配符。",
+      "details": [
+        "查询关键词应使用项目/单位名称中的连续子串。",
+        "日期参数必须为 YYYY-MM-DD 格式。"
+      ],
+      "evidence": ["evidence-zc-tools-spec"]
+    },
+    {
+      "id": "mapping-supplier-search",
+      "type": "mapping",
+      "name": "供应商检索 → dwd_zc_company_base_info",
+      "aliases": ["inloe_data_supplier_search", "supplier_search", "供应商搜索", "供应商档案", "公司基础信息"],
+      "definition": "INLOE 工具 inloe_data_supplier_search 代理 zc-mcp-gateway 的 supplier_search，读取 jd_data.dwd_zc_company_base_info；按 company_code 去重聚合并汇总供货品类。",
+      "details": [
+        "参数：keyword（名称模糊，<=50 字）、company_code（精确，<=32 字）、city（精确）、limit（1..200，默认 20）；require_any: keyword 或 company_code。",
+        "基础表粒度为“企业 × 供货品类”，返回已按企业去重。"
+      ],
+      "evidence": ["evidence-zc-tools-spec"]
+    },
+    {
+      "id": "mapping-supplier-profile",
+      "type": "mapping",
+      "name": "供应商画像 → 基础档案 + 参与/中标统计",
+      "aliases": ["inloe_data_supplier_profile", "supplier_profile", "供应商画像", "供应商全景"],
+      "definition": "INLOE 工具 inloe_data_supplier_profile 代理 supplier_profile，组合供应商基础档案、近一年参与/中标方案数（去重）与中标金额（按方案去重 MAX(tax_total)）。",
+      "details": [
+        "参数：supplier_name（精确全称）或 company_code（精确），二选一；先 supplier_search 确认全称。",
+        "统计区间默认近一年，相对数据截至日 data_as_of 动态计算。"
+      ],
+      "evidence": ["evidence-zc-tools-spec"]
+    },
+    {
+      "id": "mapping-deal-query",
+      "type": "mapping",
+      "name": "中标/定标查询 → dwd_zc_scheme_deal_info",
+      "aliases": ["inloe_data_deal_query", "deal_query", "中标成交查询", "中标记录", "定标记录", "成交记录"],
+      "definition": "INLOE 工具 inloe_data_deal_query 代理 deal_query，固定过滤 supplier_name IS NOT NULL，按 scheme_code 分组去重返回中标/定标方案。",
+      "details": [
+        "参数：supplier_name（精确）、project_name（模糊）、company_name（模糊）、purchase_method_desc（精确）、date_from/date_to（YYYY-MM-DD）、limit（1..200，默认 20）。",
+        "返回字段含 scheme_code、scheme_name、project_name、purchase_method_desc、company_name、supplier_name、tax_total、create_time 等。"
+      ],
+      "evidence": ["evidence-zc-tools-spec"]
+    },
+    {
+      "id": "mapping-quote-query",
+      "type": "mapping",
+      "name": "报价/报名查询 → dwd_zc_scheme_quote_info",
+      "aliases": ["inloe_data_quote_query", "quote_query", "报价查询", "参与记录", "报名记录"],
+      "definition": "INLOE 工具 inloe_data_quote_query 代理 quote_query，读取 jd_data.dwd_zc_scheme_quote_info 报价/报名明细。",
+      "details": [
+        "参数：supplier_name（精确）、project_name（模糊）、big_class_name/mid_class_name/small_class_name（精确）、is_quote（1 默认/0/all）、date_from/date_to、limit（1..200）。",
+        "返回字段含 scheme_code、scheme_name、project_name、company_name、supplier_name、category_name、quantity、unit、tax_total、create_time 等。"
+      ],
+      "evidence": ["evidence-zc-tools-spec"]
+    },
+    {
+      "id": "mapping-procurement-summary",
+      "type": "mapping",
+      "name": "招采看板汇总 → 固定模板聚合",
+      "aliases": ["inloe_data_procurement_summary", "procurement_summary", "招采汇总", "招采看板", "集团汇总"],
+      "definition": "INLOE 工具 inloe_data_procurement_summary 代理 procurement_summary，使用服务端固定模板聚合成交方案数、去重成交金额、参与报价方案数、供应商数及采购方式/TOP 供应商/品类/月度趋势等。",
+      "details": [
+        "参数：months（1..60，默认 12）、top_n（3..20，默认 10）、company_name（管理员可省略=全平台或指定公司；非管理员省略=本公司）。",
+        "城市/类型/采购单位 TOP 为全平台口径（不受 months 限制）；company 口径不返回这三项。",
+        "数据范围由 procurement_scope 策略在服务端强制。"
+      ],
+      "evidence": ["evidence-zc-tools-spec", "evidence-zc-policy"]
+    },
+    {
+      "id": "relation-supplier-scheme",
+      "type": "relation",
+      "name": "供应商与采购方案关系",
+      "aliases": ["供应商方案关系", "参与关系", "中标关系", "报价与成交", "scheme supplier"],
+      "definition": "一个供应商可在多个采购方案中报价或中标；一个采购方案可有多家参与报价供应商，但成交表按方案归一到唯一中标供应商（supplier_name）。",
+      "details": [
+        "参与关系通过报价表（dwd_zc_scheme_quote_info）的 supplier_name + scheme_code 表达。",
+        "中标关系通过成交表（dwd_zc_scheme_deal_info）的 supplier_name + scheme_code 表达。",
+        "对比参与与中标需分别按 scheme_code 去重后再关联。"
+      ],
+      "evidence": ["evidence-zc-procurement-skill"]
+    },
+    {
+      "id": "relation-company-scheme",
+      "type": "relation",
+      "name": "采购单位与采购方案关系",
+      "aliases": ["company_name", "采购单位", "所属公司", "公司口径", "单位与方案"],
+      "definition": "采购方案通过 company_name 归属采购单位；company 口径数据范围按当前用户的采购单位（policy.procurement_scope.company_default / company_by_user）过滤。",
+      "details": [
+        "回答“某公司/我们公司”时需结合 meta.scope 判断是否为本公司口径。",
+        "不能将本公司口径的数据外推为全平台。"
+      ],
+      "evidence": ["evidence-zc-policy", "evidence-zc-tools-spec"]
+    },
+    {
+      "id": "evidence-zc-procurement-skill",
+      "type": "evidence",
+      "name": "zc-procurement Skill 口径依据",
+      "aliases": ["zc-procurement", "Skill 证据", "口径来源", "业务口径"],
+      "definition": "zc-mcp-gateway 提供的 zc-procurement Skill 明确了成交金额按 scheme_code 去重 MAX(tax_total)、参与/中标按 COUNT(DISTINCT scheme_code)、已定标=supplier_name 非空、create_time 为方案创建时间等口径。",
+      "details": [
+        "来源：zc-mcp-gateway/data/packages/skill/zc-procurement-0.0.0.tgz 内 SKILL.md。",
+        "数仓工具 meta 提供 data_as_of（约 T+1）、mask_level、trace_id 与 blocked reason。"
+      ],
+      "evidence": ["zc-mcp-gateway/data/packages/skill/zc-procurement-0.0.0.tgz"]
+    },
+    {
+      "id": "evidence-zc-tools-spec",
+      "type": "evidence",
+      "name": "zc-mcp-gateway 工具规范",
+      "aliases": ["tools.py", "工具规范", "参数白名单", "supplier_profile", "procurement_summary"],
+      "definition": "zc-mcp-gateway/zc_gateway/tools.py 定义五个只读工具（supplier_search、supplier_profile、deal_query、quote_query、procurement_summary）的白名单参数、SQL 模板说明与口径 notes。",
+      "details": [
+        "模糊匹配使用 INSTR 字面子串匹配（%/_ 无通配符语义）。",
+        "未声明参数会被拒绝；日期格式 YYYY-MM-DD。"
+      ],
+      "evidence": ["zc-mcp-gateway/zc_gateway/tools.py"]
+    },
+    {
+      "id": "evidence-zc-policy",
+      "type": "evidence",
+      "name": "zc-mcp-gateway 权限策略 v0.1",
+      "aliases": ["policy.json", "权限策略", "脱敏策略", "procurement_scope", "mask_level"],
+      "definition": "zc-mcp-gateway/config/policy.json 定义 allowed_databases=[jd_data]、敏感列脱敏、procurement_scope（platform/company）与角色 mask_level（analyst/auditor=full，ai_agent/business_user=band，guest=hide）。",
+      "details": [
+        "金额列脱敏归类为 amount；编码/姓名/地址分别归类 code/person/address。",
+        "审计日志包含 trace_id、actor、tool、params（脱敏）、SQL 与结果信息。"
+      ],
+      "evidence": ["zc-mcp-gateway/config/policy.json"]
+    }
+  ]
+}

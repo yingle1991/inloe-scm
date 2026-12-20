@@ -1,0 +1,31 @@
+{
+  "template_id": "property_service_assistant",
+  "name": "物业服务助手",
+  "industry": "物业 / 园区服务 / 地产客服",
+  "difficulty": "低",
+  "recommended_for": [
+    "物业公司",
+    "园区物业",
+    "地产客服",
+    "社区运营团队"
+  ],
+  "includes": [
+    "知识库",
+    "智能体",
+    "Skills",
+    "推荐问题",
+    "演示脚本",
+    "工作流"
+  ],
+  "demo_questions": [
+    "水管漏水怎么报修？",
+    "装修需要办理什么手续？",
+    "停车位怎么申请？",
+    "物业费怎么缴纳？",
+    "电梯故障联系谁？",
+    "噪音扰民怎么投诉？"
+  ],
+  "install_minutes": 3,
+  "version": "1.0.0",
+  "data_policy": "内部业务样例，仅用于功能验证与联调。"
+}

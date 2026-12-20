@@ -1,10 +1,13 @@
 package com.inloe.poc.annotation;
 
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import java.math.BigDecimal;
 import java.util.List;
 
 /** 企业标注清单的请求/响应模型。 */
@@ -17,14 +20,18 @@ public final class AnnotationDtos {
             @NotBlank @Size(max = 128) String name,
             @NotBlank @Pattern(regexp = "GROUP|ENTERPRISE") String scopeLevel,
             @Size(max = 512) String description,
-            @Size(max = 26) String copyFromId) {
+            @Size(max = 26) String copyFromId,
+            @DecimalMin("0") @Digits(integer = 16, fraction = 2) BigDecimal minAmount,
+            @DecimalMin("0") @Digits(integer = 16, fraction = 2) BigDecimal maxAmount) {
     }
 
     public record UpdateProfileRequest(
             @Size(min = 1, max = 128) String name,
             @Size(max = 512) String description,
             @Pattern(regexp = "ACTIVE|INACTIVE") String status,
-            @Size(max = 300) List<@Valid Item> items) {
+            @Size(max = 300) List<@Valid Item> items,
+            @DecimalMin("0") @Digits(integer = 16, fraction = 2) BigDecimal minAmount,
+            @DecimalMin("0") @Digits(integer = 16, fraction = 2) BigDecimal maxAmount) {
     }
 
     public record Item(
@@ -58,6 +65,12 @@ public final class AnnotationDtos {
             @NotBlank @Size(max = 128) String name,
             @NotBlank @Pattern(regexp = "GROUP|ENTERPRISE") String scopeLevel,
             @NotBlank @Pattern(regexp = "md|csv") String format,
-            @NotBlank @Size(max = 2_000_000) String content) {
+            @NotBlank @Size(max = 2_000_000) String content,
+            @DecimalMin("0") @Digits(integer = 16, fraction = 2) BigDecimal minAmount,
+            @DecimalMin("0") @Digits(integer = 16, fraction = 2) BigDecimal maxAmount) {
+    }
+
+    public record ProjectBindingRequest(
+            @NotBlank @Size(max = 26) String profileId) {
     }
 }

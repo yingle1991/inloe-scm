@@ -131,7 +131,7 @@ class BidModelAssistTest {
     private static ModelProviderStore.Provider provider() {
         return new ModelProviderStore.Provider("deepseek-official", "官方直连", "deepseek-official",
                 "https://api.deepseek.com", "cipher", List.of("deepseek-chat"), "deepseek-chat",
-                true, true, "admin", null);
+                true, false, true, "admin", null);
     }
 
     private static BidClauseBlock candidate() {

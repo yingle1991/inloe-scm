@@ -116,7 +116,8 @@ public class TaskService {
         String requestedProfile = ctx == null ? null : ctx.checklistProfileId();
         Integer requestedVersion = ctx == null ? null : ctx.checklistVersion();
         Map<String, Object> snapshot = annotations == null ? null
-                : annotations.resolveForTask(user.tenantId(), requestedProfile, requestedVersion);
+                : annotations.resolveForTask(user.tenantId(), request.projectId(),
+                        requestedProfile, requestedVersion, taskAmount(ctx));
         ApiDtos.CreateTaskRequest.Checklist checklist = toChecklist(snapshot);
         ApiDtos.CreateTaskRequest.Context enriched = new ApiDtos.CreateTaskRequest.Context(
                 ctx == null ? null : ctx.knowledgeScope(),
@@ -127,10 +128,27 @@ public class TaskService {
                 checklist == null ? null : checklist.version(),
                 checklist,
                 ctx == null ? null : ctx.modelProviderId(),
-                ctx == null ? null : ctx.model());
+                ctx == null ? null : ctx.model(),
+                ctx == null ? null : ctx.budgetAmount(),
+                ctx == null ? null : ctx.controlPrice(),
+                ctx == null ? null : ctx.quoteAmount());
         return new ApiDtos.CreateTaskRequest(request.tenantId(), request.projectId(),
                 request.taskType(), request.agentProfile(), request.clientRequestId(),
                 request.input(), enriched);
+    }
+
+    /** 清单适用金额（元，不含税）：最高限价优先，其次预算，最后报价合计。 */
+    static java.math.BigDecimal taskAmount(ApiDtos.CreateTaskRequest.Context ctx) {
+        if (ctx == null) {
+            return null;
+        }
+        if (ctx.controlPrice() != null) {
+            return ctx.controlPrice();
+        }
+        if (ctx.budgetAmount() != null) {
+            return ctx.budgetAmount();
+        }
+        return ctx.quoteAmount();
     }
 
     private static ApiDtos.CreateTaskRequest.Checklist toChecklist(Map<String, Object> snapshot) {

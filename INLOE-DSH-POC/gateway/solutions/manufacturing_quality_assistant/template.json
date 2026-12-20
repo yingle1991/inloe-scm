@@ -1,0 +1,31 @@
+{
+  "template_id": "manufacturing_quality_assistant",
+  "name": "制造质量管理助手",
+  "industry": "制造 / 质量管理 / 生产运营",
+  "difficulty": "中",
+  "recommended_for": [
+    "制造企业",
+    "质量部门",
+    "生产管理",
+    "工厂运营"
+  ],
+  "includes": [
+    "知识库",
+    "智能体",
+    "Skills",
+    "推荐问题",
+    "演示脚本",
+    "工作流"
+  ],
+  "demo_questions": [
+    "出现批量不良应该怎么处理？",
+    "8D 报告怎么写？",
+    "首件检验需要检查哪些内容？",
+    "来料异常怎么处理？",
+    "设备点检表怎么填写？",
+    "产品尺寸超差可能是什么原因？"
+  ],
+  "install_minutes": 3,
+  "version": "1.0.0",
+  "data_policy": "内部业务样例，仅用于功能验证与联调。"
+}

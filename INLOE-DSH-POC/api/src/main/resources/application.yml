@@ -50,6 +50,27 @@ inloe:
     batch-items: ${INLOE_BID_ASSIST_BATCH_ITEMS:12}
     batch-chars: ${INLOE_BID_ASSIST_BATCH_CHARS:4500}
     min-confidence: ${INLOE_BID_ASSIST_MIN_CONFIDENCE:0.6}
+  bid-flow:
+    # 标书评标流程编排（BBMG 九个数字员工 / 五阶段）；超时按单次数字员工任务计
+    step-timeout-seconds: ${INLOE_BID_FLOW_STEP_TIMEOUT_SECONDS:300}
+    poll-interval-ms: ${INLOE_BID_FLOW_POLL_INTERVAL_MS:400}
+    max-documents: ${INLOE_BID_FLOW_MAX_DOCUMENTS:8}
+    max-rubric-items: ${INLOE_BID_FLOW_MAX_RUBRIC_ITEMS:10}
+    max-bidders: ${INLOE_BID_FLOW_MAX_BIDDERS:5}
+    # 网关 PROJECT_ACL 放行的传输项目；真实项目 ID 不在白名单时用它建任务
+    gateway-project-id: ${INLOE_BID_FLOW_GATEWAY_PROJECT:project_001}
+    worker-threads: ${INLOE_BID_FLOW_WORKER_THREADS:2}
+  bid-writing:
+    # 标书撰写：格式优先目录 + 事实门禁 + 证据包 + 章节生成/版本/一致性检查
+    enabled: ${INLOE_BID_WRITING_ENABLED:true}
+    timeout-seconds: ${INLOE_BID_WRITING_TIMEOUT_SECONDS:240}
+    max-tokens: ${INLOE_BID_WRITING_MAX_TOKENS:2048}
+    max-chapters: ${INLOE_BID_WRITING_MAX_CHAPTERS:24}
+    max-clauses: ${INLOE_BID_WRITING_MAX_CLAUSES:24}
+    max-kb-chunks: ${INLOE_BID_WRITING_MAX_KB_CHUNKS:4}
+    section-min-words: ${INLOE_BID_WRITING_SECTION_MIN_WORDS:600}
+    default-target-words: ${INLOE_BID_WRITING_TARGET_WORDS:1200}
+    disable-thinking: ${INLOE_BID_WRITING_DISABLE_THINKING:true}
   data-mcp:
     # 招采数仓 zc-mcp-gateway（Streamable HTTP）；未配置时数仓工具直接报 DATA_MCP_UNAVAILABLE
     url: ${INLOE_DATA_MCP_URL:}
@@ -57,10 +78,51 @@ inloe:
     timeout-seconds: ${INLOE_DATA_MCP_TIMEOUT_SECONDS:30}
     # 未单独配置企业凭证的租户在界面上展示的口径名称（POC 默认租户）
     company-name: ${INLOE_DATA_COMPANY_NAME:唐山市盾石信息技术有限公司}
+  hr-bridge:
+    # 主机侧 HR 只读桥接（EvoOntology 语义层 + hr-talent + hr-db-reader）；未配置时 HR 工具直接报 HR_BRIDGE_UNAVAILABLE
+    url: ${INLOE_HR_BRIDGE_URL:}
+    token: ${INLOE_HR_BRIDGE_TOKEN:}
+    timeout-seconds: ${INLOE_HR_BRIDGE_TIMEOUT_SECONDS:55}
   ask:
     # 问数按用户滑动窗口限流；多轮上下文只带最近 N 条已完成消息
     questions-per-10-minutes: ${INLOE_ASK_QUESTIONS_PER_10MIN:20}
     history-messages: ${INLOE_ASK_HISTORY_MESSAGES:8}
+  qianfan-kb:
+    # 千帆平台 OpenAPI 网关地址（文档中的 http(s)://{host}:{port}，不是文档站点地址）
+    base-url: ${INLOE_QIANFAN_KB_BASE_URL:}
+    # AK/SK 只从环境变量/Secret 注入，不写默认值、不入库、不落日志
+    access-key: ${INLOE_QIANFAN_ACCESS_KEY:}
+    secret-key: ${INLOE_QIANFAN_SECRET_KEY:}
+    project-id: ${INLOE_QIANFAN_PROJECT_ID:}
+    rerank-model-name: ${INLOE_QIANFAN_RERANK_MODEL:}
+    # 多个知识库 ID 用英文逗号分隔；请求未传 knowledgebaseIds 时作为默认检索范围
+    knowledgebase-ids: ${INLOE_QIANFAN_KNOWLEDGEBASE_IDS:}
+    timeout-seconds: ${INLOE_QIANFAN_KB_TIMEOUT_SECONDS:20}
+  video:
+    # 视频解析与多模态知识管理模块：provider-mode=auto 优先真实 ASR/OCR/ffmpeg，不可用时明确降级为确定性提取/模拟并标注来源
+    enabled: ${INLOE_VIDEO_ENABLED:true}
+    provider-mode: ${INLOE_VIDEO_PROVIDER_MODE:auto}
+    ffmpeg-path: ${INLOE_VIDEO_FFMPEG_PATH:ffmpeg}
+    ffprobe-path: ${INLOE_VIDEO_FFPROBE_PATH:ffprobe}
+    asr-url: ${INLOE_VIDEO_ASR_URL:}
+    ocr-url: ${INLOE_VIDEO_OCR_URL:}
+    provider-token: ${INLOE_VIDEO_PROVIDER_TOKEN:}
+    llm-enabled: ${INLOE_VIDEO_LLM_ENABLED:true}
+    llm-timeout-seconds: ${INLOE_VIDEO_LLM_TIMEOUT_SECONDS:120}
+    llm-max-tokens: ${INLOE_VIDEO_LLM_MAX_TOKENS:2048}
+    disable-thinking: ${INLOE_VIDEO_DISABLE_THINKING:true}
+    max-video-bytes: ${INLOE_VIDEO_MAX_VIDEO_BYTES:536870912}
+    max-duration-seconds: ${INLOE_VIDEO_MAX_DURATION_SECONDS:7200}
+    max-transcript-segments: ${INLOE_VIDEO_MAX_SEGMENTS:4000}
+    chunk-min-chars: ${INLOE_VIDEO_CHUNK_MIN_CHARS:80}
+    chunk-max-chars: ${INLOE_VIDEO_CHUNK_MAX_CHARS:600}
+    max-chunks: ${INLOE_VIDEO_MAX_CHUNKS:400}
+    keyframe-interval-seconds: ${INLOE_VIDEO_KEYFRAME_INTERVAL_SECONDS:30}
+    max-keyframes: ${INLOE_VIDEO_MAX_KEYFRAMES:60}
+    worker-threads: ${INLOE_VIDEO_WORKER_THREADS:2}
+    mock-duration-seconds: ${INLOE_VIDEO_MOCK_DURATION_SECONDS:180}
+    kb-sync-push-url: ${INLOE_VIDEO_KB_PUSH_URL:}
+    kb-sync-push-token: ${INLOE_VIDEO_KB_PUSH_TOKEN:}
   internal:
     # 与 DSH 网关共享的 HMAC 密钥；未配置时启动使用随机密钥，仅单进程可用
     token-secret: ${INLOE_INTERNAL_TOKEN_SECRET:}

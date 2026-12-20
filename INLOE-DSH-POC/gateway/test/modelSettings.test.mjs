@@ -87,6 +87,55 @@ test('plan：官方直连映射到 deepseek-official 且写入 DEEPSEEK_API_KEY'
   assert.equal(plan.patch.length, 0, '官方直连不写 llm-pi-ai patch');
 });
 
+test('plan：备用服务商取自身默认模型，与主模型相同则不启用', async () => {
+  const settings = new ModelSettings({ env: {} });
+  const primary = {
+    providerId: 'volc',
+    displayName: '火山方舟',
+    protocol: 'openai-completions',
+    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+    models: ['doubao-pro'],
+    defaultModel: 'doubao-pro',
+    isDefault: true,
+    isFallback: false,
+    apiKey: 'sk-volc',
+    apiKeyEnv: 'INLOE_PROVIDER_KEY_VOLC',
+  };
+  const backup = {
+    providerId: 'siliconflow',
+    displayName: '硅基流动',
+    protocol: 'openai-completions',
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    models: ['deepseek-ai/DeepSeek-V3'],
+    defaultModel: 'deepseek-ai/DeepSeek-V3',
+    isDefault: false,
+    isFallback: true,
+    apiKey: 'sk-sf',
+    apiKeyEnv: 'INLOE_PROVIDER_KEY_SILICONFLOW',
+  };
+  settings.providers = async () => [primary, backup];
+
+  const plan = await settings.plan({ tenantId: 't1' });
+  assert.equal(plan.provider, 'volc');
+  assert.equal(plan.model, 'doubao-pro');
+  assert.deepEqual(plan.fallback, {
+    provider: 'siliconflow',
+    model: 'deepseek-ai/DeepSeek-V3',
+    selected: 'siliconflow',
+  });
+  assert.equal(plan.env.INLOE_PROVIDER_KEY_SILICONFLOW, 'sk-sf', '备用服务商 Key 同样注入子进程');
+  assert.equal(plan.patch.length, 2, '备用服务商同样写入 DSH 路由');
+
+  // 显式把备用服务商作为主模型时，不再把它当成自己的备用
+  const explicit = await settings.plan({ tenantId: 't1', modelProviderId: 'siliconflow' });
+  assert.equal(explicit.provider, 'siliconflow');
+  assert.equal(explicit.fallback, undefined);
+
+  // 任务级模型覆盖时，备用仍按主服务商默认模型之外判断；主服务商名称/模型一致则跳过
+  const same = await settings.plan({ tenantId: 't1', modelProviderId: 'volc', modelName: 'doubao-pro' });
+  assert.ok(same.fallback, '主模型与备用不同仍启用备用');
+});
+
 test('plan：数据库不可用时退回环境变量且不阻断任务', async () => {
   const settings = new ModelSettings({ env: {} });
   settings.providers = async () => {
@@ -111,6 +160,9 @@ test('modelPatch：生成 llm-pi-ai 路由并保留用户已有 patch 内容', (
   assert.match(block, /- id: "deepseek-ai\/DeepSeek-V3"/);
   assert.match(block, /maxTokens: 65536/, '应显式下发输出上限');
   assert.match(block, /maxTokensField: max_tokens/, '第三方网关按 max_tokens 传输出上限');
+  assert.match(block, /streamIdleTimeoutMs: 90000/, '缩短长思考流空闲等待，尽快暴露断流');
+  assert.match(block, /retryPolicy:\n\s+mode: normal\n\s+maxRetries: 1/, 'DSH 上游重试次数收敛');
+  assert.match(block, /maxDelayMs: 5000/);
 
   const userPatch = '- insert:\n    - id: inloe-tools\n      name: ./plugin.mjs\n';
   const merged = mergePatchContent(userPatch, block);

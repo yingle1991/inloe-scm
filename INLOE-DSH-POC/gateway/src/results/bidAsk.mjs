@@ -5,7 +5,7 @@
  */
 export const SCHEMA_VERSION = 'bid-ask/1.0'
 
-const CITATION_KINDS = new Set(['clause', 'finding', 'document', 'data'])
+const CITATION_KINDS = new Set(['clause', 'finding', 'document', 'data', 'knowledge'])
 
 function text(value) {
   return typeof value === 'string' ? value.trim() : ''

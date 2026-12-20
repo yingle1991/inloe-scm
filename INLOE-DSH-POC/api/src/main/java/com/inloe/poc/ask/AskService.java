@@ -144,7 +144,7 @@ public class AskService {
                 "ask-" + userMessageId,
                 new ApiDtos.CreateTaskRequest.Input(null, question, null, history),
                 new ApiDtos.CreateTaskRequest.Context("project", false, null,
-                        null, null, null, null, null, null));
+                        null, null, null, null, null, null, null, null, null));
         String orgId = conversation.orgId() != null && !conversation.orgId().isBlank()
                 ? conversation.orgId()
                 : (orgScope == null ? user.orgId() : orgScope.primaryOrgId(user));

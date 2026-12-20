@@ -3,7 +3,7 @@
  * 白名单、内部令牌与 Java API 地址由网关在拉起任务子进程时通过环境变量注入；
  * 令牌只在子进程内存中使用，不写日志、不返回给模型。
  */
-import { isBidDomainTool } from '../bid-catalog.mjs';
+import { isInloeTool } from '../bid-catalog.mjs';
 
 function envInt(name, fallback) {
   const n = Number(process.env[name]);
@@ -33,7 +33,7 @@ export function assertTaskToolAllowed(name) {
 }
 
 export function bidToolsRequested(allowlist = taskToolAllowlist()) {
-  return Array.isArray(allowlist) && allowlist.some(isBidDomainTool);
+  return Array.isArray(allowlist) && allowlist.some(isInloeTool);
 }
 
 export async function invokeBidTool(name, params = {}, { signal } = {}) {
@@ -43,8 +43,8 @@ export async function invokeBidTool(name, params = {}, { signal } = {}) {
     err.code = 'GW_TOOL_NOT_ALLOWED';
     throw err;
   }
-  if (!isBidDomainTool(name)) {
-    const err = new Error(`未注册的招采工具：${name}`);
+  if (!isInloeTool(name)) {
+    const err = new Error(`未注册的内部工具：${name}`);
     err.code = 'BID_TOOL_NOT_FOUND';
     throw err;
   }

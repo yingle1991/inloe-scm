@@ -13,11 +13,22 @@ import { createTaskRepository } from './store/index.mjs';
 import { TaskEventBus } from './events.mjs';
 import { RedisBroadcaster } from './broadcast/redis.mjs';
 import { S, isTerminal } from './stateMachine.mjs';
-import { assertTenant, assertProject, resolveToolAllowlist, assertAgentProfile, assertTaskProfile } from './auth.mjs';
+import { assertTenant, assertProject, resolveToolAllowlist, assertAgentProfile, assertTaskProfile, listAgentProfiles } from './auth.mjs';
+import {
+  applyOverridesToProfiles,
+  CUSTOM_SKILL_ID_PATTERN,
+  mergeSolutionSkills,
+  normalizeSkillDraft,
+  skillProfileFor,
+  toPublicSkill,
+} from './profiles/solutionSkills.mjs';
+import { createSolutionSkillStore } from './store/skillStore.mjs';
 import { BID_TOOL_LEVELS } from '../../plugins/inloe-demo-plugin/src/bid-catalog.mjs';
 import { parseApprovalQuery, encodeCursor } from './approvals.mjs';
 import { normalizeTenderAnalysis } from './results/tenderAnalysis.mjs';
 import { normalizeBidAskResult } from './results/bidAsk.mjs';
+import { isBbmgTaskType, validateBbmgEnvelope } from './profiles/bbmg.mjs';
+import { isSolutionTaskType, validateSolutionEnvelope } from './profiles/solutions.mjs';
 import { LIMITS, readScopedBuffer } from '../../plugins/inloe-demo-plugin/src/sandbox.mjs';
 import { loadScopeForTask, validateTaskFiles, writeFileOwner, writeScopeForTask } from './scope.mjs';
 import { normalizeChecklistInput } from './checklist.mjs';
@@ -192,6 +203,7 @@ export function createGateway({
   stateStore = process.env.INLOE_STATE_STORE ?? 'memory',
   repository = null,
   dbEnv = process.env,
+  skillStore = null,
   redisUrl = process.env.INLOE_REDIS_URL ?? null,
   instanceId = process.env.INLOE_INSTANCE_ID ?? null,
   broadcaster = null,
@@ -201,6 +213,18 @@ export function createGateway({
 } = {}) {
   const metrics = metricsOption ?? new GatewayMetrics();
   const taskRepository = repository ?? createTaskRepository({ mode: stateStore, env: dbEnv });
+  const solutionSkillStore = skillStore ?? createSolutionSkillStore({ mode: stateStore === 'mysql' ? 'mysql' : 'memory', env: dbEnv });
+  const recordSkillVersion = async ({ tenantId, templateId, action, actor = null, note = null, sourceVersionId = null }) => {
+    try {
+      const rows = await solutionSkillStore.list(tenantId, templateId);
+      return await solutionSkillStore.createVersion({
+        tenantId, templateId, action, actor, note, sourceVersionId, rows,
+      });
+    } catch (err) {
+      console.error('[gateway] record skill version', err.code ?? err.message);
+      return null;
+    }
+  };
   const busInstanceId = instanceId ?? `gw_${process.pid}_${randomUUID().replace(/-/g, '').slice(0, 8)}`;
   const eventBroadcaster = broadcaster ?? (
     redisUrl ? new RedisBroadcaster({ url: redisUrl, instanceId: busInstanceId }) : null
@@ -586,6 +610,17 @@ export function createGateway({
     recordRetry(reason) {
       metrics.recordRetry(reason);
     },
+    async recordSkillUsage({ skillName }) {
+      const profile = skillProfileFor(task.agentProfile);
+      if (!profile || !skillName) return;
+      await solutionSkillStore.recordUsage({
+        tenantId: task.tenantId,
+        templateId: profile.templateId,
+        skillId: skillName,
+        taskId: task.taskId,
+        agentProfile: task.agentProfile,
+      });
+    },
     recordSalvage({ repairs } = {}) {
       metrics.recordSalvage(repairs);
     },
@@ -684,6 +719,22 @@ export function createGateway({
       return { approvalId, promise };
     },
     async setResult(result) {
+      if (isBbmgTaskType(task.taskType)) {
+        // BBMG 九个环节返回 {status,data,issues} 信封，不走 tender-analysis 归一化；不合契约直接失败
+        const invalid = validateBbmgEnvelope(task.taskType, result);
+        if (invalid) {
+          throw Object.assign(new Error(`BBMG 结果不符合契约：${invalid}`), { code: 'GW_RESULT_INVALID' });
+        }
+        return store.setResult(task.taskId, result);
+      }
+      if (isSolutionTaskType(task.taskType)) {
+        // 行业方案数字员工返回统一结果信封，不走 tender-analysis 归一化；不合契约直接失败
+        const invalid = validateSolutionEnvelope(result);
+        if (invalid) {
+          throw Object.assign(new Error(`行业方案结果不符合契约：${invalid}`), { code: 'GW_RESULT_INVALID' });
+        }
+        return store.setResult(task.taskId, result);
+      }
       if (task.taskType === 'bid-domain-review') {
         // 招采域任务返回自己的结果结构（文档/条款/索引/结论/产物），不走 tender-analysis 归一化
         return store.setResult(task.taskId, result);
@@ -1234,6 +1285,408 @@ export function createGateway({
         });
       }
 
+      if (req.method === 'GET' && p === '/internal/agent/profiles') {
+        const callerTenant = req.headers['x-inloe-tenant'];
+        assertTenant(callerTenant, callerTenant);
+        const overrides = await solutionSkillStore.listByTenant(callerTenant);
+        return send(res, 200, { profiles: applyOverridesToProfiles(listAgentProfiles(), overrides) });
+      }
+
+      // 数字员工 Skill 包导入导出、版本历史与使用观测（保留路径，需先于单技能路由匹配）
+      {
+        const specialMatch = p.match(
+          /^\/internal\/agent\/profiles\/([^/]+)\/skills\/(?:(export|import|versions|usage)|versions\/(\d+)\/restore)$/,
+        );
+        if (specialMatch) {
+          const callerTenant = req.headers['x-inloe-tenant'];
+          assertTenant(callerTenant, callerTenant);
+          let actor = null;
+          const actorRaw = req.headers['x-inloe-creator'];
+          if (typeof actorRaw === 'string' && actorRaw.trim()) {
+            actor = actorRaw.trim();
+            if (actor.length > 64 || !/^[A-Za-z0-9_.@-]+$/.test(actor)) {
+              throw new GatewayError('GW_BAD_REQUEST', 400, 'x-inloe-creator 格式非法');
+            }
+          }
+          let agentProfile;
+          try {
+            agentProfile = decodeURIComponent(specialMatch[1]);
+          } catch {
+            throw new GatewayError('GW_BAD_REQUEST', 400, '路径参数编码非法');
+          }
+          const profile = skillProfileFor(agentProfile);
+          if (!profile) {
+            throw new GatewayError('GW_PROFILE_NOT_FOUND', 404, `未注册 Skill 能力的数字员工：${agentProfile}`);
+          }
+          const action = specialMatch[2] ?? 'restore-version';
+          const versionId = specialMatch[3] ? Number(specialMatch[3]) : null;
+          const mergedSkills = async () => mergeSolutionSkills(
+            profile.skills,
+            await solutionSkillStore.list(callerTenant, profile.templateId),
+          );
+          const basePayload = () => ({
+            agentProfile: profile.agentProfile,
+            templateId: profile.templateId,
+            label: profile.label,
+          });
+          if (action === 'export') {
+            if (req.method !== 'GET') throw new GatewayError('GW_METHOD_NOT_ALLOWED', 405, `不支持的方法：${req.method}`);
+            const skills = await mergedSkills();
+            return send(res, 200, {
+              ...basePayload(),
+              format: 'inloe-skill-package',
+              version: '1.0',
+              exportedAt: new Date().toISOString(),
+              skills: skills.map((skill) => ({
+                skillId: skill.skillId,
+                dshName: skill.dshName,
+                name: skill.name,
+                description: skill.description,
+                instructions: skill.instructions ?? '',
+                failureMessage: skill.failureMessage ?? '',
+                enabled: Boolean(skill.enabled),
+                builtin: Boolean(skill.builtin),
+                customized: Boolean(skill.customized),
+              })),
+            });
+          }
+          if (action === 'versions') {
+            if (req.method !== 'GET') throw new GatewayError('GW_METHOD_NOT_ALLOWED', 405, `不支持的方法：${req.method}`);
+            const rawLimit = Number(url.searchParams.get('limit') ?? 20);
+            const limit = Number.isInteger(rawLimit) ? Math.max(1, Math.min(50, rawLimit)) : 20;
+            const versions = await solutionSkillStore.listVersions(callerTenant, profile.templateId, limit);
+            return send(res, 200, { ...basePayload(), versions });
+          }
+          if (action === 'usage') {
+            if (req.method !== 'GET') throw new GatewayError('GW_METHOD_NOT_ALLOWED', 405, `不支持的方法：${req.method}`);
+            const usage = await solutionSkillStore.listUsage(callerTenant, profile.templateId);
+            const totalCalls = usage.reduce((sum, row) => sum + Number(row.usageCount ?? 0), 0);
+            return send(res, 200, { ...basePayload(), usage, totalCalls });
+          }
+          if (action === 'import') {
+            if (req.method !== 'POST') throw new GatewayError('GW_METHOD_NOT_ALLOWED', 405, `不支持的方法：${req.method}`);
+            const body = await readBody(req);
+            const pkg = body && typeof body.package === 'object' && body.package !== null && body.format == null
+              ? body.package
+              : body;
+            const invalid = (message) => new GatewayError('GW_SKILL_PACKAGE_INVALID', 400, message);
+            if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) throw invalid('Skill 包必须是 JSON 对象');
+            if (pkg.format !== 'inloe-skill-package') throw invalid('Skill 包 format 必须为 inloe-skill-package');
+            if (pkg.version !== '1.0') throw invalid('仅支持 inloe-skill-package 版本 1.0');
+            if (pkg.templateId != null && pkg.templateId !== profile.templateId) {
+              throw invalid(`Skill 包模板不匹配：${pkg.templateId}，当前为 ${profile.templateId}`);
+            }
+            if (pkg.agentProfile != null && pkg.agentProfile !== profile.agentProfile) {
+              throw invalid(`Skill 包数字员工不匹配：${pkg.agentProfile}，当前为 ${profile.agentProfile}`);
+            }
+            if (!Array.isArray(pkg.skills) || pkg.skills.length === 0) throw invalid('Skill 包的 skills 必须是非空数组');
+            if (pkg.skills.length > 100) throw invalid('单次最多导入 100 个技能');
+            const dryRun = Boolean(body?.dryRun ?? pkg.dryRun);
+            const current = await mergedSkills();
+            const pending = [];
+            const summary = { total: pkg.skills.length, created: 0, updated: 0, unchanged: 0 };
+            const seenSkillIds = new Set();
+            const seenDshNames = new Set();
+            const reserved = new Set(['export', 'import', 'versions', 'usage', 'reset']);
+            for (let index = 0; index < pkg.skills.length; index += 1) {
+              const item = pkg.skills[index];
+              if (!item || typeof item !== 'object' || Array.isArray(item)) throw invalid(`第 ${index + 1} 项不是对象`);
+              const draft = normalizeSkillDraft({
+                dshName: item.dshName,
+                name: item.name,
+                description: item.description,
+                instructions: item.instructions,
+                enabled: item.enabled,
+              });
+              if (draft.error) throw invalid(`第 ${index + 1} 项（${item.dshName ?? '未命名'}）：${draft.error}`);
+              const value = draft.value;
+              if (seenDshNames.has(value.dshName)) throw invalid(`Skill 包内调用名重复：${value.dshName}`);
+              seenDshNames.add(value.dshName);
+              const existing = current.find((skill) => skill.skillId === item.skillId)
+                ?? current.find((skill) => skill.dshName === value.dshName);
+              if (existing?.builtin && item.builtin === false) {
+                throw invalid(`内置技能不可通过导入转为自定义：${value.dshName}`);
+              }
+              if (existing && !existing.builtin && item.builtin === true) {
+                throw invalid(`自定义技能不可通过导入标记为内置：${value.dshName}`);
+              }
+              if (existing?.builtin && value.dshName !== existing.dshName) {
+                throw invalid(`内置技能调用名不可修改：${existing.dshName}`);
+              }
+              let targetSkillId;
+              if (existing) {
+                targetSkillId = existing.skillId;
+              } else {
+                if (item.builtin === true) throw invalid(`内置技能不存在于当前模板：${value.dshName}`);
+                if (reserved.has(value.dshName)) throw invalid(`技能调用名为系统保留名：${value.dshName}`);
+                const rawId = typeof item.skillId === 'string' && item.skillId.trim() ? item.skillId.trim() : value.dshName;
+                if (!CUSTOM_SKILL_ID_PATTERN.test(rawId) || reserved.has(rawId)) {
+                  throw invalid(`自定义技能标识非法：${rawId}`);
+                }
+                targetSkillId = rawId;
+              }
+              if (seenSkillIds.has(targetSkillId)) throw invalid(`Skill 包内技能标识重复：${targetSkillId}`);
+              seenSkillIds.add(targetSkillId);
+              const conflict = current.find((skill) => skill.skillId !== targetSkillId
+                && (skill.skillId === targetSkillId || skill.dshName === value.dshName));
+              if (conflict) throw invalid(`技能调用名与现有技能冲突：${value.dshName}`);
+              const failureMessage = typeof item.failureMessage === 'string'
+                ? item.failureMessage.trim().slice(0, 500)
+                : existing?.failureMessage ?? '';
+              const unchanged = Boolean(existing)
+                && existing.dshName === value.dshName
+                && existing.name === value.name
+                && existing.description === value.description
+                && (existing.instructions ?? '') === value.instructions
+                && Boolean(existing.enabled) === value.enabled
+                && (existing.failureMessage ?? '') === failureMessage;
+              if (unchanged) {
+                summary.unchanged += 1;
+                continue;
+              }
+              pending.push({
+                tenantId: callerTenant,
+                templateId: profile.templateId,
+                skillId: targetSkillId,
+                ...value,
+                failureMessage,
+                builtin: existing ? existing.builtin : false,
+                createdBy: existing ? existing.createdBy ?? actor : actor,
+                updatedBy: actor,
+              });
+              if (existing) summary.updated += 1;
+              else summary.created += 1;
+            }
+            let version = null;
+            if (!dryRun && pending.length > 0) {
+              for (const row of pending) await solutionSkillStore.upsert(row);
+              version = await recordSkillVersion({
+                tenantId: callerTenant,
+                templateId: profile.templateId,
+                action: 'import',
+                actor,
+                note: `导入 Skill 包：新增 ${summary.created}，更新 ${summary.updated}，未变 ${summary.unchanged}`,
+              });
+            }
+            const fresh = await mergedSkills();
+            return send(res, 200, {
+              ...basePayload(),
+              dryRun,
+              summary,
+              skills: fresh.map(toPublicSkill),
+              version,
+            });
+          }
+          if (action === 'restore-version') {
+            if (req.method !== 'POST') throw new GatewayError('GW_METHOD_NOT_ALLOWED', 405, `不支持的方法：${req.method}`);
+            const version = Number.isInteger(versionId) && versionId > 0
+              ? await solutionSkillStore.getVersion(callerTenant, profile.templateId, versionId)
+              : null;
+            if (!version) {
+              throw new GatewayError('GW_SKILL_VERSION_NOT_FOUND', 404, `Skill 版本不存在：${versionId}`);
+            }
+            const rows = Array.isArray(version.snapshot) ? version.snapshot : [];
+            for (const row of rows) {
+              if (!row || typeof row !== 'object'
+                || !CUSTOM_SKILL_ID_PATTERN.test(String(row.skillId ?? ''))
+                || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(String(row.dshName ?? ''))
+                || !row.name || !row.description) {
+                throw new GatewayError('GW_SKILL_PACKAGE_INVALID', 400, `版本 #${version.id} 快照损坏，无法恢复`);
+              }
+            }
+            await solutionSkillStore.replaceTemplate(callerTenant, profile.templateId, rows);
+            const fresh = await mergedSkills();
+            const newVersion = await recordSkillVersion({
+              tenantId: callerTenant,
+              templateId: profile.templateId,
+              action: 'restore',
+              actor,
+              note: `恢复至版本 #${version.id}`,
+              sourceVersionId: version.id,
+            });
+            return send(res, 200, {
+              ...basePayload(),
+              restoredFrom: version.id,
+              skills: fresh.map(toPublicSkill),
+              version: newVersion,
+            });
+          }
+          throw new GatewayError('GW_METHOD_NOT_ALLOWED', 405, `不支持的方法：${req.method}`);
+        }
+      }
+
+      // 数字员工 Skill 维护：内置技能来自行业方案/招采问数定义（不可删除，可停用/恢复默认），租户覆盖层与自定义技能落库。
+      {
+        const skillsRootMatch = p.match(/^\/internal\/agent\/profiles\/([^/]+)\/skills(?:\/([^/]+))?(?:\/(reset))?$/);
+        if (skillsRootMatch) {
+          const callerTenant = req.headers['x-inloe-tenant'];
+          assertTenant(callerTenant, callerTenant);
+          let actor = null;
+          const actorRaw = req.headers['x-inloe-creator'];
+          if (typeof actorRaw === 'string' && actorRaw.trim()) {
+            actor = actorRaw.trim();
+            if (actor.length > 64 || !/^[A-Za-z0-9_.@-]+$/.test(actor)) {
+              throw new GatewayError('GW_BAD_REQUEST', 400, 'x-inloe-creator 格式非法');
+            }
+          }
+          const decodePart = (raw) => {
+            try {
+              return decodeURIComponent(raw);
+            } catch {
+              throw new GatewayError('GW_BAD_REQUEST', 400, '路径参数编码非法');
+            }
+          };
+          const agentProfile = decodePart(skillsRootMatch[1]);
+          const skillId = skillsRootMatch[2] ? decodePart(skillsRootMatch[2]) : null;
+          const isReset = Boolean(skillsRootMatch[3]);
+          const profile = skillProfileFor(agentProfile);
+          if (!profile) {
+            throw new GatewayError('GW_PROFILE_NOT_FOUND', 404, `未注册 Skill 能力的数字员工：${agentProfile}`);
+          }
+          const mergedSkills = async () => mergeSolutionSkills(
+            profile.skills,
+            await solutionSkillStore.list(callerTenant, profile.templateId),
+          );
+          const respondSkills = async (status, extra = {}) => {
+            const skills = await mergedSkills();
+            return send(res, status, {
+              agentProfile: profile.agentProfile,
+              templateId: profile.templateId,
+              label: profile.label,
+              skills: skills.map(toPublicSkill),
+              ...extra,
+            });
+          };
+          if (skillId == null) {
+            if (req.method === 'GET') return await respondSkills(200);
+            if (req.method === 'POST') {
+              const body = await readBody(req);
+              const draft = normalizeSkillDraft({ ...body, enabled: body.enabled ?? true });
+              if (draft.error) throw new GatewayError('GW_SKILL_INVALID', 400, draft.error);
+              if (['export', 'import', 'versions', 'usage', 'reset'].includes(draft.value.dshName)) {
+                throw new GatewayError('GW_SKILL_INVALID', 400, `技能调用名为系统保留名：${draft.value.dshName}`);
+              }
+              const current = await mergedSkills();
+              const newSkillId = draft.value.dshName;
+              if (current.some((s) => s.skillId === newSkillId || s.dshName === draft.value.dshName)) {
+                throw new GatewayError('GW_SKILL_CONFLICT', 409,
+                  `技能标识或调用名已存在：${draft.value.dshName}`);
+              }
+              await solutionSkillStore.upsert({
+                tenantId: callerTenant,
+                templateId: profile.templateId,
+                skillId: newSkillId,
+                ...draft.value,
+                builtin: false,
+                failureMessage: '',
+                updatedBy: actor,
+              });
+              const version = await recordSkillVersion({
+                tenantId: callerTenant,
+                templateId: profile.templateId,
+                action: 'create',
+                actor,
+                note: `新增自定义技能 ${newSkillId}`,
+              });
+              const fresh = await mergedSkills();
+              return send(res, 201, {
+                agentProfile: profile.agentProfile,
+                templateId: profile.templateId,
+                label: profile.label,
+                skills: fresh.map(toPublicSkill),
+                skill: toPublicSkill(fresh.find((s) => s.skillId === newSkillId)),
+                version,
+              });
+            }
+            throw new GatewayError('GW_METHOD_NOT_ALLOWED', 405, `不支持的方法：${req.method}`);
+          }
+          const current = await mergedSkills();
+          const existing = current.find((s) => s.skillId === skillId);
+          if (isReset) {
+            if (req.method !== 'POST') throw new GatewayError('GW_METHOD_NOT_ALLOWED', 405, `不支持的方法：${req.method}`);
+            if (!existing) throw new GatewayError('GW_SKILL_NOT_FOUND', 404, `技能不存在：${skillId}`);
+            if (!existing.builtin) {
+              throw new GatewayError('GW_SKILL_INVALID', 400, '自定义技能不支持恢复默认，请直接删除');
+            }
+            await solutionSkillStore.delete(callerTenant, profile.templateId, skillId);
+            const version = await recordSkillVersion({
+              tenantId: callerTenant,
+              templateId: profile.templateId,
+              action: 'reset',
+              actor,
+              note: `恢复内置技能默认配置 ${skillId}`,
+            });
+            const fresh = await mergedSkills();
+            return send(res, 200, {
+              agentProfile: profile.agentProfile,
+              templateId: profile.templateId,
+              label: profile.label,
+              skills: fresh.map(toPublicSkill),
+              skill: toPublicSkill(fresh.find((s) => s.skillId === skillId)),
+              version,
+            });
+          }
+          if (req.method === 'PUT') {
+            if (!existing) throw new GatewayError('GW_SKILL_NOT_FOUND', 404, `技能不存在：${skillId}`);
+            const body = await readBody(req);
+            const draft = normalizeSkillDraft(body, existing);
+            if (draft.error) throw new GatewayError('GW_SKILL_INVALID', 400, draft.error);
+            if (existing.builtin && draft.value.dshName !== existing.dshName) {
+              throw new GatewayError('GW_SKILL_INVALID', 400, '内置技能的调用名不可修改');
+            }
+            if (!existing.builtin && ['export', 'import', 'versions', 'usage', 'reset'].includes(draft.value.dshName)) {
+              throw new GatewayError('GW_SKILL_INVALID', 400, `技能调用名为系统保留名：${draft.value.dshName}`);
+            }
+            if (draft.value.dshName !== existing.dshName
+              && current.some((s) => s.dshName === draft.value.dshName && s.skillId !== skillId)) {
+              throw new GatewayError('GW_SKILL_CONFLICT', 409, `技能调用名已存在：${draft.value.dshName}`);
+            }
+            await solutionSkillStore.upsert({
+              tenantId: callerTenant,
+              templateId: profile.templateId,
+              skillId,
+              ...draft.value,
+              builtin: existing.builtin,
+              failureMessage: existing.failureMessage ?? '',
+              updatedBy: actor,
+            });
+            const version = await recordSkillVersion({
+              tenantId: callerTenant,
+              templateId: profile.templateId,
+              action: 'update',
+              actor,
+              note: `更新技能 ${skillId}`,
+            });
+            const fresh = await mergedSkills();
+            return send(res, 200, {
+              agentProfile: profile.agentProfile,
+              templateId: profile.templateId,
+              label: profile.label,
+              skills: fresh.map(toPublicSkill),
+              skill: toPublicSkill(fresh.find((s) => s.skillId === skillId)),
+              version,
+            });
+          }
+          if (req.method === 'DELETE') {
+            if (!existing) throw new GatewayError('GW_SKILL_NOT_FOUND', 404, `技能不存在：${skillId}`);
+            if (existing.builtin) {
+              throw new GatewayError('GW_BUILTIN_SKILL_DELETE_FORBIDDEN', 400,
+                '内置技能不可删除，请改为停用或恢复默认');
+            }
+            await solutionSkillStore.delete(callerTenant, profile.templateId, skillId);
+            const version = await recordSkillVersion({
+              tenantId: callerTenant,
+              templateId: profile.templateId,
+              action: 'delete',
+              actor,
+              note: `删除自定义技能 ${skillId}`,
+            });
+            return await respondSkills(200, { deleted: true, skillId, version });
+          }
+          throw new GatewayError('GW_METHOD_NOT_ALLOWED', 405, `不支持的方法：${req.method}`);
+        }
+      }
+
       if (req.method === 'GET' && p === '/internal/agent/approvals') {
         const query = parseApprovalQuery(url.searchParams);
         assertTenant(req.headers['x-inloe-tenant'], query.tenantId);
@@ -1492,6 +1945,7 @@ export function createGateway({
     bus,
     store,
     repository: taskRepository,
+    skillStore: solutionSkillStore,
     broadcaster: eventBroadcaster,
     instanceId: busInstanceId,
     executions,
@@ -1513,6 +1967,7 @@ export function createGateway({
     sweepTimer = null;
     eventBroadcaster?.close?.();
     taskRepository.close?.().catch((err) => console.error('[gateway] repository close', err.message));
+    if (!skillStore) solutionSkillStore.close?.().catch((err) => console.error('[gateway] skillStore close', err.message));
   });
   return server;
 }

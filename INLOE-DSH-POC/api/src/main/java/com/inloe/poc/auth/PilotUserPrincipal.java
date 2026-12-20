@@ -20,12 +20,21 @@ public record PilotUserPrincipal(
         String role,
         boolean enabled,
         Instant lockedUntil,
-        String orgId) implements UserDetails {
+        String orgId,
+        String supplierSubject) implements UserDetails {
 
-    /** 兼容旧装配点：未携带组织时由 OrgScopeService 回退到租户根组织。 */
+    /** 兼容旧装配点：未携带组织与供应商主体时由后续范围服务兜底。 */
     public PilotUserPrincipal(String userId, String username, String passwordHash, String displayName,
             String tenantId, String projectId, String role, boolean enabled, Instant lockedUntil) {
-        this(userId, username, passwordHash, displayName, tenantId, projectId, role, enabled, lockedUntil, null);
+        this(userId, username, passwordHash, displayName, tenantId, projectId, role, enabled, lockedUntil,
+                null, null);
+    }
+
+    /** 兼容旧装配点：未携带供应商主体。 */
+    public PilotUserPrincipal(String userId, String username, String passwordHash, String displayName,
+            String tenantId, String projectId, String role, boolean enabled, Instant lockedUntil, String orgId) {
+        this(userId, username, passwordHash, displayName, tenantId, projectId, role, enabled, lockedUntil,
+                orgId, null);
     }
 
     @Override

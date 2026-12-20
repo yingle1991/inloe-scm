@@ -18,9 +18,15 @@ import createGateway from './server.mjs';
 import MockRuntime from './runtime/mock.mjs';
 import DshRuntime from './runtime/dsh.mjs';
 import { ModelSettings } from './modelSettings.mjs';
+import { createSolutionSkillStore } from './store/skillStore.mjs';
 import { reapOrphanDshProcesses } from './runtime/orphanReaper.mjs';
 
 const useDsh = process.env.INLOE_RUNTIME === 'dsh';
+const stateStoreMode = process.env.INLOE_STATE_STORE ?? 'memory';
+const skillStore = createSolutionSkillStore({
+  mode: stateStoreMode === 'mysql' ? 'mysql' : 'memory',
+  env: process.env,
+});
 const runtime = useDsh
   ? new DshRuntime({
       dshBin: process.env.DSH_BIN,
@@ -28,6 +34,7 @@ const runtime = useDsh
       provider: process.env.DSH_PROVIDER,
       model: process.env.DSH_MODEL,
       modelSettings: new ModelSettings(),
+      skillStore,
       dshProfile: process.env.INLOE_DSH_PROFILE,
     })
   : new MockRuntime({ stepDelayMs: Number(process.env.MOCK_STEP_DELAY_MS ?? 60) });
@@ -47,6 +54,7 @@ if (useDsh) {
 const port = Number(process.env.PORT ?? 8090);
 const server = createGateway({
   runtime,
+  skillStore,
   storageRoot: process.env.INLOE_STORAGE_ROOT,
   recoverOnStart: process.env.INLOE_RECOVER_ON_START !== '0',
 });

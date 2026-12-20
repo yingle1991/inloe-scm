@@ -1,0 +1,50 @@
+{
+  "workflow_id": "wf_legal_contract_assistant",
+  "name": "企业法律合同审查助手标准工作流",
+  "description": "用于演示法律 / 合同 / 合规场景的端到端处理过程。",
+  "steps": [
+    {
+      "order": 1,
+      "name": "上传合同",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 2,
+      "name": "提取合同主体、金额、期限、付款方式",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 3,
+      "name": "识别高风险条款",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 4,
+      "name": "匹配合同知识库",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 5,
+      "name": "输出风险等级",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 6,
+      "name": "生成修改建议",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 7,
+      "name": "生成审查报告",
+      "type": "task",
+      "expected_output": "结构化结果"
+    }
+  ],
+  "handoff_policy": "遇到专业风险、高投诉、高金额、信息不足或知识库无依据时转人工。"
+}

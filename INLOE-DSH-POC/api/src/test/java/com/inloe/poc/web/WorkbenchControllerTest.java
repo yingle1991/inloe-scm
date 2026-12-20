@@ -29,6 +29,7 @@ import com.inloe.poc.persistence.TaskPage;
 import com.inloe.poc.persistence.TaskPersistence;
 import com.inloe.poc.persistence.TaskSummary;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -86,6 +87,12 @@ class WorkbenchControllerTest {
 
     @MockBean
     private com.inloe.poc.org.UserAdminService userAdminService;
+
+    @MockBean
+    private com.inloe.poc.bid.flow.BidEvalFlowService bidEvalFlowService;
+
+    @MockBean
+    private com.inloe.poc.bid.BidProjectRepository bidProjectRepository;
 
     @Test
     void boardPassesFiltersAndKeepsThemInPagerLinks() throws Exception {
@@ -503,6 +510,178 @@ class WorkbenchControllerTest {
         verify(taskService).get(eq("task_live"), any());
         verify(liveHub).register(eq("task_live"), any());
         verify(liveHub).publish("task_live");
+    }
+
+    @Test
+    void flowTemplateAdminPageRendersCanvasAndTemplateList() throws Exception {
+        when(bidEvalFlowService.listTemplates(any())).thenReturn(Map.of(
+                "templates", List.of(
+                        flowTemplateView("default", "BBMG 标准五阶段（默认）", true, true),
+                        flowTemplateView("tpl_custom1", "精简评标模板", false, false)),
+                "total", 2));
+        when(bidEvalFlowService.getTemplate(any(), eq("default")))
+                .thenReturn(flowTemplateView("default", "BBMG 标准五阶段（默认）", true, true));
+
+        mvc.perform(get("/workbench/settings/flow-templates")
+                        .with(user(principal("ADMIN", null))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("流程模板画布")))
+                .andExpect(content().string(containsString("id=\"flow-template-canvas\"")))
+                .andExpect(content().string(containsString("action=\"/workbench/settings/flow-templates\"")))
+                .andExpect(content().string(containsString("人工确认评分表")))
+                .andExpect(content().string(containsString("锁定")))
+                .andExpect(content().string(containsString("保存为自定义模板")))
+                .andExpect(content().string(containsString("模板清单")))
+                .andExpect(content().string(containsString("精简评标模板")))
+                .andExpect(content().string(containsString("name=\"enabled_bbmg-bid-evidence-verify\"")))
+                .andExpect(content().string(not(containsString("name=\"enabled_bbmg-bid-score-item\""))))
+                .andExpect(content().string(containsString("value=\"BBMG 标准五阶段（默认）（副本）\"")))
+                .andExpect(content().string(containsString("href=\"/workbench/settings/flow-templates\"")))
+                .andExpect(content().string(not(containsString("<script>"))));
+    }
+
+    @Test
+    void flowTemplateAdminPageSwitchesToCustomTemplate() throws Exception {
+        when(bidEvalFlowService.listTemplates(any())).thenReturn(Map.of(
+                "templates", List.of(
+                        flowTemplateView("default", "BBMG 标准五阶段（默认）", true, true),
+                        flowTemplateView("tpl_custom1", "精简评标模板", false, false)),
+                "total", 2));
+        when(bidEvalFlowService.getTemplate(any(), eq("tpl_custom1")))
+                .thenReturn(flowTemplateView("tpl_custom1", "精简评标模板", false, false));
+
+        mvc.perform(get("/workbench/settings/flow-templates").param("templateId", "tpl_custom1")
+                        .with(user(principal("ADMIN", null))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("精简评标模板")))
+                .andExpect(content().string(containsString("保存模板修改")))
+                .andExpect(content().string(containsString("name=\"templateId\" value=\"tpl_custom1\"")))
+                .andExpect(content().string(not(containsString("name=\"enabled_bbmg-bid-evidence-verify\" value=\"true\" checked"))));
+    }
+
+    @Test
+    void nonAdminCannotOpenFlowTemplateAdminPage() throws Exception {
+        mvc.perform(get("/workbench/settings/flow-templates")
+                        .with(user(principal("SUBMITTER", "project_001"))))
+                .andExpect(status().isForbidden())
+                .andExpect(content().string(containsString("流程模板仅管理员可维护")));
+        mvc.perform(get("/workbench/settings/flow-templates")
+                        .with(user(principal("APPROVER", "project_001"))))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void adminSavesFlowTemplateFromAdminPage() throws Exception {
+        when(bidEvalFlowService.saveTemplate(any(), any())).thenReturn(Map.of(
+                "templateId", "tpl_new1", "name", "精简模板", "builtIn", false));
+
+        mvc.perform(post("/workbench/settings/flow-templates")
+                        .param("name", "精简模板")
+                        .param("description", "停用引文核验")
+                        .param("maxItems", "8")
+                        .param("enabled_bbmg-bid-rubric-extract", "true")
+                        .param("timeout_bbmg-bid-page-ocr", "320")
+                        .param("timeout_bbmg-bid-score-item", "60")
+                        .param("timeout_bbmg-bid-evidence-verify", "90")
+                        .with(user(principal("ADMIN", null)))
+                        .with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("/workbench/settings/flow-templates?templateId=tpl_new1"));
+
+        ArgumentCaptor<com.inloe.poc.bid.flow.BidEvalFlowDtos.SaveTemplateRequest> captor =
+                ArgumentCaptor.forClass(com.inloe.poc.bid.flow.BidEvalFlowDtos.SaveTemplateRequest.class);
+        verify(bidEvalFlowService).saveTemplate(any(), captor.capture());
+        com.inloe.poc.bid.flow.BidEvalFlowDtos.SaveTemplateRequest req = captor.getValue();
+        org.junit.jupiter.api.Assertions.assertEquals(null, req.templateId());
+        org.junit.jupiter.api.Assertions.assertEquals("精简模板", req.name());
+        org.junit.jupiter.api.Assertions.assertEquals(8, req.maxItems());
+        org.junit.jupiter.api.Assertions.assertEquals(9, req.steps().size());
+        Map<String, com.inloe.poc.bid.flow.BidEvalFlowDtos.StepInput> byProfile = new LinkedHashMap<>();
+        for (com.inloe.poc.bid.flow.BidEvalFlowDtos.StepInput step : req.steps()) {
+            byProfile.put(step.agentProfile(), step);
+        }
+        org.junit.jupiter.api.Assertions.assertTrue(byProfile.get("bbmg-bid-rubric-extract").enabled());
+        org.junit.jupiter.api.Assertions.assertFalse(byProfile.get("bbmg-bid-evidence-verify").enabled());
+        org.junit.jupiter.api.Assertions.assertTrue(byProfile.get("bbmg-bid-score-item").enabled());
+        org.junit.jupiter.api.Assertions.assertEquals(320, byProfile.get("bbmg-bid-page-ocr").timeoutSeconds());
+        org.junit.jupiter.api.Assertions.assertEquals(60, byProfile.get("bbmg-bid-score-item").timeoutSeconds());
+    }
+
+    @Test
+    void nonAdminCannotSaveFlowTemplate() throws Exception {
+        mvc.perform(post("/workbench/settings/flow-templates")
+                        .param("name", "非法模板")
+                        .param("templateId", "tpl_custom1")
+                        .with(user(principal("SUBMITTER", "project_001")))
+                        .with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("/workbench/settings/flow-templates?templateId=tpl_custom1"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.flash()
+                        .attribute("error", "流程模板仅管理员可维护。"));
+        verify(bidEvalFlowService, never()).saveTemplate(any(), any());
+    }
+
+    @Test
+    void adminSaveFlowTemplateValidatesNumbers() throws Exception {
+        mvc.perform(post("/workbench/settings/flow-templates")
+                        .param("name", "非法模板")
+                        .param("maxItems", "abc")
+                        .with(user(principal("ADMIN", null)))
+                        .with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("/workbench/settings/flow-templates"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.flash()
+                        .attribute("error", "评分项上限须为 1-30 的整数"));
+
+        mvc.perform(post("/workbench/settings/flow-templates")
+                        .param("name", "非法模板")
+                        .param("maxItems", "8")
+                        .param("timeout_bbmg-bid-page-ocr", "abc")
+                        .with(user(principal("ADMIN", null)))
+                        .with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.flash()
+                        .attribute("error", "「标书页面文字识别」单步超时须为 5-1800 的整数"));
+        verify(bidEvalFlowService, never()).saveTemplate(any(), any());
+    }
+
+    private static Map<String, Object> flowTemplateView(
+            String id, String name, boolean builtIn, boolean evidenceEnabled) {
+        List<Map<String, Object>> steps = new ArrayList<>();
+        for (Map<String, Object> emp : com.inloe.poc.bid.flow.BidEvalFlowDefinition.employeeDefinitions()) {
+            String profile = String.valueOf(emp.get("agentProfile"));
+            Map<String, Object> step = new LinkedHashMap<>();
+            step.put("agentProfile", profile);
+            step.put("label", emp.get("label"));
+            step.put("stage", emp.get("stage"));
+            step.put("stageLabel", emp.get("stageLabel"));
+            step.put("required", emp.get("required"));
+            step.put("fallback", emp.get("fallback"));
+            step.put("enabled", Boolean.TRUE.equals(emp.get("required"))
+                    || !"bbmg-bid-evidence-verify".equals(profile) || evidenceEnabled);
+            step.put("timeoutSeconds", 300);
+            step.put("timeoutMin", 5);
+            step.put("timeoutMax", 1800);
+            steps.add(step);
+        }
+        Map<String, Object> gate = new LinkedHashMap<>();
+        gate.put("stage", "tender");
+        gate.put("key", "rubric");
+        gate.put("label", "人工确认评分表");
+        gate.put("status", "AWAITING_RUBRIC");
+        gate.put("locked", true);
+        gate.put("note", "合规关卡不可关闭");
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("templateId", id);
+        view.put("name", name);
+        view.put("description", builtIn ? "默认模板" : "自定义说明");
+        view.put("builtIn", builtIn);
+        view.put("maxItems", 10);
+        view.put("humanGate", gate);
+        view.put("steps", steps);
+        view.put("updatedByName", builtIn ? null : "管理员");
+        view.put("updatedAt", builtIn ? null : "2026-12-19 13:00:00");
+        return view;
     }
 
     private static TaskSummary summary(String taskId) {

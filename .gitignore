@@ -9,11 +9,16 @@ INLOE-DSH-POC/gateway/node_modules/
 
 # POC 运行数据与构建产物
 INLOE-DSH-POC/gateway/data/
+INLOE-DSH-POC/data/
 INLOE-DSH-POC/api/target/
 *.log
+
+# 本地 IDE/Agent 工具配置
+.qoder/
 
 # 交付打包
 *.zip
 
 # 测试环境部署密钥（本地文件）
 INLOE-DSH-POC/deploy/.env.test
+INLOE-DSH-POC/deploy/.env

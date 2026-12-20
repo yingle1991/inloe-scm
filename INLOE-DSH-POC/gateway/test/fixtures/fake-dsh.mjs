@@ -10,6 +10,7 @@
  *  - transient-once：第一轮以模型服务临时不可用结束，续跑的下一轮正常完成
  *  - truncated-once：第一轮以结果 JSON 截断（tool 参数不完整）结束，重新提交后正常完成
  *  - thinking：单轮带 reasoning 流与完整文本，用于思考过程采集
+ *  - socket-primary-fallback：initialize 主服务商时首轮以 UND_ERR_SOCKET 断开，备用服务商成功（支持 --mode=socket-primary-fallback-resume-fail 模拟恢复失败）
  * 进程生命周期写入 FAKE_DSH_LOG（JSON Lines），供测试统计并发与回收。
  */
 import { appendFileSync } from 'node:fs';
@@ -49,6 +50,9 @@ let pendingWaitId = null;
 let currentSessionId = null;
 let okTurnPending = false;
 let promptCount = 0;
+let initializedProvider = null;
+let initializedModel = null;
+const failingProvider = process.env.FAKE_DSH_FAIL_PROVIDER ?? 'primary-route';
 log('start', { mode });
 
 function logExit(info) {
@@ -101,8 +105,14 @@ process.stdin.on('data', (chunk) => {
     const sessionId = frame.params?.sessionId ?? null;
 
     if (frame.method === 'initialize') {
-      log('initialize');
+      initializedProvider = frame.params?.provider ?? null;
+      initializedModel = frame.params?.model ?? null;
+      log('initialize', { provider: initializedProvider, model: initializedModel });
       if (mode === 'no-init') continue;
+      if (mode.endsWith('-backup-init-fail') && initializedProvider !== failingProvider) {
+        send({ jsonrpc: '2.0', id: frame.id, error: { code: -32000, message: 'fake backup initialize failed' } });
+        continue;
+      }
       if (mode === 'slow-init') {
         setTimeout(() => reply(frame.id), 500);
         continue;
@@ -111,14 +121,46 @@ process.stdin.on('data', (chunk) => {
       continue;
     }
 
+    if (frame.method === 'session/resume') {
+      log('resume', { sessionId, provider: initializedProvider, model: initializedModel });
+      if (mode.endsWith('-resume-fail')) {
+        send({ jsonrpc: '2.0', id: frame.id, error: { code: -32000, message: 'fake session resume failed' } });
+        continue;
+      }
+      currentSessionId = sessionId;
+      reply(frame.id, {});
+      continue;
+    }
+
     if (frame.method === 'session/prompt') {
-      log('prompt', { sessionId });
+      log('prompt', { sessionId, provider: initializedProvider, model: initializedModel });
       if (mode === 'exit-on-prompt') {
         process.exit(3);
       }
       reply(frame.id);
       if (mode === 'hang') {
         setTimeout(() => emitEvent(sessionId, 'turn/start'), 150);
+      } else if (mode.startsWith('socket-primary-fallback')) {
+        if (initializedProvider === failingProvider) {
+          emitEvent(sessionId, 'turn/end', {
+            reason: {
+              kind: 'error',
+              error: {
+                code: 'PI_AI_ERROR',
+                message: 'Connection error.: terminated: other side closed (UND_ERR_SOCKET)',
+              },
+            },
+          });
+        } else {
+          emitEvent(sessionId, 'assistant/message', {
+            message: { content: [{ type: 'text', text: `fake backup result ${sessionId}` }] },
+          });
+          emitEvent(sessionId, 'turn/end', { reason: { kind: 'completed', error: null } });
+          if (pendingWaitId != null) {
+            reply(pendingWaitId);
+            pendingWaitId = null;
+          }
+        }
       } else if (mode === 'transient-once' && promptCount++ === 0) {
         emitEvent(sessionId, 'turn/end', {
           reason: {

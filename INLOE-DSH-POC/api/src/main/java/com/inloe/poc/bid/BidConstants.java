@@ -62,6 +62,15 @@ public final class BidConstants {
             "insufficient", "证据不足待确认",
             "not_applicable", "不适用");
 
+    /** 严重度：废标阻断 / 高风险 / 一般 / 优化。 */
+    public static final List<String> SEVERITIES = List.of("BLOCKER", "HIGH", "MEDIUM", "LOW");
+
+    public static final Map<String, String> SEVERITY_LABELS = labels(
+            "BLOCKER", "废标阻断",
+            "HIGH", "高风险",
+            "MEDIUM", "一般",
+            "LOW", "优化");
+
     /** 围串标证据等级。 */
     public static final List<String> EVIDENCE_LEVELS = List.of(
             "Level-1", "Level-2", "Level-3", "Level-4");

@@ -18,3 +18,5 @@
   disabled: true
 - id: tool-web
   disabled: true
+# 行业方案 Skills 由网关按任务渲染为 SKILL.md，经 DSH_BUNDLED_SKILL_DIR 注入；skill 工具必须保持启用
+# （Skills 文件与 skill 工具均不可删除，维护入口见数字员工页「维护 Skill」）

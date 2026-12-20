@@ -1,0 +1,44 @@
+{
+  "workflow_id": "wf_park_government_service_assistant",
+  "name": "政企园区办事助手标准工作流",
+  "description": "用于演示园区 / 企业服务 / 政企办事场景的端到端处理过程。",
+  "steps": [
+    {
+      "order": 1,
+      "name": "选择办事事项",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 2,
+      "name": "识别企业类型和政策类别",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 3,
+      "name": "判断基本资格",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 4,
+      "name": "生成材料清单",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 5,
+      "name": "输出办理路径",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 6,
+      "name": "提示审批不确定性",
+      "type": "task",
+      "expected_output": "结构化结果"
+    }
+  ],
+  "handoff_policy": "遇到专业风险、高投诉、高金额、信息不足或知识库无依据时转人工。"
+}

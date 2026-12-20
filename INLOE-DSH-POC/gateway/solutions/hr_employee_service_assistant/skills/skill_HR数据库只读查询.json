@@ -1,0 +1,64 @@
+{
+  "skill_id": "HR数据库只读查询",
+  "dsh_name": "hr-db-query",
+  "name": "HR数据库只读查询 Skill",
+  "description": "在本体映射无法覆盖或有自定义统计需求时，按 mapping 表列口径执行 HR92GP6 只读查询（单条 SELECT/WITH，ROWNUM 限行，禁止写与 FETCH）。",
+  "input_schema": {
+    "type": "object",
+    "required": [
+      "user_request",
+      "context"
+    ],
+    "properties": {
+      "user_request": {
+        "type": "string",
+        "description": "用户原始诉求"
+      },
+      "context": {
+        "type": "string",
+        "description": "业务背景、材料摘要或员工/岗位等关键字段"
+      }
+    }
+  },
+  "output_schema": {
+    "type": "object",
+    "properties": {
+      "summary": {
+        "type": "string"
+      },
+      "decision": {
+        "type": "string"
+      },
+      "next_steps": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "risk_notes": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "example_input": {
+    "user_request": "统计各部门在职人数与近一年离职人数",
+    "context": "岗位与在职口径已通过 EvoOntology 解析。"
+  },
+  "example_output": {
+    "summary": "已返回只读查询结果（示例）",
+    "decision": "附 SQL 摘要、行数与口径限制",
+    "next_steps": [
+      "核对映射",
+      "执行只读 SQL",
+      "注明截断与数据限制"
+    ],
+    "risk_notes": [
+      "仅只读查询，不导出敏感明细"
+    ]
+  },
+  "failure_message": "SQL 被安全拦截或查询失败时，请按错误原因修正只读 SQL；无法确认口径时说明数据不足并转人工。",
+  "instructions": "# HR 数据库只读查询（hr-db-query）\n\n## 何时使用\n本体映射无法由人才工具覆盖，或用户需要自定义统计、交叉分析、明细口径核对时使用。必须先完成 hr-ontology-semantics，按 mapping 的 table/column/semantic_filter/grain 编写 SQL，禁止直接猜表。\n\n## 工具顺序\n1. 需要找表：inloe_hr_db_tables，pattern 如 \"PS_DC_INT_AI%\"（默认）或 \"PS_DC_POSN%\"；最多返回 200 张。\n2. 核对字段：inloe_hr_db_describe，table 如 PS_DC_INT_AI_PER_Z。\n3. 执行查询：inloe_hr_db_query，参数 {\"sql\":\"单条 SELECT/WITH\",\"maxRows\":1..200}。\n4. SQL 被安全拦截或报错时，读取错误原因修正；不得尝试写操作、多语句或绕过守卫。\n\n## SQL 安全边界\n- 仅允许单条 SELECT 或 WITH；禁止分号多语句；禁止 INSERT/UPDATE/DELETE/DROP/ALTER/CREATE/TRUNCATE/GRANT/REVOKE/MERGE/REPLACE/CALL/EXEC/COMMIT/ROLLBACK/BEGIN/LOCK/UNLOCK/FETCH/OPEN/CLOSE/DECLARE 等。\n- 只读库：优先 ROWNUM 限行（不要使用 FETCH FIRST）；默认 maxRows=200；查询前明确过滤条件，避免大表全量扫描。\n- 个人敏感信息按需最小化并脱敏，不做整表导出。\n\n## 关键表列口径（以本体 mapping 为准）\n- 人员全量 PS_DC_INT_AI_PER_Z（一行一人，计数即员工数）；任职记录 PS_DC_INT_AI_JOB_Z（HR_STATUS='A' 在职，一人可多任期，统计人数用 COUNT(DISTINCT EMPLID)）；岗位 PS_DC_INT_AI_POS_Z（POSITION_NBR/JOBCODE/JOB_FAMILY_DESCR/DESCR1 子序列等）。\n- 部门 PS_DC_INT_AI_DPT_Z；公司 PS_DC_INT_AI_CPY_Z；教育 PS_DC_INT_AI_EDU_Z（最高学历 DC_EDUIN_HIGHEDU='Y'；DESCR=教育形式、DESCR1=专业、DESCR2=学历、DESCR3=学位，DC_EDUIN_MAJOR 是专业代码）；职称 PZC_Z；技能等级 PJN_Z；职业资格 PZG_Z；奖励 AWD_Z；关键工作经历 PWE_Z（仅 4 行）；绩效考核 PKH_Z（约 1699 条，覆盖很小）。\n- 岗位说明书/职责/能力/职级区间来自 T7 文档库 xlsx（约 20375 个文件），约 2/3 岗位编码不在 POS_Z，不能与 POS_Z 强行 join；PS_DC_POSN_TBL 仅 14 行远不足，学历/专业/职称/职级要求以文档库及附录为主。\n- JOB_Z.DC_JOB_LEVEL 85380 行中 85377 行为 '0' 哨兵，库内职级不可用；岗位职级区间以说明书文档 r6 为准，员工职级用职称/技能等级/岗位分类代理。\n- 年龄/工龄/司龄可能来自推送快照文本，最新截至 2026-10-27，非实时；不得编造实时值。\n- 输出结果附上 SQL 摘要、行数、是否可能截断（possiblyTruncated）与数据限制说明；citations 写工具名、mapping id 与 evidence_refs。"
+}

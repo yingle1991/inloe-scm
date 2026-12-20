@@ -1,0 +1,44 @@
+{
+  "workflow_id": "wf_ecommerce_after_sales_assistant",
+  "name": "电商售后客服助手标准工作流",
+  "description": "用于演示电商 / 客服 / 售后场景的端到端处理过程。",
+  "steps": [
+    {
+      "order": 1,
+      "name": "用户问题",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 2,
+      "name": "判断售后类型",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 3,
+      "name": "判断是否符合政策",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 4,
+      "name": "生成客服回复",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 5,
+      "name": "高风险投诉转人工",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 6,
+      "name": "生成售后工单",
+      "type": "task",
+      "expected_output": "结构化结果"
+    }
+  ],
+  "handoff_policy": "遇到专业风险、高投诉、高金额、信息不足或知识库无依据时转人工。"
+}

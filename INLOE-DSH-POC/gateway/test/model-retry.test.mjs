@@ -69,6 +69,108 @@ test('isTransientModelError 能识别上游 5xx/限流，忽略业务错误', ()
   );
   assert.equal(isTransientModelError('文件格式不支持'), false);
   assert.equal(isTransientModelError(null), false);
+  assert.equal(
+    isTransientModelError('Connection error.: terminated: other side closed (UND_ERR_SOCKET)'),
+    true,
+    '长思考流式读取被上游断开（UND_ERR_SOCKET）属可切换的模型链路故障',
+  );
+  assert.equal(isTransientModelError('UND_ERR_SOCKET'), true);
+});
+
+function fallbackSettings() {
+  return {
+    async plan() {
+      return {
+        provider: 'primary-route',
+        model: 'primary-model',
+        env: {},
+        patch: [],
+        fallback: { provider: 'backup-route', model: 'backup-model', selected: 'backup' },
+      };
+    },
+  };
+}
+
+test('主模型上游断流后切换备用模型并恢复同一会话续跑', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'inloe-fallback-resume-'));
+  process.env.FAKE_DSH_MODE = 'socket-primary-fallback';
+  process.env.INLOE_DSH_RETRY_DELAY_MS = '10';
+  const runtime = new DshRuntime({ dshBin: FIXTURE, resultRoot: root, modelSettings: fallbackSettings() });
+  t.after(async () => {
+    runtime.cancel();
+    await delay(150);
+    await rm(root, { recursive: true, force: true });
+    delete process.env.FAKE_DSH_MODE;
+    delete process.env.INLOE_DSH_RETRY_DELAY_MS;
+  });
+
+  const ctx = makeCtx('task_fallback_resume');
+  const outcome = await settle(runtime.start(ctx));
+
+  assert.equal(outcome.ok, true, `备用续跑应成功，实际：${outcome.error?.message ?? ''}`);
+  assert.equal(ctx.result?.status, 'succeeded');
+  assert.equal(ctx.result?.generatedBy?.provider, 'backup-route', '结果应记录实际备用服务商');
+  assert.equal(ctx.result?.generatedBy?.model, 'backup-model', '结果应记录实际备用模型');
+  const retry = ctx.emitted.find((e) => e.type === 'AGENT_STEP_STARTED' && e.payload?.step === 'retry');
+  assert.ok(retry, '主模型应先做一次同模型续跑');
+  assert.equal(retry.payload.maxRetries, 1, '配置备用时主模型重试预算应收窄');
+  const fallback = ctx.emitted.find((e) => e.type === 'AGENT_STEP_STARTED' && e.payload?.step === 'fallback');
+  assert.ok(fallback, '应上报 fallback 步骤事件');
+  assert.deepEqual(fallback.payload.from, { provider: 'primary-route', model: 'primary-model' });
+  assert.deepEqual(fallback.payload.to, { provider: 'backup-route', model: 'backup-model' });
+  assert.match(String(fallback.payload.error), /UND_ERR_SOCKET/);
+  assert.equal(runtime.stats.active, 0, '进程应已回收');
+});
+
+test('备用模型恢复会话失败时，无副作用可安全新建会话完整重跑', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'inloe-fallback-fresh-'));
+  process.env.FAKE_DSH_MODE = 'socket-primary-fallback-resume-fail';
+  process.env.INLOE_DSH_PRIMARY_RETRIES = '0';
+  const runtime = new DshRuntime({ dshBin: FIXTURE, resultRoot: root, modelSettings: fallbackSettings() });
+  t.after(async () => {
+    runtime.cancel();
+    await delay(150);
+    await rm(root, { recursive: true, force: true });
+    delete process.env.FAKE_DSH_MODE;
+    delete process.env.INLOE_DSH_PRIMARY_RETRIES;
+  });
+
+  const ctx = makeCtx('task_fallback_fresh');
+  const starts = [];
+  ctx.onSessionStart = async (sid) => starts.push(sid);
+  const outcome = await settle(runtime.start(ctx));
+
+  assert.equal(outcome.ok, true, `新会话重跑应成功，实际：${outcome.error?.message ?? ''}`);
+  const freshSessionId = 'sess_task_fallback_fresh_fallback';
+  assert.deepEqual(starts, ['sess_task_fallback_fresh', freshSessionId]);
+  assert.equal(outcome.value.sessionId, freshSessionId);
+  assert.equal(ctx.result?.generatedBy?.provider, 'backup-route');
+  assert.match(String(ctx.result?.summary), new RegExp(`fake backup result ${freshSessionId}$`));
+  assert.equal(runtime.stats.active, 0, '进程应已回收');
+});
+
+test('备用模型启动失败时如实失败并保留主模型原因', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'inloe-fallback-fail-'));
+  process.env.FAKE_DSH_MODE = 'socket-primary-fallback-backup-init-fail';
+  process.env.INLOE_DSH_PRIMARY_RETRIES = '0';
+  const runtime = new DshRuntime({ dshBin: FIXTURE, resultRoot: root, modelSettings: fallbackSettings() });
+  t.after(async () => {
+    runtime.cancel();
+    await delay(150);
+    await rm(root, { recursive: true, force: true });
+    delete process.env.FAKE_DSH_MODE;
+    delete process.env.INLOE_DSH_PRIMARY_RETRIES;
+  });
+
+  const ctx = makeCtx('task_fallback_fail');
+  const outcome = await settle(runtime.start(ctx));
+
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.error?.code, 'GW_MODEL_FALLBACK_FAILED');
+  assert.match(String(outcome.error?.message), /UND_ERR_SOCKET/, '错误信息应保留主模型原因');
+  assert.match(String(outcome.error?.message), /fake backup initialize failed/);
+  assert.equal(ctx.result, null);
+  assert.equal(runtime.stats.active, 0, '进程应已回收');
 });
 
 test('首轮临时不可用后自动 continue 续跑并提交结果', async (t) => {

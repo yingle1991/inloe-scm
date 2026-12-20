@@ -25,6 +25,17 @@ const EXPECTED_OPERATIONS = [
   'get /internal/agent/tasks/{taskId}/thinking',
   'get /internal/agent/sessions/{sessionId}',
   'get /internal/agent/approvals',
+  'get /internal/agent/profiles',
+  'get /internal/agent/profiles/{agentProfile}/skills',
+  'post /internal/agent/profiles/{agentProfile}/skills',
+  'put /internal/agent/profiles/{agentProfile}/skills/{skillId}',
+  'post /internal/agent/profiles/{agentProfile}/skills/{skillId}/reset',
+  'delete /internal/agent/profiles/{agentProfile}/skills/{skillId}',
+  'get /internal/agent/profiles/{agentProfile}/skills/export',
+  'post /internal/agent/profiles/{agentProfile}/skills/import',
+  'get /internal/agent/profiles/{agentProfile}/skills/versions',
+  'post /internal/agent/profiles/{agentProfile}/skills/versions/{versionId}/restore',
+  'get /internal/agent/profiles/{agentProfile}/skills/usage',
   'get /internal/bid/tools/schema',
   'post /internal/bid/tools/{toolName}',
   'get /api/auth/me',
@@ -46,6 +57,9 @@ const EXPECTED_OPERATIONS = [
   'get /api/annotations',
   'post /api/annotations',
   'post /api/annotations/import',
+  'get /api/annotations/project-bindings/{projectId}',
+  'put /api/annotations/project-bindings/{projectId}',
+  'delete /api/annotations/project-bindings/{projectId}',
   'get /api/annotations/{profileId}',
   'put /api/annotations/{profileId}',
   'patch /api/annotations/{profileId}/status',
@@ -64,13 +78,52 @@ const EXPECTED_OPERATIONS = [
   'put /api/model-providers/{providerId}',
   'delete /api/model-providers/{providerId}',
   'post /api/model-providers/{providerId}/default',
+  'post /api/model-providers/{providerId}/fallback',
   'post /api/model-providers/test',
+  'get /api/knowledge-bases',
+  'get /api/digital-employees',
+  'get /api/digital-employees/{agentProfile}/skills',
+  'post /api/digital-employees/{agentProfile}/skills',
+  'put /api/digital-employees/{agentProfile}/skills/{skillId}',
+  'post /api/digital-employees/{agentProfile}/skills/{skillId}/reset',
+  'delete /api/digital-employees/{agentProfile}/skills/{skillId}',
+  'get /api/digital-employees/{agentProfile}/skills/export',
+  'post /api/digital-employees/{agentProfile}/skills/import',
+  'get /api/digital-employees/{agentProfile}/skills/versions',
+  'post /api/digital-employees/{agentProfile}/skills/versions/{versionId}/restore',
+  'get /api/digital-employees/{agentProfile}/skills/usage',
+  'post /api/knowledge-bases/query',
+  'get /api/bid-eval-flows/definition',
+  'get /api/bid-eval-flows/templates',
+  'post /api/bid-eval-flows/templates',
+  'get /api/bid-eval-flows/templates/{templateId}',
+  'get /api/bid-eval-flows',
+  'post /api/bid-eval-flows',
+  'get /api/bid-eval-flows/{flowId}',
+  'post /api/bid-eval-flows/{flowId}/rubric/confirm',
+  'post /api/bid-eval-flows/{flowId}/cancel',
+  'get /api/bid-eval-flows/{flowId}/report',
   'get /api/ask/conversations',
   'post /api/ask/conversations',
   'get /api/ask/conversations/{conversationId}',
   'delete /api/ask/conversations/{conversationId}',
   'post /api/ask/conversations/{conversationId}/messages',
   'get /api/bid/artifacts/{artifactId}',
+  'get /api/videos',
+  'post /api/videos/uploads',
+  'get /api/videos/search',
+  'get /api/videos/{assetId}',
+  'patch /api/videos/{assetId}',
+  'delete /api/videos/{assetId}',
+  'post /api/videos/{assetId}/complete',
+  'post /api/videos/{assetId}/reprocess',
+  'post /api/videos/{assetId}/subtitle/uploads',
+  'post /api/videos/{assetId}/subtitle/complete',
+  'put /api/videos/{assetId}/analysis',
+  'post /api/videos/{assetId}/analysis/confirm',
+  'post /api/videos/{assetId}/kb-sync',
+  'get /api/videos/{assetId}/kb-sync/{syncId}',
+  'post /api/videos/{assetId}/qa',
 ];
 
 const EVENT_TYPES = [
@@ -114,9 +167,29 @@ function gatewayRoutes(source) {
   for (const m of source.matchAll(/if \(req\.method === '([A-Z]+)' && p === '([^']+)'\)/g)) {
     routes.add(routeKey(m[1], m[2]));
   }
-  for (const m of source.matchAll(/p\.match\(\/\^(.+?)\$\/\);?\s*if \(req\.method === '([A-Z]+)' && m\)/gs)) {
+  for (const m of source.matchAll(/p\.match\(\/\^([^\n]+?)\$\/\);?\s*if \(req\.method === '([A-Z]+)' && m\)/g)) {
     const path = m[1].replace(/\\\//g, '/').replace(/\(\[\^\/\]\+\)/g, '{}');
     routes.add(routeKey(m[2], path));
+  }
+  // 行业方案 Skill 维护：同一组正则按 skillId/isReset 与 req.method 分发
+  if (source.includes('p.match(/^\\/internal\\/agent\\/profiles\\/([^/]+)\\/skills')) {
+    for (const [method, path] of [
+      ['GET', '/internal/agent/profiles/{}/skills'],
+      ['POST', '/internal/agent/profiles/{}/skills'],
+      ['PUT', '/internal/agent/profiles/{}/skills/{}'],
+      ['DELETE', '/internal/agent/profiles/{}/skills/{}'],
+      ['POST', '/internal/agent/profiles/{}/skills/{}/reset'],
+    ]) routes.add(routeKey(method, path));
+  }
+  // 数字员工 Skill 包导入导出/版本历史/使用观测：同一组正则按 action/version 与 req.method 分发
+  if (source.includes('/^\\/internal\\/agent\\/profiles\\/([^/]+)\\/skills\\/(?:(export|import|versions|usage)|versions\\/(\\d+)\\/restore)$/')) {
+    for (const [method, path] of [
+      ['GET', '/internal/agent/profiles/{}/skills/export'],
+      ['POST', '/internal/agent/profiles/{}/skills/import'],
+      ['GET', '/internal/agent/profiles/{}/skills/versions'],
+      ['POST', '/internal/agent/profiles/{}/skills/versions/{}/restore'],
+      ['GET', '/internal/agent/profiles/{}/skills/usage'],
+    ]) routes.add(routeKey(method, path));
   }
   return routes;
 }

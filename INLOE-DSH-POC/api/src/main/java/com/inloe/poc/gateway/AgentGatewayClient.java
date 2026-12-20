@@ -46,6 +46,112 @@ public class AgentGatewayClient {
                 .body(Map.class);
     }
 
+    public Map<String, Object> listProfiles(String tenantId) {
+        return client.get()
+                .uri("/internal/agent/profiles")
+                .header("x-inloe-tenant", tenantId)
+                .retrieve()
+                .body(Map.class);
+    }
+
+    public Map<String, Object> listSolutionSkills(String agentProfile, String tenantId) {
+        return client.get()
+                .uri("/internal/agent/profiles/{agentProfile}/skills", agentProfile)
+                .header("x-inloe-tenant", tenantId)
+                .retrieve()
+                .body(Map.class);
+    }
+
+    public Map<String, Object> createSolutionSkill(
+            String agentProfile, String tenantId, String actorId, Map<String, Object> body) {
+        return client.post()
+                .uri("/internal/agent/profiles/{agentProfile}/skills", agentProfile)
+                .header("x-inloe-tenant", tenantId)
+                .header("x-inloe-creator", actorId)
+                .body(body)
+                .retrieve()
+                .body(Map.class);
+    }
+
+    public Map<String, Object> updateSolutionSkill(
+            String agentProfile, String skillId, String tenantId, String actorId, Map<String, Object> body) {
+        return client.put()
+                .uri("/internal/agent/profiles/{agentProfile}/skills/{skillId}", agentProfile, skillId)
+                .header("x-inloe-tenant", tenantId)
+                .header("x-inloe-creator", actorId)
+                .body(body)
+                .retrieve()
+                .body(Map.class);
+    }
+
+    public Map<String, Object> resetSolutionSkill(
+            String agentProfile, String skillId, String tenantId, String actorId) {
+        return client.post()
+                .uri("/internal/agent/profiles/{agentProfile}/skills/{skillId}/reset", agentProfile, skillId)
+                .header("x-inloe-tenant", tenantId)
+                .header("x-inloe-creator", actorId)
+                .body(Map.of())
+                .retrieve()
+                .body(Map.class);
+    }
+
+    public Map<String, Object> deleteSolutionSkill(
+            String agentProfile, String skillId, String tenantId, String actorId) {
+        return client.delete()
+                .uri("/internal/agent/profiles/{agentProfile}/skills/{skillId}", agentProfile, skillId)
+                .header("x-inloe-tenant", tenantId)
+                .header("x-inloe-creator", actorId)
+                .retrieve()
+                .body(Map.class);
+    }
+
+    public Map<String, Object> exportSolutionSkills(String agentProfile, String tenantId) {
+        return detailClient.get()
+                .uri("/internal/agent/profiles/{agentProfile}/skills/export", agentProfile)
+                .header("x-inloe-tenant", tenantId)
+                .retrieve()
+                .body(Map.class);
+    }
+
+    public Map<String, Object> importSolutionSkills(
+            String agentProfile, String tenantId, String actorId, Map<String, Object> body) {
+        return detailClient.post()
+                .uri("/internal/agent/profiles/{agentProfile}/skills/import", agentProfile)
+                .header("x-inloe-tenant", tenantId)
+                .header("x-inloe-creator", actorId)
+                .body(body)
+                .retrieve()
+                .body(Map.class);
+    }
+
+    public Map<String, Object> listSolutionSkillVersions(String agentProfile, String tenantId) {
+        return detailClient.get()
+                .uri("/internal/agent/profiles/{agentProfile}/skills/versions", agentProfile)
+                .header("x-inloe-tenant", tenantId)
+                .retrieve()
+                .body(Map.class);
+    }
+
+    public Map<String, Object> restoreSolutionSkillVersion(
+            String agentProfile, long versionId, String tenantId, String actorId) {
+        return detailClient.post()
+                .uri("/internal/agent/profiles/{agentProfile}/skills/versions/{versionId}/restore",
+                        agentProfile, versionId)
+                .header("x-inloe-tenant", tenantId)
+                .header("x-inloe-creator", actorId)
+                .body(Map.of())
+                .retrieve()
+                .body(Map.class);
+    }
+
+    public Map<String, Object> solutionSkillUsage(String agentProfile, String tenantId) {
+        return detailClient.get()
+                .uri("/internal/agent/profiles/{agentProfile}/skills/usage", agentProfile)
+                .header("x-inloe-tenant", tenantId)
+                .retrieve()
+                .body(Map.class);
+    }
+
     public Map<String, Object> createTask(ApiDtos.CreateTaskRequest request, String tenantId, String createdBy) {
         return createTask(request, tenantId, createdBy, null);
     }

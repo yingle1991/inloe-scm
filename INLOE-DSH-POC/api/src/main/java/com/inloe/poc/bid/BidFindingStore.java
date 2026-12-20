@@ -21,6 +21,10 @@ public class BidFindingStore {
 
     public static final Map<String, String> VERDICT_LABELS = BidConstants.VERDICT_LABELS;
 
+    public static final List<String> SEVERITIES = BidConstants.SEVERITIES;
+
+    public static final Map<String, String> SEVERITY_LABELS = BidConstants.SEVERITY_LABELS;
+
     public static final List<String> EVIDENCE_LEVELS = BidConstants.EVIDENCE_LEVELS;
 
     public static final List<String> REVIEW_STATUSES = BidConstants.FINDING_STATUS;
@@ -50,6 +54,14 @@ public class BidFindingStore {
         if (!level.isEmpty() && !EVIDENCE_LEVELS.contains(level)) {
             throw new IllegalArgumentException("非法证据等级：" + level + "（应为 " + String.join("/", EVIDENCE_LEVELS) + "）");
         }
+        String severity = blank(item.get("severity")) ? "MEDIUM" : str(item.get("severity")).trim().toUpperCase();
+        if (!SEVERITIES.contains(severity)) {
+            throw new IllegalArgumentException("非法严重度：" + severity + "（应为 " + String.join("/", SEVERITIES) + "）");
+        }
+        String suggestion = str(item.get("suggestion")).strip();
+        if (suggestion.length() > 1024) {
+            suggestion = suggestion.substring(0, 1024);
+        }
         BigDecimal confidence = confidence(item.get("confidence"));
         String status = blank(item.get("status")) ? "open" : str(item.get("status"));
 
@@ -58,12 +70,13 @@ public class BidFindingStore {
                 """
                 INSERT INTO bid_finding
                   (finding_id, tenant_id, project_id, document_id, clause_id, check_code, subject, verdict,
-                   level, confidence, evidence, method, rule_ref, limitation, source_hash, chain_id,
-                   status, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP(3), CURRENT_TIMESTAMP(3))
+                   severity, suggestion, level, confidence, evidence, method, rule_ref, limitation,
+                   source_hash, chain_id, status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP(3), CURRENT_TIMESTAMP(3))
                 """,
                 findingId, tenantId, projectId, item.get("documentId"), item.get("clauseId"),
-                item.get("checkCode"), item.get("subject"), verdict, level.isEmpty() ? null : level,
+                item.get("checkCode"), item.get("subject"), verdict, severity,
+                suggestion.isEmpty() ? null : suggestion, level.isEmpty() ? null : level,
                 confidence, evidence.isEmpty() ? null : evidence, item.get("method"),
                 item.get("ruleRef"), item.get("limitation"), item.get("sourceHash"),
                 item.get("chainId"), status);
@@ -105,8 +118,8 @@ public class BidFindingStore {
     public Optional<Map<String, Object>> find(String tenantId, String projectId, String findingId) {
         return jdbc.queryForList(
                 "SELECT finding_id, document_id, clause_id, check_code, subject, verdict, level, confidence,"
-                        + " evidence, method, rule_ref, limitation, source_hash, chain_id, reviewer,"
-                        + " review_note, reviewed_at, status, created_at, updated_at"
+                        + " severity, suggestion, evidence, method, rule_ref, limitation, source_hash,"
+                        + " chain_id, reviewer, review_note, reviewed_at, status, created_at, updated_at"
                         + " FROM bid_finding WHERE tenant_id = ? AND project_id = ? AND finding_id = ?",
                 tenantId, projectId, findingId).stream().findFirst().map(BidFindingStore::map);
     }
@@ -115,8 +128,8 @@ public class BidFindingStore {
             String documentId, int limit) {
         StringBuilder sql = new StringBuilder(
                 "SELECT finding_id, document_id, clause_id, check_code, subject, verdict, level, confidence,"
-                        + " evidence, method, rule_ref, limitation, source_hash, chain_id, reviewer,"
-                        + " review_note, reviewed_at, status, created_at, updated_at"
+                        + " severity, suggestion, evidence, method, rule_ref, limitation, source_hash,"
+                        + " chain_id, reviewer, review_note, reviewed_at, status, created_at, updated_at"
                         + " FROM bid_finding WHERE tenant_id = ? AND project_id = ?");
         List<Object> args = new ArrayList<>();
         args.add(tenantId);
@@ -214,8 +227,21 @@ public class BidFindingStore {
         for (String s : REVIEW_STATUSES) {
             byStatus.add(Map.of("status", s, "count", statuses.getOrDefault(s, 0)));
         }
+        Map<String, Integer> severityGot = new LinkedHashMap<>();
+        for (Map<String, Object> row : jdbc.queryForList(
+                "SELECT severity, COUNT(*) AS n FROM bid_finding WHERE tenant_id = ? AND project_id = ?"
+                        + " GROUP BY severity",
+                tenantId, projectId)) {
+            severityGot.put((String) row.get("severity"), ((Number) row.get("n")).intValue());
+        }
+        List<Map<String, Object>> bySeverity = new ArrayList<>();
+        for (String sev : SEVERITIES) {
+            bySeverity.add(Map.of("severity", sev, "label", SEVERITY_LABELS.get(sev),
+                    "count", severityGot.getOrDefault(sev, 0)));
+        }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("byVerdict", byVerdict);
+        result.put("bySeverity", bySeverity);
         result.put("total", total);
         result.put("scoredTotal", total - na);
         result.put("excludedNotApplicable", na);
@@ -284,6 +310,10 @@ public class BidFindingStore {
         item.put("verdict", row.get("verdict"));
         item.put("verdictLabel", VERDICT_LABELS.getOrDefault(String.valueOf(row.get("verdict")),
                 String.valueOf(row.get("verdict"))));
+        String severity = row.get("severity") == null ? "MEDIUM" : String.valueOf(row.get("severity"));
+        item.put("severity", severity);
+        item.put("severityLabel", SEVERITY_LABELS.getOrDefault(severity, severity));
+        item.put("suggestion", row.get("suggestion"));
         item.put("level", row.get("level"));
         item.put("confidence", row.get("confidence"));
         item.put("evidence", row.get("evidence"));

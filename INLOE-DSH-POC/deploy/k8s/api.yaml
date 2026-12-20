@@ -34,6 +34,12 @@ data:
   INLOE_OBJECT_STORAGE_REGION: us-east-1
   INLOE_OBJECT_STORAGE_BUCKET: inloe-staging
   INLOE_OBJECT_STORAGE_PATH_STYLE: "true"
+  # 千帆知识库 OpenAPI（按环境填写；AK/SK 由 inloe-api-secrets 的可选键注入）
+  INLOE_QIANFAN_KB_BASE_URL: ""
+  INLOE_QIANFAN_PROJECT_ID: ""
+  INLOE_QIANFAN_RERANK_MODEL: ""
+  INLOE_QIANFAN_KNOWLEDGEBASE_IDS: ""
+  INLOE_QIANFAN_KB_TIMEOUT_SECONDS: "20"
   JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError
 ---
 apiVersion: apps/v1
@@ -127,6 +133,26 @@ spec:
                 secretKeyRef:
                   name: inloe-api-secrets
                   key: approver-password
+                  optional: true
+            # 千帆知识库 OpenAPI 凭据（可选）；未配置时知识库接口返回 QIANFAN_KB_UNAVAILABLE
+            - name: INLOE_QIANFAN_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: inloe-api-secrets
+                  key: qianfan-access-key
+                  optional: true
+            - name: INLOE_QIANFAN_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: inloe-api-secrets
+                  key: qianfan-secret-key
+                  optional: true
+            # 主机侧 HR 只读桥接令牌（EvoOntology 语义层 + hr-talent + hr-db-reader）
+            - name: INLOE_HR_BRIDGE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: inloe-api-secrets
+                  key: hr-bridge-token
                   optional: true
           startupProbe:
             httpGet:

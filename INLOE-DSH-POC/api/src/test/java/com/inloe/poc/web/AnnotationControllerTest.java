@@ -33,7 +33,7 @@ class AnnotationControllerTest {
         assertThatThrownBy(() -> controller.list(null, null, null, null, null, submitter))
                 .isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(() -> controller.create(
-                new AnnotationDtos.CreateProfileRequest("清单", "ENTERPRISE", null, null), submitter))
+                new AnnotationDtos.CreateProfileRequest("清单", "ENTERPRISE", null, null, null, null), submitter))
                 .isInstanceOf(AccessDeniedException.class);
     }
 
@@ -101,6 +101,47 @@ class AnnotationControllerTest {
 
         assertThatThrownBy(() -> controller.clearDefault("ann_1", user("APPROVER")))
                 .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    void projectBindingRoutesRequireRolesAndAudit() {
+        PilotUserPrincipal admin = user("ADMIN");
+        when(store.getProjectBinding("tenant_001", "project_001"))
+                .thenReturn(Map.of("projectId", "project_001", "profileId", "ann_1"));
+        when(store.setProjectBinding("tenant_001", "project_001", "ann_1", "usr_admin"))
+                .thenReturn(Map.of("projectId", "project_001", "profileId", "ann_1"));
+        when(store.clearProjectBinding("tenant_001", "project_001"))
+                .thenReturn(Map.of("projectId", "project_001"));
+
+        assertThat(controller.projectBinding("project_001", user("APPROVER")))
+                .containsEntry("profileId", "ann_1");
+        assertThat(controller.setProjectBinding("project_001",
+                new AnnotationDtos.ProjectBindingRequest("ann_1"), admin))
+                .containsEntry("profileId", "ann_1");
+        assertThat(controller.clearProjectBinding("project_001", admin))
+                .containsEntry("projectId", "project_001");
+
+        verify(persistence).recordAudit(eq("tenant_001"), eq("usr_admin"), eq("HUMAN"),
+                eq("ANNOTATION_PROJECT_BINDING_SET"), eq("project_001"), any());
+        verify(persistence).recordAudit(eq("tenant_001"), eq("usr_admin"), eq("HUMAN"),
+                eq("ANNOTATION_PROJECT_BINDING_CLEARED"), eq("project_001"), any());
+        assertThatThrownBy(() -> controller.setProjectBinding("project_001",
+                new AnnotationDtos.ProjectBindingRequest("ann_1"), user("APPROVER")))
+                .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    void createPassesAmountRangeToStore() {
+        PilotUserPrincipal admin = user("ADMIN");
+        when(store.create("tenant_001", "usr_admin", "中额清单", "ENTERPRISE", null, null,
+                new java.math.BigDecimal("500000"), new java.math.BigDecimal("2000000")))
+                .thenReturn(Map.of("profileId", "ann_2", "minAmount", 500000, "maxAmount", 2000000));
+
+        Map<String, Object> created = controller.create(new AnnotationDtos.CreateProfileRequest(
+                "中额清单", "ENTERPRISE", null, null,
+                new java.math.BigDecimal("500000"), new java.math.BigDecimal("2000000")), admin).getBody();
+
+        assertThat(created).containsEntry("profileId", "ann_2");
     }
 
     private PilotUserPrincipal user(String role) {

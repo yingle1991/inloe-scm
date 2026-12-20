@@ -140,6 +140,32 @@ class EventDescriptionsTest {
     }
 
     @Test
+    void translatesModelFallbackAndUpstreamRetry() {
+        assertEquals("上游重试",
+                EventDescriptions.label("AGENT_STEP_STARTED", Map.of("step", "upstream-retry")));
+        String upstream = EventDescriptions.detail("AGENT_STEP_STARTED", Map.of(
+                "step", "upstream-retry", "retry", 1, "maxRetries", 1, "delayMs", 500,
+                "provider", "baidu", "model", "qwen38-27b",
+                "reason", "模型服务上游流式异常，DSH 自动重试",
+                "error", "terminated: other side closed (UND_ERR_SOCKET)"));
+        assertTrue(upstream.contains("模型服务上游流式异常，DSH 自动重试"));
+        assertTrue(upstream.contains("第 1/1 次"));
+        assertTrue(upstream.contains("500ms 后续跑"));
+        assertTrue(upstream.contains("baidu/qwen38-27b"));
+        assertTrue(upstream.contains("UND_ERR_SOCKET"));
+
+        assertEquals("切换备用模型",
+                EventDescriptions.label("AGENT_STEP_STARTED", Map.of("step", "fallback")));
+        String fallback = EventDescriptions.detail("AGENT_STEP_STARTED", Map.of(
+                "step", "fallback",
+                "from", Map.of("provider", "baidu", "model", "qwen38-27b"),
+                "to", Map.of("provider", "backup-route", "model", "backup-model"),
+                "error", "terminated: other side closed (UND_ERR_SOCKET)"));
+        assertTrue(fallback.contains("baidu/qwen38-27b → backup-route/backup-model"));
+        assertTrue(fallback.contains("UND_ERR_SOCKET"));
+    }
+
+    @Test
     void buildsViewFromRecord() {
         TaskEventRecord record = new TaskEventRecord("evt_1", 3, "TOOL_CALL_STARTED",
                 Map.of("toolName", "inloe_project_query", "toolLevel", "T1"),

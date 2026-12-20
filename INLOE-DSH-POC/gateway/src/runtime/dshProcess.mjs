@@ -13,6 +13,7 @@
 import { spawn } from 'node:child_process';
 import { ownerEnv } from './orphanReaper.mjs';
 import { extractTokenUsage } from '../metrics.mjs';
+import { skillNameFromToolCall } from './toolCallMeta.mjs';
 import { bidToolLevel } from '../../../plugins/inloe-demo-plugin/src/bid-catalog.mjs';
 
 const EVENT_MAP = {
@@ -74,6 +75,10 @@ export class DshProcess {
     this.lastAssistantText = null;
     this.turnError = null;
     this.toolStarts = new Map();
+    // 网关切换备用模型前判断主进程是否已产生实际副作用/待审批
+    this.toolCallCount = 0;
+    this.approvalRequestCount = 0;
+    this.llmRetryCount = 0;
     this.exited = null;
     this.exitInfo = null;
     this.resolveExit = null;
@@ -217,6 +222,21 @@ export class DshProcess {
     }
     this.sessionId = sessionId;
     this.closed = false;
+    return sessionId;
+  }
+
+  /** 备用模型进程恢复同一持久化会话：保留已有对话/工具结果，修复被中断的轮次后再续跑。 */
+  async resumeSession(sessionId, timeoutMs = 30000) {
+    if (this.closed) {
+      throw Object.assign(new Error(`会话已中止：${sessionId}`), {
+        code: cancelCode(this.terminating || 'cancelled'),
+      });
+    }
+    if (this.sessionId && this.sessionId !== sessionId) {
+      throw Object.assign(new Error(`DSH 进程已绑定会话 ${this.sessionId}`), { code: 'GW_DSH_PROCESS_BUSY' });
+    }
+    this.sessionId = sessionId;
+    await this.#request('session/resume', { sessionId }, timeoutMs);
     return sessionId;
   }
 
@@ -409,6 +429,7 @@ export class DshProcess {
         this.#safeWrite({ jsonrpc: '2.0', id: frame.id, result: { outcome: 'cancelled' } });
         return;
       }
+      this.approvalRequestCount += 1;
       const reason = frame.params?.reason ?? frame.params?.description ?? '';
       const tool = frame.params?.toolName ?? frame.params?.tool ?? 'unknown';
       Promise.resolve(this.ctx?.awaitApproval?.({ tool, level: 'T3', reason }))
@@ -457,14 +478,43 @@ export class DshProcess {
       if (evt.type === 'turn/end' && evt.data?.reason?.kind === 'error') {
         this.turnError = evt.data.reason.error?.message ?? 'DSH 轮次异常结束';
       }
+      if (evt.type === 'llm/retry') {
+        const retry = evt.data?.retry ?? null;
+        const failure = evt.data?.failure;
+        const message = typeof failure === 'string'
+          ? failure
+          : failure?.message ?? failure?.code ?? '模型服务上游临时失败';
+        this.llmRetryCount += 1;
+        this.ctx?.emit?.('AGENT_STEP_STARTED', {
+          step: 'upstream-retry',
+          retry,
+          maxRetries: evt.data?.maxRetries ?? null,
+          delayMs: evt.data?.delayMs ?? null,
+          reason: '模型服务上游流式异常，DSH 自动重试',
+          error: String(message).slice(0, 300),
+          mode: evt.data?.mode ?? null,
+          policyKey: evt.data?.policyKey ?? null,
+          model: this.model,
+          provider: this.provider,
+        });
+        return;
+      }
+      if (evt.type === 'llm/retry-started') {
+        if (process.env.DSH_DEBUG_EVENTS === '1') {
+          process.stderr.write(`[dsh:retry-started] retry=${evt.data?.retry ?? '-'} turn=${evt.data?.turn ?? '-'} step=${evt.data?.step ?? '-'}\n`);
+        }
+        return;
+      }
       if (evt.type === 'tool/call') {
         const name = evt.data?.name ?? 'unknown';
         const callId = evt.data?.callId ?? null;
+        const calledSkill = skillNameFromToolCall(name, evt.data?.arguments);
+        this.toolCallCount += 1;
         if (this.ctx?.task) this.ctx.task.toolCallCount = (this.ctx.task.toolCallCount ?? 0) + 1;
         this.ctx?.countToolCall?.().catch((err) => {
           process.stderr.write(`[dsh:tool-count] ${err.code ?? err.message}\n`);
         });
-        if (callId) this.toolStarts.set(callId, { name, at: evt.time ?? Date.now() });
+        if (callId) this.toolStarts.set(callId, { name, at: evt.time ?? Date.now(), skillName: calledSkill });
         if (this.currentTurn != null) {
           this.turnToolCalls.set(this.currentTurn, (this.turnToolCalls.get(this.currentTurn) ?? 0) + 1);
         }
@@ -483,6 +533,11 @@ export class DshProcess {
         const started = callId ? this.toolStarts.get(callId) : null;
         if (callId) this.toolStarts.delete(callId);
         const ok = evt.data?.message?.isError !== true;
+        if (ok && started?.skillName) {
+          this.ctx?.recordSkillUsage?.({ skillName: started.skillName }).catch((err) => {
+            process.stderr.write(`[dsh:skill-usage] ${err.code ?? err.message}\n`);
+          });
+        }
         this.ctx?.emit?.('TOOL_CALL_ENDED', {
           toolName: started?.name ?? 'unknown',
           toolLevel: toolLevel(started?.name),

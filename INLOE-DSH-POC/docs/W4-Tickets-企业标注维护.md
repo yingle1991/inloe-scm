@@ -39,7 +39,7 @@
 | W4-A3 | 网关清单注入、逐条命中回填与覆盖计算；契约 v1.1 可选字段；提示词 v5 | Gateway | 3pd | P0 | A1 |
 | W4-A4 | 管理端“企业标注”页面（清单列表、条目编辑、版本、导入导出、启用范围） | inloe-web | 3pd | P1 | A2；仓库与负责人待定 |
 | W4-A5 | 准确率评测联动：按清单覆盖率出指标，替代条数对比 | QA/脚本 | 1.5pd | P1 | A3 |
-| W4-A6 | 询价清单按价格区间适用规则（不按品类；区间边界、优先级、金额口径） | 产品/Java | 1.5pd | P2（待办） | A2 |
+| W4-A6 | 询价清单按价格区间适用规则（不按品类；区间边界、优先级、金额口径） | 产品/Java | 1.5pd | P2（已交付 2026-12-20） | A2 |
 
 合计 14pd。
 
@@ -52,7 +52,7 @@
 | W4-A3 | 已交付 | 网关 `checklist.mjs` 入参校验；提示词 `bid-review/v5` 注入条目；结果 `tender-analysis/v1.1` 增 `checklist`（findings/覆盖率/阈值 0.9/needsManualReview）；Java `TaskService` 按“显式/默认”解析快照并防伪造。测试：`checklist.test.mjs` 4 项、`bid-review-prompt.test.mjs` 4 项（含 113 条完整注入）、覆盖率用例 3 项、OpenAPI 漂移 9 项。端到端：45K 招标文件 + 113 条清单，抢救修复后 COMPLETED，判定率 99.1%（112/113） |
 | W4-A4 | 已实现（本地仓库，待提交） | `inloe-web` 仓库（2026-12-06 获取）新建 Vue 3 + Vite + Element Plus 管理端：登录、清单列表/新建/复制/导入、条目编辑与排序、启用停用、发布（企业直发/集团送审）、版本快照/恢复/审核、默认清单、导出 CSV/MD、覆盖率看板入口；后端补 `POST /api/auth/login`（JSON 登录，复用锁定与审计）与 `POST/DELETE /api/annotations/{profileId}/default`。API 全链路 18 项通过（经 Vite 代理）；前端构建通过 |
 | W4-A5 | 已交付 | `scripts/coverage-report.mjs`：归一化结果直取或原始结果按快照归一化，输出判定率/命中率/未命中 Top 与逐份 CSV；`gateway/test/coverage-report.test.mjs` 4 项通过；真实 7 份结果（113 条清单）实测判定率 85.1%、4/7 份无未判定条目，口径见 `docs/准确率基线-说明.md` §7 |
-| W4-A6 | 待办 | 询价按价格区间适用规则 |
+| W4-A6 | 已实现（本地仓库，待迁移/部署） | 按 D1 推荐档落地：金额口径取最高限价 > 预算 > 报价合计（元，不含税）；profile 增 `min_amount/max_amount`，区间左闭右开，可配置 5 档 `<50 万 / 50–200 万 / 200–1000 万 / 1000–5000 万 / ≥5000 万`；解析优先级“显式指定 > 项目绑定 > 企业区间清单 > 租户默认”。迁移 `db/migrations/20261230_annotation_amount_scope.sql` 新增两列与项目绑定表 `bid_annotation_project_binding`；API 增 `GET/PUT/DELETE /api/annotations/project-bindings/{projectId}` 与金额字段；任务 `Context` 增 `budgetAmount/controlPrice/quoteAmount`。A4 管理端补金额区间录入/展示（万元）。验证：Java `AnnotationStoreResolveTest` 5、`AnnotationControllerTest` 7、`TaskServiceAmountTest` 1 通过；OpenAPI 漂移 9/9；inloe-web `npm run build` 通过。待用户确认后执行 DB 迁移并部署 API/前端 |
 
 端到端验证（mock 网关 + 本地 MySQL）：创建 ENTERPRISE 清单 3 条 → 设为租户默认 → 发布 v1 → 提交任务 → `bid_task` 记录 `checklist_profile_id/version` → 审批通过 → 结果 `checklist.total=3, unjudged=3, needsManualReview=true`（mock 不产出 findings）；CSV/Markdown 导出可再次导入。
 

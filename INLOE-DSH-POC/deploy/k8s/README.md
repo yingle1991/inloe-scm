@@ -50,6 +50,8 @@ DOCKERFILE
 
 > 网关镜像必须包含 dshWatchdogMain 的 PID-1 修复。容器里网关自身是 PID 1，旧版看门狗会把 `ppid===1` 当成父进程已死，DSH 子进程登记后约 1s 被 SIGKILL，任务以 `GW_DSH_PROCESS_EXITED` 失败。
 
+> 本地 Docker Desktop Kubernetes（arm64）实测直接运行 `node:24-slim` 基础镜像会报 `exec /bin/sh: exec format error`（即使镜像在 Docker 引擎中可运行）。变通做法：先用上面的 `Dockerfile.gateway-dsh` 构建镜像，再以 `eclipse-temurin:17-jre`（Ubuntu）为基础镜像复制 `/usr/local/bin/node`、`/usr/local/lib/node_modules`、`/opt/dsh`、`/app`，并保留原 ENV/WORKDIR/CMD/HEALTHCHECK；本次已验证该方式构建的 `inloe-gateway:k8s-kb3` Ready 且 `/internal/agent/profiles` 返回 25 个数字员工。其他集群可直接使用 `Dockerfile.gateway-dsh` 产物。
+
 ## 三、创建 Secret（口令不进仓库）
 
 ```bash
@@ -67,7 +69,9 @@ kubectl -n inloe create secret generic inloe-minio-secrets \
 kubectl -n inloe create secret generic inloe-api-secrets \
   --from-literal=admin-password='***' \
   --from-literal=submitter-password='***' \
-  --from-literal=approver-password='***'
+  --from-literal=approver-password='***' \
+  --from-literal=qianfan-access-key='***' \
+  --from-literal=qianfan-secret-key='***'
 ```
 
 - `inloe-secret-key` 是模型服务商 API Key 的加密密钥，API 与网关必须一致；首次设置后不可更换。
@@ -77,6 +81,12 @@ kubectl -n inloe create secret generic inloe-api-secrets \
     --type merge -p '{"stringData":{"internal-token-secret":"***"}}'
   ```
 - 模型 Key 也可以在前端「模型服务商」页面录入（加密存库），此时 `deepseek-api-key` 可不配。
+- 千帆知识库 AK/SK 只放 `inloe-api-secrets` 的 `qianfan-access-key` / `qianfan-secret-key`，不写入 ConfigMap、镜像或仓库；已有 Secret 可补键：
+  ```bash
+  kubectl -n inloe patch secret inloe-api-secrets \
+    --type merge -p '{"stringData":{"qianfan-access-key":"***","qianfan-secret-key":"***"}}'
+  ```
+- 千帆非敏感配置放在 `inloe-api-config`（`INLOE_QIANFAN_KB_BASE_URL`、`INLOE_QIANFAN_PROJECT_ID`、`INLOE_QIANFAN_RERANK_MODEL`、`INLOE_QIANFAN_KNOWLEDGEBASE_IDS`、`INLOE_QIANFAN_KB_TIMEOUT_SECONDS`）；POC 叠加层见 `deploy/poc/api-env-patch.yaml`，`api.yaml` 已把 `qianfan-access-key` / `qianfan-secret-key` 映射为 `INLOE_QIANFAN_ACCESS_KEY` / `INLOE_QIANFAN_SECRET_KEY`。未配置时 `/api/knowledge-bases` 返回 503 `QIANFAN_KB_UNAVAILABLE`，不影响其他功能。
 - POC 命名空间需用 `-n inloe-poc` 重复创建同一组 Secret。
 
 ## 四、数据库初始化

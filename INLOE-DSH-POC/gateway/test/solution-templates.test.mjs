@@ -1,0 +1,609 @@
+/**
+ * 行业方案数字员工（router_agent solution_templates 迁移）：
+ * 注册、配对、能力目录、提示词、结果信封、mock 全链路与模板完整性。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { tmpdir } from 'node:os';
+import { readFile, rm } from 'node:fs/promises';
+import createGateway from '../src/server.mjs';
+import { MemorySkillStore } from '../src/store/skillStore.mjs';
+import {
+  defaultSkillInstructions,
+  mergeSolutionSkills,
+  renderSolutionSkillDir,
+} from '../src/profiles/solutionSkills.mjs';
+import { MockRuntime } from '../src/runtime/mock.mjs';
+import {
+  AGENT_PROFILES,
+  HR_ALLOWLIST,
+  PROFILE_TOOL_ALLOWLIST,
+  assertTaskProfile,
+  resolveToolAllowlist,
+} from '../src/auth.mjs';
+import {
+  SOLUTION_AGENT_PROFILES,
+  SOLUTION_TASK_PROFILES,
+  buildSolutionPrompt,
+  solutionProfile,
+  validateSolutionEnvelope,
+} from '../src/profiles/solutions.mjs';
+import { request, socketPathFor, cleanupSocket, jsonHeaders } from './uds-client.mjs';
+
+const TENANT = 'tenant_001';
+const LEGAL = 'sol-legal-contract-assistant';
+const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function okEnvelope(taskType) {
+  const profile = solutionProfile(taskType);
+  return {
+    status: 'ok',
+    data: {
+      summary: `${profile.label} 已识别关键事项`,
+      decision: '建议按知识库规则继续核验',
+      next_steps: ['补充必要材料', '匹配知识库规则', '输出处理建议'],
+      risk_notes: [profile.riskBoundary],
+      citations: [profile.knowledgeDocs[0].title],
+    },
+    issues: [],
+  };
+}
+
+class SolutionRuntime {
+  constructor({ result = null } = {}) {
+    this.result = result;
+  }
+
+  async start(ctx) {
+    const payload = this.result ?? okEnvelope(ctx.task.taskType);
+    await ctx.setResult(payload);
+    return { sessionId: `sess_${ctx.task.taskId}` };
+  }
+
+  async invokeTool() {
+    throw new Error('not used');
+  }
+
+  cancel() {}
+}
+
+async function boot(t, tag, runtime = new SolutionRuntime(), skillStore = null) {
+  const sock = socketPathFor(tag);
+  const scopeRoot = path.join(tmpdir(), `inloe-solution-${tag}-${process.pid}-${Math.random().toString(36).slice(2, 6)}`);
+  const server = createGateway({ runtime, scopeRoot, taskTimeoutMs: 60_000, skillStore });
+  await new Promise((r) => server.listen(sock, r));
+  t.after(async () => {
+    server.closeAllConnections?.();
+    server.close();
+    cleanupSocket(sock);
+    await rm(scopeRoot, { recursive: true, force: true });
+  });
+  return { sock, headers: jsonHeaders(TENANT) };
+}
+
+async function waitTerminal(sock, headers, taskId, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  let task = null;
+  while (Date.now() < deadline) {
+    task = (await request({
+      socketPath: sock,
+      path: `/internal/agent/tasks/${taskId}`,
+      headers,
+    })).json;
+    if (task.state === 'COMPLETED' || task.state === 'FAILED') return task;
+    await delay(15);
+  }
+  return task;
+}
+
+function createPayload(taskType, extra = {}) {
+  return {
+    tenantId: TENANT,
+    projectId: 'project_001',
+    taskType,
+    agentProfile: taskType,
+    clientRequestId: `req-sol-${Math.random().toString(36).slice(2)}`,
+    input: { requirements: '请介绍本方案的服务范围和主要风险提醒。' },
+    context: { approvalRequired: false, toolAllowlist: ['inloe_result_submit'] },
+    ...extra,
+  };
+}
+
+test('10 套行业方案模板全部注册为 sol-* 数字员工，仅 HR 方案额外允许 HR 只读工具', () => {
+  assert.equal(SOLUTION_AGENT_PROFILES.length, 10);
+  assert.equal(Object.keys(SOLUTION_TASK_PROFILES).length, 10);
+  const HR = 'sol-hr-employee-service-assistant';
+  for (const profile of SOLUTION_AGENT_PROFILES) {
+    const expected = profile === HR ? ['inloe_result_submit', ...HR_ALLOWLIST] : ['inloe_result_submit'];
+    assert.match(profile, /^sol-[a-z0-9-]+$/);
+    assert.ok(AGENT_PROFILES.includes(profile));
+    assert.deepEqual(resolveToolAllowlist(null, profile), expected);
+    assert.deepEqual(PROFILE_TOOL_ALLOWLIST[profile], expected);
+    assert.equal(assertTaskProfile(profile, profile), true);
+    assert.throws(
+      () => resolveToolAllowlist(['inloe_project_query'], profile),
+      (err) => err.code === 'GW_TOOL_NOT_ALLOWED',
+    );
+    if (profile !== HR) {
+      assert.throws(
+        () => resolveToolAllowlist(['inloe_hr_talent_profile'], profile),
+        (err) => err.code === 'GW_TOOL_NOT_ALLOWED',
+      );
+    }
+    assert.throws(
+      () => assertTaskProfile(profile, 'bid-analysis'),
+      (err) => err.code === 'GW_TASK_PROFILE_MISMATCH',
+    );
+  }
+  assert.equal(HR_ALLOWLIST.length, 8);
+  assert.ok(HR_ALLOWLIST.every((name) => name.startsWith('inloe_hr_')));
+  assert.deepEqual(resolveToolAllowlist(HR_ALLOWLIST, HR), [...HR_ALLOWLIST]);
+  assert.throws(
+    () => resolveToolAllowlist(['inloe_hr_talent_profile'], LEGAL),
+    (err) => err.code === 'GW_TOOL_NOT_ALLOWED',
+  );
+  assert.throws(
+    () => assertTaskProfile(LEGAL, 'sol-hr-employee-service-assistant'),
+    (err) => err.code === 'GW_TASK_PROFILE_MISMATCH',
+  );
+  assert.throws(
+    () => assertTaskProfile('bid-analysis', LEGAL),
+    (err) => err.code === 'GW_TASK_PROFILE_MISMATCH',
+  );
+});
+
+test('每套迁移模板都包含知识库、Skills、工作流与校验用例', () => {
+  for (const taskType of SOLUTION_AGENT_PROFILES) {
+    const profile = solutionProfile(taskType);
+    const expectedDocs = taskType === 'sol-hr-employee-service-assistant' ? 7 : 5;
+    assert.equal(profile.knowledgeDocs.length, expectedDocs, `${taskType} 知识库篇数不对`);
+    assert.ok(profile.knowledgeDocs.every((doc) => doc.content.length > 200 && doc.title));
+    assert.ok(profile.skills.length >= 4, `${taskType} Skills 数量不足`);
+    assert.ok(profile.skills.every((skill) => skill.skillId && skill.name && skill.description));
+    assert.ok(profile.workflow.steps.length >= 5, `${taskType} 工作流步骤不足`);
+    assert.ok(profile.workflow.name && profile.workflow.handoffPolicy);
+    assert.ok(profile.validation.must_answer?.length > 0);
+    assert.ok(profile.role && profile.answerStyle && profile.riskBoundary);
+  }
+});
+
+test('内部能力目录返回 10 个行业方案数字员工及方案元数据', async (t) => {
+  const { sock, headers } = await boot(t, 'solution-profiles');
+  const res = await request({ socketPath: sock, path: '/internal/agent/profiles', headers });
+  assert.equal(res.status, 200);
+  const solutions = res.json.profiles.filter((p) => p.family === 'solution');
+  assert.equal(solutions.length, 10);
+  for (const p of solutions) {
+    assert.equal(p.taskType, p.agentProfile);
+    assert.deepEqual(
+      p.toolAllowlist,
+      p.agentProfile === 'sol-hr-employee-service-assistant'
+        ? ['inloe_result_submit', ...HR_ALLOWLIST]
+        : ['inloe_result_submit'],
+    );
+    assert.ok(p.templateId);
+    assert.ok(p.label);
+    assert.ok(p.industry);
+    assert.ok(p.role);
+    assert.ok(p.promptVersion.endsWith('/prompt-v1'));
+    assert.ok(Array.isArray(p.demoQuestions) && p.demoQuestions.length >= 3);
+    assert.ok(Array.isArray(p.skills) && p.skills.length >= 4);
+    assert.ok(p.skills.every((s) => s.skillId && s.dshName && s.name && s.description));
+    assert.ok(p.skills.every((s) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(s.dshName)));
+    assert.ok(p.skills.every((s) => s.enabled === true && s.builtin === true));
+  }
+  const legal = solutions.find((p) => p.agentProfile === LEGAL);
+  assert.equal(legal.templateId, 'legal_contract_assistant');
+  assert.equal(legal.label, '企业法律合同审查助手');
+  const wrongProfile = res.json.profiles.find((p) => p.agentProfile === 'bbmg-bid-outline');
+  assert.equal(wrongProfile.family, 'bbmg');
+});
+
+test('行业方案提示词包含角色、知识库、Skills、工作流、载荷与结果提交工具', () => {
+  const taskId = 'task_solution_prompt_001';
+  const taskType = LEGAL;
+  const payload = '采购合同约定验收后 90 天付款，且未约定逾期付款违约金，有什么风险？';
+  const prompt = buildSolutionPrompt({
+    task: { taskId, taskType, agentProfile: taskType },
+    payloadText: payload,
+  });
+  assert.ok(prompt.includes('企业法律合同审查助手'));
+  assert.ok(prompt.includes('企业合同风险审查顾问'));
+  assert.ok(prompt.includes(`${taskType}/v1`));
+  assert.ok(prompt.includes(`${taskType}/prompt-v1`));
+  assert.ok(prompt.includes(taskId));
+  assert.ok(prompt.includes('inloe_result_submit'));
+  assert.ok(prompt.includes('企业常见合同风险清单'));
+  assert.ok(prompt.includes('签约前应核对营业执照'));
+  assert.ok(prompt.includes('合同风险审查'));
+  assert.ok(prompt.includes('标准工作流'));
+  assert.ok(prompt.includes('next_steps'));
+  assert.ok(prompt.includes('risk_notes'));
+  assert.ok(prompt.includes('可用技能'));
+  assert.ok(prompt.includes('必须结合技能'));
+  assert.ok(prompt.includes('调用 skill 工具加载'));
+  assert.ok(prompt.includes('contract-risk-review'));
+  assert.ok(prompt.includes('clause-explanation'));
+  assert.ok(!prompt.includes('不要调用 skill 工具'));
+  assert.ok(prompt.includes(payload));
+  assert.throws(() => buildSolutionPrompt({ task: { taskType: 'sol-unknown' } }), /未知行业方案/);
+
+  const noSkillsPrompt = buildSolutionPrompt({
+    task: { taskId, taskType, agentProfile: taskType },
+    payloadText: payload,
+    skills: [],
+  });
+  assert.ok(noSkillsPrompt.includes('未启用任何技能'));
+  assert.ok(!noSkillsPrompt.includes('contract-risk-review'));
+});
+
+test('HR 数字员工提示词包含 EvoOntology 语义闭环、HR 只读工具与口径约束', () => {
+  const taskType = 'sol-hr-employee-service-assistant';
+  const profile = solutionProfile(taskType);
+  assert.equal(profile.knowledgeDocs.length, 7);
+  assert.ok(profile.knowledgeDocs.some((doc) => doc.content.includes('EvoOntology HR 语义问答规程')));
+  assert.ok(profile.knowledgeDocs.some((doc) => doc.content.includes('con_job_level_sentinel')));
+  const dshNames = profile.skills.map((s) => s.dshName);
+  for (const name of ['hr-ontology-semantics', 'hr-talent-profile', 'hr-talent-recommend', 'hr-db-query', 'policy-qa']) {
+    assert.ok(dshNames.includes(name), `缺少技能 ${name}`);
+  }
+  const prompt = buildSolutionPrompt({
+    task: { taskId: 'task_hr_prompt', taskType, agentProfile: taskType },
+    payloadText: '财务核算专员适合哪些推荐人选？请说明评分构成。',
+  });
+  for (const name of HR_ALLOWLIST) assert.ok(prompt.includes(name), `提示词缺少工具 ${name}`);
+  assert.ok(prompt.includes('ontology_v1'));
+  assert.ok(prompt.includes('HR_STATUS'));
+  assert.ok(prompt.includes('rel_position_stdjob'));
+  assert.ok(prompt.includes('severity=block'));
+  assert.ok(prompt.includes('inloe_result_submit'));
+});
+
+test('HR 内置技能自定义指令透传并渲染到 SKILL.md', async (t) => {
+  const profile = solutionProfile('sol-hr-employee-service-assistant');
+  const merged = mergeSolutionSkills(profile.skills, []);
+  const root = path.join(tmpdir(), `inloe-hr-skill-render-${process.pid}-${Math.random().toString(36).slice(2, 6)}`);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const active = await renderSolutionSkillDir({ root, skills: merged });
+  assert.equal(active.length, 8);
+  const md = await readFile(path.join(root, 'hr-ontology-semantics', 'SKILL.md'), 'utf8');
+  assert.ok(md.includes('inloe_hr_ontology_resolve'));
+  assert.ok(md.includes('inloe_hr_ontology_browse'));
+  assert.ok(md.includes('rel_position_stdjob'));
+  assert.ok(md.includes('severity=block'));
+  const recommendMd = await readFile(path.join(root, 'hr-talent-recommend', 'SKILL.md'), 'utf8');
+  assert.ok(recommendMd.includes('inloe_hr_talent_recommend'));
+  const dbMd = await readFile(path.join(root, 'hr-db-query', 'SKILL.md'), 'utf8');
+  assert.ok(dbMd.includes('inloe_hr_db_query'));
+  assert.ok(dbMd.includes('HR_STATUS'));
+});
+
+test('Skills 覆盖层合并、SKILL.md 渲染与停用过滤正确', async (t) => {
+  const profile = solutionProfile(LEGAL);
+  const overrides = [
+    {
+      templateId: profile.templateId,
+      skillId: '合同风险审查',
+      dshName: 'contract-risk-review',
+      name: '合同风险审查（增强）',
+      description: '更新后的合同风险检查说明',
+      instructions: '## 维护后的指令\n先核对付款与违约条款。',
+      enabled: true,
+      builtin: true,
+    },
+    {
+      templateId: profile.templateId,
+      skillId: '条款解释',
+      dshName: 'clause-explanation',
+      name: '条款解释 Skill',
+      description: profile.skills.find((s) => s.skillId === '条款解释').description,
+      instructions: '',
+      enabled: false,
+      builtin: true,
+    },
+    {
+      templateId: profile.templateId,
+      skillId: 'custom-evidence-check',
+      dshName: 'custom-evidence-check',
+      name: '证据清单检查',
+      description: '自定义技能说明',
+      instructions: '逐项检查证据材料。',
+      enabled: true,
+      builtin: false,
+    },
+  ];
+  const merged = mergeSolutionSkills(profile.skills, overrides);
+  assert.equal(merged.length, profile.skills.length + 1);
+  const edited = merged.find((s) => s.skillId === '合同风险审查');
+  assert.equal(edited.name, '合同风险审查（增强）');
+  assert.equal(edited.customized, true);
+  assert.equal(edited.instructions, '## 维护后的指令\n先核对付款与违约条款。');
+  assert.equal(merged.find((s) => s.skillId === '条款解释').enabled, false);
+  const custom = merged.find((s) => s.skillId === 'custom-evidence-check');
+  assert.equal(custom.builtin, false);
+  assert.equal(custom.enabled, true);
+
+  const root = path.join(tmpdir(), `inloe-skill-render-${process.pid}-${Math.random().toString(36).slice(2, 6)}`);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const active = await renderSolutionSkillDir({ root, skills: merged });
+  assert.deepEqual(active.map((s) => s.dshName), ['contract-risk-review', 'case-summary', 'legal-drafting', 'custom-evidence-check']);
+  const md = await readFile(path.join(root, 'contract-risk-review', 'SKILL.md'), 'utf8');
+  assert.match(md, /^---\nname: contract-risk-review\ndescription: "更新后的合同风险检查说明"\n---/);
+  assert.ok(md.includes('先核对付款与违约条款'));
+  await assert.rejects(readFile(path.join(root, 'clause-explanation', 'SKILL.md'), 'utf8'), { code: 'ENOENT' });
+  const customMd = await readFile(path.join(root, 'custom-evidence-check', 'SKILL.md'), 'utf8');
+  assert.ok(customMd.includes('逐项检查证据材料'));
+  assert.ok(defaultSkillInstructions(profile.skills[0]).includes('输入要求'));
+});
+
+test('Skill 维护接口：内置不可删、可编辑/停用/恢复默认，自定义可增删且立即反映到目录与提示词', async (t) => {
+  const skillStore = new MemorySkillStore();
+  const { sock, headers } = await boot(t, 'solution-skill-maintenance', new SolutionRuntime(), skillStore);
+  const base = `/internal/agent/profiles/${LEGAL}/skills`;
+
+  const listed = await request({ socketPath: sock, path: base, headers });
+  assert.equal(listed.status, 200);
+  assert.equal(listed.json.templateId, 'legal_contract_assistant');
+  assert.equal(listed.json.skills.length, 4);
+  assert.ok(listed.json.skills.every((s) => s.builtin === true && s.enabled === true));
+
+  const riskId = encodeURIComponent('合同风险审查');
+  const updated = await request({
+    socketPath: sock,
+    method: 'PUT',
+    path: `${base}/${riskId}`,
+    headers: { ...headers, 'x-inloe-creator': 'usr_admin' },
+    body: {
+      name: '合同风险审查（维护版）',
+      description: '维护后的说明',
+      instructions: '先看付款条款。',
+      enabled: true,
+    },
+  });
+  assert.equal(updated.status, 200);
+  assert.equal(updated.json.skill.name, '合同风险审查（维护版）');
+  assert.equal(updated.json.skill.customized, true);
+  assert.equal(updated.json.skill.builtin, true);
+  assert.equal(updated.json.skill.updatedBy, 'usr_admin');
+
+  const disabled = await request({
+    socketPath: sock,
+    method: 'PUT',
+    path: `${base}/${riskId}`,
+    headers,
+    body: { enabled: false },
+  });
+  assert.equal(disabled.status, 200);
+  assert.equal(disabled.json.skill.enabled, false);
+  assert.equal(disabled.json.skill.name, '合同风险审查（维护版）');
+
+  const cannotRenameBuiltin = await request({
+    socketPath: sock,
+    method: 'PUT',
+    path: `${base}/${riskId}`,
+    headers,
+    body: { dshName: 'renamed-skill' },
+  });
+  assert.equal(cannotRenameBuiltin.status, 400);
+  assert.equal(cannotRenameBuiltin.json.error.code, 'GW_SKILL_INVALID');
+
+  const deleteBuiltin = await request({
+    socketPath: sock,
+    method: 'DELETE',
+    path: `${base}/${riskId}`,
+    headers,
+  });
+  assert.equal(deleteBuiltin.status, 400);
+  assert.equal(deleteBuiltin.json.error.code, 'GW_BUILTIN_SKILL_DELETE_FORBIDDEN');
+
+  const created = await request({
+    socketPath: sock,
+    method: 'POST',
+    path: base,
+    headers: { ...headers, 'x-inloe-creator': 'usr_admin' },
+    body: {
+      dshName: 'custom-evidence-check',
+      name: '证据清单检查',
+      description: '检查证据是否齐全',
+      instructions: '逐项列出缺失证据。',
+      enabled: true,
+    },
+  });
+  assert.equal(created.status, 201, created.text);
+  assert.equal(created.json.skill.skillId, 'custom-evidence-check');
+  assert.equal(created.json.skill.builtin, false);
+  assert.equal(created.json.skill.enabled, true);
+  assert.equal(created.json.skills.length, 5);
+
+  const duplicate = await request({
+    socketPath: sock,
+    method: 'POST',
+    path: base,
+    headers,
+    body: { dshName: 'custom-evidence-check', name: '重复', description: '重复' },
+  });
+  assert.equal(duplicate.status, 409);
+  assert.equal(duplicate.json.error.code, 'GW_SKILL_CONFLICT');
+
+  const invalidName = await request({
+    socketPath: sock,
+    method: 'POST',
+    path: base,
+    headers,
+    body: { dshName: '费用归类', name: '非法', description: '非法名称' },
+  });
+  assert.equal(invalidName.status, 400);
+  assert.equal(invalidName.json.error.code, 'GW_SKILL_INVALID');
+
+  // 目录与提示词按租户覆盖层生效（停用的内置技能不注入）
+  const profiles = await request({ socketPath: sock, path: '/internal/agent/profiles', headers });
+  const legalProfile = profiles.json.profiles.find((p) => p.agentProfile === LEGAL);
+  assert.equal(legalProfile.skills.length, 5);
+  assert.equal(legalProfile.skills.find((s) => s.skillId === '合同风险审查').enabled, false);
+  assert.ok(legalProfile.skills.some((s) => s.dshName === 'custom-evidence-check'));
+  const overrides = await skillStore.list(TENANT, 'legal_contract_assistant');
+  const merged = mergeSolutionSkills(solutionProfile(LEGAL).skills, overrides);
+  const prompt = buildSolutionPrompt({
+    task: { taskId: 'task_skill_prompt', taskType: LEGAL, agentProfile: LEGAL },
+    payloadText: '合同怎么审？',
+    skills: merged,
+  });
+  assert.ok(prompt.includes('custom-evidence-check'));
+  assert.ok(!prompt.includes('- contract-risk-review'));
+  assert.ok(prompt.includes('clause-explanation'));
+
+  const reset = await request({
+    socketPath: sock,
+    method: 'POST',
+    path: `${base}/${riskId}/reset`,
+    headers,
+  });
+  assert.equal(reset.status, 200);
+  assert.equal(reset.json.skill.name, '合同风险审查 Skill');
+  assert.equal(reset.json.skill.enabled, true);
+  assert.equal(reset.json.skill.customized, false);
+  assert.equal(reset.json.skill.builtin, true);
+
+  const resetCustom = await request({
+    socketPath: sock,
+    method: 'POST',
+    path: `${base}/custom-evidence-check/reset`,
+    headers,
+  });
+  assert.equal(resetCustom.status, 400);
+  assert.equal(resetCustom.json.error.code, 'GW_SKILL_INVALID');
+
+  const deleted = await request({
+    socketPath: sock,
+    method: 'DELETE',
+    path: `${base}/custom-evidence-check`,
+    headers,
+  });
+  assert.equal(deleted.status, 200);
+  assert.equal(deleted.json.deleted, true);
+  assert.equal(deleted.json.skills.length, 4);
+
+  const unknownProfile = await request({
+    socketPath: sock,
+    path: '/internal/agent/profiles/bid-analysis/skills',
+    headers,
+  });
+  assert.equal(unknownProfile.status, 404);
+  assert.equal(unknownProfile.json.error.code, 'GW_PROFILE_NOT_FOUND');
+});
+
+test('行业方案结果信封校验接受合法结构并拒绝坏结构', () => {
+  for (const taskType of SOLUTION_AGENT_PROFILES) {
+    assert.equal(validateSolutionEnvelope(okEnvelope(taskType)), null);
+  }
+  assert.equal(validateSolutionEnvelope({
+    status: 'uncertain',
+    data: { summary: '资料不足', decision: '请补充材料', next_steps: ['上传合同'], risk_notes: [] },
+    issues: [{ code: 'MISSING_INPUT', message: '缺少合同正文' }],
+  }), null);
+  assert.equal(validateSolutionEnvelope({
+    status: 'error',
+    data: null,
+    issues: [{ code: 'FAILED', message: '模型不可用' }],
+  }), null);
+  assert.match(validateSolutionEnvelope([]), /不是 JSON 对象/);
+  assert.match(validateSolutionEnvelope({ status: 'succeeded', data: {}, issues: [] }), /status 非法/);
+  assert.match(validateSolutionEnvelope({ status: 'ok', data: {}, issues: [] }), /缺少必填字段 summary/);
+  assert.match(
+    validateSolutionEnvelope({ status: 'ok', data: { summary: 's', decision: 'd', next_steps: 'x', risk_notes: [] }, issues: [] }),
+    /next_steps 必须是数组/,
+  );
+  assert.match(
+    validateSolutionEnvelope({ status: 'ok', data: { summary: 's', decision: 'd', next_steps: [1], risk_notes: [] }, issues: [] }),
+    /next_steps 的每一项必须是字符串/,
+  );
+  assert.match(
+    validateSolutionEnvelope({ status: 'ok', data: { summary: 's', decision: 'd', next_steps: [], risk_notes: [], citations: 'x' }, issues: [] }),
+    /citations 必须是字符串数组/,
+  );
+  assert.match(
+    validateSolutionEnvelope({ status: 'ok', data: { summary: 's', decision: 'd', next_steps: [], risk_notes: [] } }),
+    /缺少 issues 数组/,
+  );
+});
+
+test('10 个行业方案任务结果原样落库，不被 tender-analysis 归一化', async (t) => {
+  const { sock, headers } = await boot(t, 'solution-result');
+  for (const taskType of SOLUTION_AGENT_PROFILES) {
+    const expected = okEnvelope(taskType);
+    const created = await request({
+      socketPath: sock,
+      method: 'POST',
+      path: '/internal/agent/tasks',
+      headers,
+      body: createPayload(taskType),
+    });
+    assert.equal(created.status, 202, `${taskType} 建单失败：${created.text}`);
+    const task = await waitTerminal(sock, headers, created.json.taskId);
+    assert.equal(task.state, 'COMPLETED', `${taskType} 状态异常：${task.errorCode}`);
+    assert.deepEqual(task.result, expected);
+    assert.equal(task.result.summary, undefined);
+    assert.equal(task.result.qualifications, undefined);
+  }
+});
+
+test('行业方案结果不符合信封契约时任务失败并给出 GW_RESULT_INVALID', async (t) => {
+  const runtime = new SolutionRuntime({ result: { status: 'ok', data: { summary: '缺字段' }, issues: [] } });
+  const { sock, headers } = await boot(t, 'solution-invalid-result', runtime);
+  const created = await request({
+    socketPath: sock,
+    method: 'POST',
+    path: '/internal/agent/tasks',
+    headers,
+    body: createPayload(LEGAL),
+  });
+  assert.equal(created.status, 202);
+  const task = await waitTerminal(sock, headers, created.json.taskId);
+  assert.equal(task.state, 'FAILED');
+  assert.equal(task.errorCode, 'GW_RESULT_INVALID');
+});
+
+test('行业方案不允许混用其他数字员工或未授权工具', async (t) => {
+  const { sock, headers } = await boot(t, 'solution-reject');
+  const mismatched = await request({
+    socketPath: sock,
+    method: 'POST',
+    path: '/internal/agent/tasks',
+    headers,
+    body: createPayload(LEGAL, { agentProfile: 'sol-hr-employee-service-assistant' }),
+  });
+  assert.equal(mismatched.status, 400);
+  assert.equal(mismatched.json.error.code, 'GW_TASK_PROFILE_MISMATCH');
+
+  const badTool = await request({
+    socketPath: sock,
+    method: 'POST',
+    path: '/internal/agent/tasks',
+    headers,
+    body: createPayload(LEGAL, {
+      context: { approvalRequired: false, toolAllowlist: ['inloe_project_query'] },
+    }),
+  });
+  assert.equal(badTool.status, 400);
+  assert.equal(badTool.json.error.code, 'GW_TOOL_NOT_ALLOWED');
+});
+
+test('10 个行业方案任务在网关 mock 运行时下链路可通', async (t) => {
+  const { sock, headers } = await boot(t, 'solution-mock', new MockRuntime({ stepDelayMs: 5 }));
+  for (const taskType of SOLUTION_AGENT_PROFILES) {
+    const created = await request({
+      socketPath: sock,
+      method: 'POST',
+      path: '/internal/agent/tasks',
+      headers,
+      body: createPayload(taskType),
+    });
+    assert.equal(created.status, 202, `${taskType} 建单失败：${created.text}`);
+    const task = await waitTerminal(sock, headers, created.json.taskId);
+    assert.equal(task.state, 'COMPLETED', `${taskType} 状态异常：${task.errorCode}`);
+    assert.equal(task.result.status, 'ok');
+    assert.equal(validateSolutionEnvelope(task.result), null, `${taskType} mock 结果不合契约`);
+    assert.match(task.result.data.summary, /本地 mock/);
+  }
+});

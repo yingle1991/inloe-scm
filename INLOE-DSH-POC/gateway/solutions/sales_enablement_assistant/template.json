@@ -1,0 +1,31 @@
+{
+  "template_id": "sales_enablement_assistant",
+  "name": "销售作战助手",
+  "industry": "销售 / ToB 增长 / 渠道",
+  "difficulty": "低",
+  "recommended_for": [
+    "销售团队",
+    "销售主管",
+    "ToB 企业",
+    "渠道团队"
+  ],
+  "includes": [
+    "知识库",
+    "智能体",
+    "Skills",
+    "推荐问题",
+    "演示脚本",
+    "工作流"
+  ],
+  "demo_questions": [
+    "客户嫌价格贵怎么回复？",
+    "帮我写一段微信销售话术。",
+    "我们产品和竞品有什么区别？",
+    "给制造业客户怎么介绍方案？",
+    "帮我生成一份客户跟进纪要。",
+    "如何判断客户是否值得重点跟进？"
+  ],
+  "install_minutes": 3,
+  "version": "1.0.0",
+  "data_policy": "内部业务样例，仅用于功能验证与联调。"
+}

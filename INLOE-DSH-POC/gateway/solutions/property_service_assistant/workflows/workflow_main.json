@@ -1,0 +1,44 @@
+{
+  "workflow_id": "wf_property_service_assistant",
+  "name": "物业服务助手标准工作流",
+  "description": "用于演示物业 / 园区服务 / 地产客服场景的端到端处理过程。",
+  "steps": [
+    {
+      "order": 1,
+      "name": "用户提交物业事项",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 2,
+      "name": "判断报修/投诉/缴费/装修类型",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 3,
+      "name": "采集房号和联系方式",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 4,
+      "name": "生成工单",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 5,
+      "name": "判断是否紧急",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 6,
+      "name": "输出处理时限和跟进方式",
+      "type": "task",
+      "expected_output": "结构化结果"
+    }
+  ],
+  "handoff_policy": "遇到专业风险、高投诉、高金额、信息不足或知识库无依据时转人工。"
+}

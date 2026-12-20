@@ -3,6 +3,7 @@ package com.inloe.poc.annotation;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -91,11 +92,12 @@ public class AnnotationStore {
 
     @Transactional
     public Map<String, Object> create(String tenantId, String actor, String name, String scope,
-            String description, String copyFromId) {
+            String description, String copyFromId, BigDecimal minAmount, BigDecimal maxAmount) {
+        validateRange(minAmount, maxAmount);
         String id = newId("ann");
         jdbc.update("INSERT INTO bid_annotation_profile (profile_id, tenant_id, name, scope_level,"
-                        + " description, created_by) VALUES (?, ?, ?, ?, ?, ?)",
-                id, tenantId, name.trim(), scope, description, actor);
+                        + " description, min_amount, max_amount, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                id, tenantId, name.trim(), scope, description, minAmount, maxAmount, actor);
         if (copyFromId != null && !copyFromId.isBlank()) {
             requireProfile(tenantId, copyFromId, false);
             jdbc.update("INSERT INTO bid_annotation_item (item_id, profile_id, group_name, clause_ref,"
@@ -111,11 +113,28 @@ public class AnnotationStore {
     @Transactional
     public Map<String, Object> updateMeta(String tenantId, String profileId, String name,
             String description, String status) {
+        return updateMeta(tenantId, profileId, name, description, status, null, null, false);
+    }
+
+    /** PUT 元信息时同时更新金额区间；min/max 均空表示清除区间，status 接口不改区间。 */
+    @Transactional
+    public Map<String, Object> updateMeta(String tenantId, String profileId, String name,
+            String description, String status, BigDecimal minAmount, BigDecimal maxAmount,
+            boolean updateRange) {
         requireProfile(tenantId, profileId, false);
-        jdbc.update("UPDATE bid_annotation_profile SET name = COALESCE(?, name),"
-                        + " description = COALESCE(?, description), status = COALESCE(?, status),"
-                        + " updated_at = CURRENT_TIMESTAMP(3) WHERE profile_id = ?",
-                blankToNull(name), description, status, profileId);
+        if (updateRange) {
+            validateRange(minAmount, maxAmount);
+            jdbc.update("UPDATE bid_annotation_profile SET name = COALESCE(?, name),"
+                            + " description = COALESCE(?, description), status = COALESCE(?, status),"
+                            + " min_amount = ?, max_amount = ?,"
+                            + " updated_at = CURRENT_TIMESTAMP(3) WHERE profile_id = ?",
+                    blankToNull(name), description, status, minAmount, maxAmount, profileId);
+        } else {
+            jdbc.update("UPDATE bid_annotation_profile SET name = COALESCE(?, name),"
+                            + " description = COALESCE(?, description), status = COALESCE(?, status),"
+                            + " updated_at = CURRENT_TIMESTAMP(3) WHERE profile_id = ?",
+                    blankToNull(name), description, status, profileId);
+        }
         return get(tenantId, profileId);
     }
 
@@ -282,16 +301,33 @@ public class AnnotationStore {
         return result;
     }
 
-    /** 任务创建时解析清单快照：显式 profile 优先，否则取租户默认模板；无已发布版本返回 null。 */
-    public Map<String, Object> resolveForTask(String tenantId, String profileId, Integer versionNo) {
-        Map<String, Object> profile = profileId != null && !profileId.isBlank()
-                ? jdbc.query("SELECT * FROM bid_annotation_profile WHERE profile_id = ?"
-                                + " AND tenant_id = ? AND status = 'ACTIVE'",
-                        (rs, i) -> profileRow(rs), profileId, tenantId).stream().findFirst().orElse(null)
-                : jdbc.query("SELECT * FROM bid_annotation_profile WHERE tenant_id = ?"
-                                + " AND status = 'ACTIVE' AND is_default = 1"
-                                + " ORDER BY updated_at DESC LIMIT 1",
-                        (rs, i) -> profileRow(rs), tenantId).stream().findFirst().orElse(null);
+    /**
+     * 任务创建时解析清单快照，优先级：显式 profileId > 项目指定 > 企业金额区间 > 租户默认。
+     * 显式指定但不可用时返回 null（保持原有失败关闭语义）；区间按左闭右开匹配，金额为空跳过区间层。
+     */
+    public Map<String, Object> resolveForTask(String tenantId, String projectId, String profileId,
+            Integer versionNo, BigDecimal amount) {
+        String matchedBy;
+        Map<String, Object> profile;
+        if (profileId != null && !profileId.isBlank()) {
+            matchedBy = "EXPLICIT";
+            profile = findExplicitProfile(tenantId, profileId);
+            if (profile == null) {
+                return null;
+            }
+        } else {
+            profile = projectId == null || projectId.isBlank()
+                    ? null : findProjectBindingProfile(tenantId, projectId);
+            matchedBy = "PROJECT";
+            if (profile == null && amount != null) {
+                profile = findRangeProfile(tenantId, amount);
+                matchedBy = "ENTERPRISE_RANGE";
+            }
+            if (profile == null) {
+                profile = findDefaultProfile(tenantId);
+                matchedBy = "DEFAULT";
+            }
+        }
         if (profile == null) {
             return null;
         }
@@ -308,8 +344,114 @@ public class AnnotationStore {
         Map<String, Object> snapshot = new LinkedHashMap<>();
         snapshot.put("profileId", resolvedId);
         snapshot.put("version", version.get("version"));
+        snapshot.put("matchedBy", matchedBy);
         snapshot.put("items", readSnapshot(String.valueOf(version.get("versionId"))));
         return snapshot;
+    }
+
+    private Map<String, Object> findExplicitProfile(String tenantId, String profileId) {
+        return jdbc.query("SELECT * FROM bid_annotation_profile WHERE profile_id = ?"
+                        + " AND tenant_id = ? AND status = 'ACTIVE'",
+                (rs, i) -> profileRow(rs), profileId, tenantId).stream().findFirst().orElse(null);
+    }
+
+    private Map<String, Object> findProjectBindingProfile(String tenantId, String projectId) {
+        return jdbc.query("SELECT p.* FROM bid_annotation_project_binding b"
+                        + " JOIN bid_annotation_profile p ON p.profile_id = b.profile_id"
+                        + " AND p.tenant_id = b.tenant_id"
+                        + " WHERE b.tenant_id = ? AND b.project_id = ? AND p.status = 'ACTIVE'",
+                (rs, i) -> profileRow(rs), tenantId, projectId).stream().findFirst().orElse(null);
+    }
+
+    private Map<String, Object> findRangeProfile(String tenantId, BigDecimal amount) {
+        return jdbc.query("SELECT * FROM bid_annotation_profile WHERE tenant_id = ?"
+                        + " AND status = 'ACTIVE' AND scope_level = 'ENTERPRISE'"
+                        + " AND current_version_id IS NOT NULL"
+                        + " AND (min_amount IS NOT NULL OR max_amount IS NOT NULL)"
+                        + " AND (min_amount IS NULL OR min_amount <= ?)"
+                        + " AND (max_amount IS NULL OR max_amount > ?)"
+                        + " ORDER BY updated_at DESC, profile_id LIMIT 1",
+                (rs, i) -> profileRow(rs), tenantId, amount, amount).stream().findFirst().orElse(null);
+    }
+
+    private Map<String, Object> findDefaultProfile(String tenantId) {
+        return jdbc.query("SELECT * FROM bid_annotation_profile WHERE tenant_id = ?"
+                        + " AND status = 'ACTIVE' AND is_default = 1"
+                        + " ORDER BY updated_at DESC LIMIT 1",
+                (rs, i) -> profileRow(rs), tenantId).stream().findFirst().orElse(null);
+    }
+
+    @Transactional
+    public Map<String, Object> setProjectBinding(String tenantId, String projectId, String profileId,
+            String actor) {
+        Map<String, Object> profile = requireProfile(tenantId, profileId, false);
+        if (!"ACTIVE".equals(profile.get("status"))) {
+            throw AnnotationException.conflict("只有启用状态的清单可绑定项目");
+        }
+        if (profile.get("currentVersionId") == null) {
+            throw AnnotationException.conflict("清单尚未发布，不能绑定项目");
+        }
+        jdbc.update("INSERT INTO bid_annotation_project_binding"
+                        + " (tenant_id, project_id, profile_id, created_by) VALUES (?, ?, ?, ?)"
+                        + " ON DUPLICATE KEY UPDATE profile_id = VALUES(profile_id),"
+                        + " updated_at = CURRENT_TIMESTAMP(3)",
+                tenantId, projectId, profileId, actor);
+        return getProjectBinding(tenantId, projectId);
+    }
+
+    public Map<String, Object> getProjectBinding(String tenantId, String projectId) {
+        Map<String, Object> binding = jdbc.query(
+                "SELECT b.project_id, b.profile_id, b.updated_at, p.name AS profile_name"
+                        + " FROM bid_annotation_project_binding b"
+                        + " JOIN bid_annotation_profile p ON p.profile_id = b.profile_id"
+                        + " AND p.tenant_id = b.tenant_id"
+                        + " WHERE b.tenant_id = ? AND b.project_id = ?",
+                (rs, i) -> {
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.put("projectId", rs.getString("project_id"));
+                    row.put("profileId", rs.getString("profile_id"));
+                    row.put("profileName", rs.getString("profile_name"));
+                    row.put("updatedAt", rs.getTimestamp("updated_at"));
+                    return row;
+                }, tenantId, projectId).stream().findFirst().orElse(null);
+        if (binding != null) {
+            return binding;
+        }
+        Map<String, Object> empty = new LinkedHashMap<>();
+        empty.put("projectId", projectId);
+        empty.put("profileId", null);
+        empty.put("profileName", null);
+        empty.put("updatedAt", null);
+        return empty;
+    }
+
+    @Transactional
+    public Map<String, Object> clearProjectBinding(String tenantId, String projectId) {
+        jdbc.update("DELETE FROM bid_annotation_project_binding WHERE tenant_id = ? AND project_id = ?",
+                tenantId, projectId);
+        return getProjectBinding(tenantId, projectId);
+    }
+
+    static boolean amountInRange(BigDecimal amount, BigDecimal minAmount, BigDecimal maxAmount) {
+        if (amount == null) {
+            return false;
+        }
+        if (minAmount != null && amount.compareTo(minAmount) < 0) {
+            return false;
+        }
+        return maxAmount == null || amount.compareTo(maxAmount) < 0;
+    }
+
+    private static void validateRange(BigDecimal minAmount, BigDecimal maxAmount) {
+        if (minAmount != null && minAmount.signum() < 0) {
+            throw AnnotationException.badRequest("最低金额不能为负数");
+        }
+        if (maxAmount != null && maxAmount.signum() < 0) {
+            throw AnnotationException.badRequest("最高金额不能为负数");
+        }
+        if (minAmount != null && maxAmount != null && maxAmount.compareTo(minAmount) <= 0) {
+            throw AnnotationException.badRequest("最高金额必须大于最低金额");
+        }
     }
 
     private Map<String, Object> requireVersion(String tenantId, String profileId, Integer versionNo) {
@@ -346,8 +488,8 @@ public class AnnotationStore {
 
     @Transactional
     public Map<String, Object> createWithItems(String tenantId, String actor, String name,
-            String scope, String content, String format) {
-        Map<String, Object> created = create(tenantId, actor, name, scope, null, null);
+            String scope, String content, String format, BigDecimal minAmount, BigDecimal maxAmount) {
+        Map<String, Object> created = create(tenantId, actor, name, scope, null, null, minAmount, maxAmount);
         replaceItems(tenantId, created.get("profileId").toString(), parse(content, format));
         return detail(tenantId, created.get("profileId").toString());
     }
@@ -393,6 +535,8 @@ public class AnnotationStore {
         row.put("description", rs.getString("description"));
         row.put("status", rs.getString("status"));
         row.put("isDefault", rs.getBoolean("is_default"));
+        row.put("minAmount", rs.getBigDecimal("min_amount"));
+        row.put("maxAmount", rs.getBigDecimal("max_amount"));
         row.put("currentVersionId", rs.getString("current_version_id"));
         row.put("createdBy", rs.getString("created_by"));
         row.put("createdAt", rs.getTimestamp("created_at"));

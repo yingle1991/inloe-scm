@@ -1,0 +1,44 @@
+{
+  "workflow_id": "wf_education_course_consultant_assistant",
+  "name": "教育培训课程顾问助手标准工作流",
+  "description": "用于演示教育 / 培训 / 课程咨询场景的端到端处理过程。",
+  "steps": [
+    {
+      "order": 1,
+      "name": "采集学员基础和目标",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 2,
+      "name": "匹配课程类型",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 3,
+      "name": "生成学习计划",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 4,
+      "name": "说明报名规则",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 5,
+      "name": "提示学习效果边界",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 6,
+      "name": "输出下一步咨询动作",
+      "type": "task",
+      "expected_output": "结构化结果"
+    }
+  ],
+  "handoff_policy": "遇到专业风险、高投诉、高金额、信息不足或知识库无依据时转人工。"
+}

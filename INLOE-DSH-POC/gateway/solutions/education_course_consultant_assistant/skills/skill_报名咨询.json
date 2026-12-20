@@ -1,0 +1,63 @@
+{
+  "skill_id": "报名咨询",
+  "dsh_name": "enrollment-consult",
+  "name": "报名咨询 Skill",
+  "description": "面向教育 / 培训 / 课程咨询场景的报名咨询能力。",
+  "input_schema": {
+    "type": "object",
+    "required": [
+      "user_request",
+      "context"
+    ],
+    "properties": {
+      "user_request": {
+        "type": "string",
+        "description": "用户原始诉求"
+      },
+      "context": {
+        "type": "string",
+        "description": "业务背景、材料摘要或订单/合同/员工信息"
+      }
+    }
+  },
+  "output_schema": {
+    "type": "object",
+    "properties": {
+      "summary": {
+        "type": "string"
+      },
+      "decision": {
+        "type": "string"
+      },
+      "next_steps": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "risk_notes": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "example_input": {
+    "user_request": "这个课程适合零基础吗？",
+    "context": "用户提供了业务材料，需要根据知识库给出判断。"
+  },
+  "example_output": {
+    "summary": "已识别关键事项",
+    "decision": "建议按模板规则继续核验",
+    "next_steps": [
+      "补充必要材料",
+      "匹配知识库规则",
+      "输出处理建议"
+    ],
+    "risk_notes": [
+      "我提供课程介绍和学习规划建议，学习效果受基础、投入时间和执行情况影响，不承诺考试或升学结果。"
+    ]
+  },
+  "failure_message": "输入信息不足，无法完成判断。请补充业务背景、材料或关键字段。"
+}

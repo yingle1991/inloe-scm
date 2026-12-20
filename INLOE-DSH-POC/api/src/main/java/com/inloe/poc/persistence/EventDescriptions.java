@@ -43,8 +43,14 @@ public final class EventDescriptions {
             if ("retry".equals(step)) {
                 return "自动重试";
             }
+            if ("upstream-retry".equals(step)) {
+                return "上游重试";
+            }
             if ("salvage".equals(step)) {
                 return "结果修复";
+            }
+            if ("fallback".equals(step)) {
+                return "切换备用模型";
             }
             if ("session.status".equals(step)) {
                 return "会话状态";
@@ -177,8 +183,14 @@ public final class EventDescriptions {
         if ("retry".equals(step)) {
             return retryDetail(p);
         }
+        if ("upstream-retry".equals(step)) {
+            return retryDetail(p);
+        }
         if ("salvage".equals(step)) {
             return salvageDetail(p);
+        }
+        if ("fallback".equals(step)) {
+            return fallbackDetail(p);
         }
         if (p.get("data") instanceof Map<?, ?> data && data.get("turn") != null) {
             String turn = "第 " + str(data.get("turn")) + " 轮推理开始";
@@ -230,6 +242,33 @@ public final class EventDescriptions {
             sb.append(" · ").append(model);
         }
         return sb.toString();
+    }
+
+    private static String fallbackDetail(Map<String, Object> p) {
+        String from = pairLabel(p.get("from"));
+        String to = pairLabel(p.get("to"));
+        StringBuilder sb = new StringBuilder("主模型上游异常，切换备用模型续跑");
+        if (!from.isEmpty() || !to.isEmpty()) {
+            sb.append(" · ").append(from.isEmpty() ? "主模型" : from)
+                    .append(" → ").append(to.isEmpty() ? "备用模型" : to);
+        }
+        String error = shortText(str(p.get("error")), 120);
+        if (!error.isEmpty()) {
+            sb.append(" · 原因：").append(error);
+        }
+        return sb.toString();
+    }
+
+    private static String pairLabel(Object value) {
+        if (!(value instanceof Map<?, ?> map)) {
+            return "";
+        }
+        String provider = str(map.get("provider"));
+        String model = str(map.get("model"));
+        if (provider.isEmpty()) {
+            return model;
+        }
+        return model.isEmpty() ? provider : provider + "/" + model;
     }
 
     private static String stepEnded(Map<String, Object> p) {

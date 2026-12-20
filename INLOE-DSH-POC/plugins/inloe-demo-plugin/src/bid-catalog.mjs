@@ -1,5 +1,5 @@
 /**
- * 招采域工具目录（B5）：DSH Agent 只加载白名单内的 Java 后端工具。
+ * Java 内部工具目录（B5 + 千帆知识库 + 视频知识）：DSH Agent 只加载白名单内的 Java 后端工具。
  * 等级沿用 Java BidToolLevel：T1 只读、T2/T3 本地写入、T4 导出产物。
  * 网关侧审批只分两级：T1 直通，其余统一 T3 人工审批。
  */
@@ -125,19 +125,166 @@ const TOOLS = [
   },
 ]
 
+/** 千帆知识库内部工具（T1 只读）：复用 /internal/bid/tools 内部通道与任务令牌。 */
+const KB_TOOLS = [
+  {
+    name: 'inloe_kb_list',
+    level: 'T1',
+    title: '知识库列表',
+    description: '列出千帆知识库（ID、名称、描述、创建时间），用于确认可检索的知识库 ID。只读。',
+    params: 'projectId/pageNo（默认 1）/pageSize（1..100，默认 10）可选',
+  },
+  {
+    name: 'inloe_kb_query',
+    level: 'T1',
+    title: '知识库检索',
+    description: '按问题/关键词检索千帆知识库切片（RAG），返回来源文档、切片内容、位置与相关度分数。只读。',
+    params: 'query 必填；knowledgebaseIds（英文逗号分隔）/type（hybrid 默认|semantic|fulltext）/top（1..10，默认 6）/skip（默认 0）可选',
+  },
+]
+
+/** 视频知识内部工具（T1 只读）：视频资产列表、详情、带时间点检索与多模态问答。 */
+const VIDEO_TOOLS = [
+  {
+    name: 'inloe_video_list',
+    level: 'T1',
+    title: '视频知识列表',
+    description: '列出当前租户可见的视频资产（标题、分类、标签、时长、解析状态与最近作业进度）。只读。',
+    params: 'query/category（meeting|training|presentation|other）/status（UPLOADING|QUEUED|PROCESSING|READY|FAILED）/limit（1..100，默认 20）可选',
+  },
+  {
+    name: 'inloe_video_get',
+    level: 'T1',
+    title: '视频资产详情',
+    description: '按 assetId 获取视频详情：解析结论（摘要、章节、决议、行动项、知识点、测验）、带时间戳转写、关键帧 OCR/画面理解与知识切片。只读。',
+    params: 'assetId 必填',
+  },
+  {
+    name: 'inloe_video_search',
+    level: 'T1',
+    title: '视频知识检索',
+    description: '在可见视频的切片、转写片段与关键帧 OCR/画面理解中检索，返回 assetId、引用片段与起止时间点（startMs/endMs/startTime）。只读。',
+    params: 'query 必填；assetId/limit（1..50，默认 12）可选',
+  },
+  {
+    name: 'inloe_video_qa',
+    level: 'T1',
+    title: '视频知识问答',
+    description: '针对某个视频提问，融合视频切片/转写/关键帧与千帆知识库 RAG 作答，返回回答、引用证据与视频时间点。只读。',
+    params: 'query 必填；assetId 必填；topK（1..12，默认 6）/useQianfan（默认 true）可选',
+  },
+]
+
+/** 招采本体本地工具（T1 只读）：DSH 插件直接读取 gateway/ontology 下的本体 JSON，不经过 Java 代理。 */
+const ONTOLOGY_TOOLS = [
+  {
+    name: 'inloe_ontology_query',
+    level: 'T1',
+    title: '招采本体检索',
+    description: '查询招采领域本体中的术语定义、指标口径、业务约束、数据映射、关系与证据，统一口径后再调用数仓/知识库/项目工具取证。只读。',
+    params: 'query 必填（概念/指标/字段/规则关键词，<=200 字）；type（all 默认|term|mapping|constraint|relation|evidence）；limit（1..20，默认 5）可选',
+  },
+]
+
+/** HR 员工服务数字员工专属工具（T1 只读）：经 Java 代理访问主机 hr-bridge（EvoOntology HR 语义层 + HR 只读库），不进入 bid-ask/bid-review 白名单。 */
+const HR_TOOLS = [
+  {
+    name: 'inloe_hr_ontology_browse',
+    level: 'T1',
+    title: 'HR本体语义浏览',
+    description: '按关键词浏览 EvoOntology HR 语义层中的术语/映射/关系/约束，用于发现短概念或别名；不支持全量枚举，每次最多 6 条。只读。',
+    params: 'query 必填（业务概念关键词<=200字）；kind（term 默认|mapping|relation|constraint|all）；limit（1..6，默认 6）可选',
+  },
+  {
+    name: 'inloe_hr_ontology_resolve',
+    level: 'T1',
+    title: 'HR本体语义解析',
+    description: '把 HR 业务概念解析为术语、表列映射、关系、约束与证据；多个概念用逗号/顿号分隔，单次最多处理前 5 个。只读。',
+    params: 'mentions 必填（多个概念用逗号/顿号分隔）；context 可选（消歧上下文<=500字）',
+  },
+  {
+    name: 'inloe_hr_talent_profile',
+    level: 'T1',
+    title: 'HR人才画像',
+    description: '按姓名或工号生成员工人才画像/全景档案（任职、岗位、教育、职称、技能、绩效、九宫格、H/B/D、R/S 分层等）。只读。',
+    params: 'key 必填（姓名或工号）；kind（tech|mgmt|campus）可选',
+  },
+  {
+    name: 'inloe_hr_talent_recommend',
+    level: 'T1',
+    title: 'HR岗位人才推荐',
+    description: '按岗位名称/标准岗位/岗位编码推荐人选，输出综合评分与五步评分构成；评分口径和数据缺口须结合本体约束说明。只读。',
+    params: 'keyword 必填；top（1..20，默认 10）/minWorkYears（0..60）/maxWorkYears（0..60）/pool（50..1000，默认 300）可选',
+  },
+  {
+    name: 'inloe_hr_talent_reserve',
+    level: 'T1',
+    title: 'HR岗位人才储备',
+    description: '按岗位关键词输出后备梯队 R/S 分层、健康度与候选依据。只读。',
+    params: 'keyword 必填；top（1..20，默认 10）可选',
+  },
+  {
+    name: 'inloe_hr_db_tables',
+    level: 'T1',
+    title: 'HR数据库表清单',
+    description: '按表名模式列出 HR92GP6 只读库中的表（默认 PS_DC_INT_AI% 推送表，最多 200 张）。只读。',
+    params: 'pattern 可选（表名 LIKE 模式，仅字母/数字/下划线/%）',
+  },
+  {
+    name: 'inloe_hr_db_describe',
+    level: 'T1',
+    title: 'HR数据表结构',
+    description: '查看 HR92GP6 指定表的列名、类型、长度与可空；写只读 SQL 前先核对字段。只读。',
+    params: 'table 必填（表名，如 PS_DC_INT_AI_PER_Z）',
+  },
+  {
+    name: 'inloe_hr_db_query',
+    level: 'T1',
+    title: 'HR数据库只读查询',
+    description: '对 HR92GP6 只读库执行单条 SELECT/WITH SQL（禁止写操作/多语句/FETCH，默认最多 200 行）。必须先经本体语义解析确定表列口径。只读。',
+    params: 'sql 必填（单条只读 SQL<=4000字）；maxRows（1..200，默认 200）可选',
+  },
+]
+
 export const BID_DOMAIN_TOOLS = Object.freeze(TOOLS.map((tool) => Object.freeze(tool)))
 export const BID_DOMAIN_ALLOWLIST = Object.freeze(BID_DOMAIN_TOOLS.map((tool) => tool.name))
-/** 招采文件域编排员工：登记/解析/归口/索引/评判/导出，不含数仓工具。 */
-export const BID_REVIEW_ALLOWLIST = Object.freeze(
-  BID_DOMAIN_TOOLS.filter((tool) => !tool.name.startsWith('inloe_data_')).map((tool) => tool.name),
+export const KNOWLEDGE_BASE_TOOLS = Object.freeze(KB_TOOLS.map((tool) => Object.freeze(tool)))
+export const KB_ALLOWLIST = Object.freeze(KNOWLEDGE_BASE_TOOLS.map((tool) => tool.name))
+export const VIDEO_KNOWLEDGE_TOOLS = Object.freeze(VIDEO_TOOLS.map((tool) => Object.freeze(tool)))
+export const VIDEO_ALLOWLIST = Object.freeze(VIDEO_KNOWLEDGE_TOOLS.map((tool) => tool.name))
+export const INLOE_TOOLS = Object.freeze([
+  ...BID_DOMAIN_TOOLS,
+  ...KNOWLEDGE_BASE_TOOLS,
+  ...VIDEO_KNOWLEDGE_TOOLS,
+])
+export const PROCUREMENT_ONTOLOGY_TOOLS = Object.freeze(ONTOLOGY_TOOLS.map((tool) => Object.freeze(tool)))
+export const PROCUREMENT_ONTOLOGY_ALLOWLIST = Object.freeze(
+  PROCUREMENT_ONTOLOGY_TOOLS.map((tool) => tool.name),
 )
-export const BID_TOOL_LEVELS = Object.freeze(
+export const HR_ONTOLOGY_TOOLS = Object.freeze(HR_TOOLS.map((tool) => Object.freeze(tool)))
+export const HR_ALLOWLIST = Object.freeze(HR_ONTOLOGY_TOOLS.map((tool) => tool.name))
+const BID_DOMAIN_LEVELS = Object.freeze(
   Object.fromEntries(BID_DOMAIN_TOOLS.map((tool) => [tool.name, tool.level])),
 )
-/** 问数数字员工：只读（T1）项目数据 + 招采数仓，共 10 个。 */
-export const BID_ASK_ALLOWLIST = Object.freeze(
-  BID_DOMAIN_TOOLS.filter((tool) => tool.level === 'T1').map((tool) => tool.name),
+export const INLOE_TOOL_LEVELS = Object.freeze(
+  Object.fromEntries(
+    [...INLOE_TOOLS, ...PROCUREMENT_ONTOLOGY_TOOLS, ...HR_ONTOLOGY_TOOLS]
+      .map((tool) => [tool.name, tool.level]),
+  ),
 )
+/** 兼容旧引用：包含招采域、数仓、千帆知识库、视频知识与招采本体全部工具等级。 */
+export const BID_TOOL_LEVELS = INLOE_TOOL_LEVELS
+/** 招采文件域编排员工：登记/解析/归口/索引/评判/导出 + 千帆知识库与视频知识检索，不含数仓工具。 */
+export const BID_REVIEW_ALLOWLIST = Object.freeze(
+  INLOE_TOOLS
+    .filter((tool) => !tool.name.startsWith('inloe_data_'))
+    .map((tool) => tool.name),
+)
+/** 问数数字员工：只读（T1）项目数据 + 招采数仓 + 千帆知识库 + 视频知识 + 招采本体，共 17 个。 */
+export const BID_ASK_ALLOWLIST = Object.freeze([
+  ...INLOE_TOOLS.filter((tool) => tool.level === 'T1').map((tool) => tool.name),
+  ...PROCUREMENT_ONTOLOGY_ALLOWLIST,
+])
 export const LEGACY_TOOL_ALLOWLIST = Object.freeze([
   'inloe_project_query',
   'inloe_document_parse',
@@ -145,13 +292,21 @@ export const LEGACY_TOOL_ALLOWLIST = Object.freeze([
 ])
 
 export function isBidDomainTool(name) {
-  return Object.hasOwn(BID_TOOL_LEVELS, name)
+  return Object.hasOwn(BID_DOMAIN_LEVELS, name)
+}
+
+export function isInloeTool(name) {
+  return Object.hasOwn(INLOE_TOOL_LEVELS, name)
+}
+
+export function inloeToolLevel(name) {
+  return INLOE_TOOL_LEVELS[name] ?? null
 }
 
 export function bidToolLevel(name) {
-  return BID_TOOL_LEVELS[name] ?? null
+  return INLOE_TOOL_LEVELS[name] ?? null
 }
 
 export function bidTool(name) {
-  return BID_DOMAIN_TOOLS.find((tool) => tool.name === name) ?? null
+  return [...INLOE_TOOLS, ...ONTOLOGY_TOOLS, ...HR_TOOLS].find((tool) => tool.name === name) ?? null
 }

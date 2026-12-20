@@ -1,0 +1,31 @@
+{
+  "template_id": "medical_in_hospital_service_assistant",
+  "name": "医疗院内服务助手",
+  "industry": "医疗 / 院内服务 / 导诊",
+  "difficulty": "中",
+  "recommended_for": [
+    "医院",
+    "体检中心",
+    "科室运营",
+    "导诊服务台"
+  ],
+  "includes": [
+    "知识库",
+    "智能体",
+    "Skills",
+    "推荐问题",
+    "演示脚本",
+    "工作流"
+  ],
+  "demo_questions": [
+    "初诊患者怎么挂号？",
+    "住院需要准备哪些材料？",
+    "检验报告多久出来？",
+    "医保报销需要哪些资料？",
+    "体检前一天需要注意什么？",
+    "门诊退费怎么办理？"
+  ],
+  "install_minutes": 3,
+  "version": "1.0.0",
+  "data_policy": "内部业务样例，仅用于功能验证与联调。"
+}

@@ -7,3 +7,22 @@ data:
   # POC 独立桶，不与 staging 共用
   INLOE_OBJECT_STORAGE_BUCKET: inloe-poc-results
   INLOE_OBJECT_STORAGE_PUBLIC_ENDPOINT: https://files-poc.example.com
+  # 千帆知识库 OpenAPI（POC 已联调环境；AK/SK 由 inloe-api-secrets 注入）
+  # Pod 直连内网 10.0.53.71:8847 会被中断，经宿主机 TCP 转发 18084→8847 访问（仍为 8847 网关）
+  INLOE_QIANFAN_KB_BASE_URL: "http://host.docker.internal:18084"
+  INLOE_QIANFAN_PROJECT_ID: "proj-yk5xau4gpor5y921"
+  INLOE_QIANFAN_RERANK_MODEL: "lzw-vl-rerank-2b"
+  INLOE_QIANFAN_KNOWLEDGEBASE_IDS: "83c56e86-7007-4ca4-a84d-22810ed78e7d"
+  INLOE_QIANFAN_KB_TIMEOUT_SECONDS: "20"
+  # 视频解析模块：真实 ffmpeg/faster-whisper/xiaoe OCR 能力服务（宿主机 tools/video-provider，端口 18100）
+  INLOE_VIDEO_ENABLED: "true"
+  INLOE_VIDEO_PROVIDER_MODE: "auto"
+  INLOE_VIDEO_ASR_URL: "http://host.docker.internal:18100/asr"
+  INLOE_VIDEO_OCR_URL: "http://host.docker.internal:18100/ocr"
+  INLOE_VIDEO_FFMPEG_PATH: "ffmpeg"
+  INLOE_VIDEO_FFPROBE_PATH: "ffprobe"
+  INLOE_VIDEO_LLM_ENABLED: "true"
+  INLOE_VIDEO_KEYFRAME_INTERVAL_SECONDS: "8"
+  # HR 数字员工：主机侧 HR 只读桥接（127.0.0.1:18710，经 host.docker.internal 访问；令牌由 inloe-api-secrets/hr-bridge-token 注入）
+  INLOE_HR_BRIDGE_URL: "http://host.docker.internal:18710"
+  INLOE_HR_BRIDGE_TIMEOUT_SECONDS: "55"

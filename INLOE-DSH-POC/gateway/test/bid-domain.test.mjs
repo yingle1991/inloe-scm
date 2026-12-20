@@ -24,7 +24,7 @@ import { request, socketPathFor, cleanupSocket, jsonHeaders } from './uds-client
 const TENANT = 'tenant_001';
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
-test('白名单：bid-domain-review 默认 12 个 Java 工具，且不能混入 legacy 工具', () => {
+test('白名单：bid-domain-review 默认 18 个 Java 工具，且不能混入 legacy 工具', () => {
   assert.ok(AGENT_PROFILES.includes('bid-domain-review'));
   assert.deepEqual(resolveToolAllowlist(null, 'bid-domain-review'), [...BID_REVIEW_ALLOWLIST]);
   assert.deepEqual(
@@ -91,7 +91,7 @@ test('内部令牌：与 Java 同格式，角色按白名单最高等级决定',
   );
 });
 
-test('域提示词：列全 12 个工具且不混入 legacy 结果提交', () => {
+test('域提示词：列全 18 个工具且不混入 legacy 结果提交', () => {
   const prompt = buildBidDomainReviewPrompt({
     task: { taskId: 'task_1', taskType: 'bid-domain-review', projectId: 'project_001' },
     fileIds: ['file_a.txt'],

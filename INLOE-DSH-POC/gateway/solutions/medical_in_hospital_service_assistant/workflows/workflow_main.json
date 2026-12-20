@@ -1,0 +1,44 @@
+{
+  "workflow_id": "wf_medical_in_hospital_service_assistant",
+  "name": "医疗院内服务助手标准工作流",
+  "description": "用于演示医疗 / 院内服务 / 导诊场景的端到端处理过程。",
+  "steps": [
+    {
+      "order": 1,
+      "name": "用户描述就诊事项",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 2,
+      "name": "判断门诊/住院/体检/医保类型",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 3,
+      "name": "检索院内流程",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 4,
+      "name": "生成材料清单",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 5,
+      "name": "提醒非诊疗边界",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 6,
+      "name": "必要时引导人工窗口",
+      "type": "task",
+      "expected_output": "结构化结果"
+    }
+  ],
+  "handoff_policy": "遇到专业风险、高投诉、高金额、信息不足或知识库无依据时转人工。"
+}

@@ -19,7 +19,7 @@ import org.springframework.stereotype.Service;
 
 /**
  * 项目文件上传：服务端写对象存储 → 登记 bid_document → 立即解析文本块。
- * 与任务看板的“提交招标文件”不同，这里不创建分析任务，专供招采工作台登记招标/补遗/澄清/投标/报价文件。
+ * 与任务看板的“提交招标文件”不同，这里不创建分析任务，专供招标工作台登记招标/补遗/澄清/投标/报价文件。
  */
 @Service
 public class BidUploadService {

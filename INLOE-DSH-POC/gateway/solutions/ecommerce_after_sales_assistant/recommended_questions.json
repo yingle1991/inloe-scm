@@ -1,0 +1,34 @@
+[
+  {
+    "question": "商品支持七天无理由退货吗？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "收到商品破损怎么办？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "物流显示签收但客户没收到怎么办？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "客户投诉态度很差怎么回复？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "怎么申请换货？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "售后维修需要多久？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "客户要求仅退款怎么处理？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "投诉什么时候需要转人工？",
+    "source_type": "template_recommended"
+  }
+]

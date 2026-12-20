@@ -209,10 +209,21 @@ public class BidReviewService {
         for (BidDocumentView d : usable) {
             docNames.put(d.documentId(), d.filename());
         }
-        List<Map<String, Object>> items = BidResponseJudge.checkBidder(baseline, evidence, docNames, clean);
-        int removed = findings.resetFindings(tenantId, projectId, "A05", clean, !keepReviewed);
-        findings.addFindings(tenantId, projectId, items);
+        List<Map<String, Object>> items = BidPrecheckPolicy.enrichClauseFindings(
+                BidResponseJudge.checkBidder(baseline, evidence, docNames, clean), baseline);
+        List<Map<String, Object>> docIssues = BidPrecheckPolicy.documentAvailabilityFindings(pool, clean);
+        List<Map<String, Object>> allItems = new ArrayList<>(items);
+        allItems.addAll(docIssues);
+        int removed = findings.resetFindings(tenantId, projectId, BidPrecheckPolicy.CHECK_CLAUSE_RESPONSE,
+                clean, !keepReviewed);
+        removed += findings.resetFindings(tenantId, projectId, BidPrecheckPolicy.CHECK_DOC_AVAILABILITY,
+                clean, !keepReviewed);
+        findings.addFindings(tenantId, projectId, allItems);
 
+        Map<String, Map<String, Object>> clauseMap = new LinkedHashMap<>();
+        for (Map<String, Object> clause : baseline) {
+            clauseMap.put(String.valueOf(clause.get("clauseId")), clause);
+        }
         Map<String, Integer> counts = new LinkedHashMap<>();
         for (Map<String, Object> item : items) {
             counts.merge((String) item.get("verdict"), 1, Integer::sum);
@@ -226,16 +237,30 @@ public class BidReviewService {
         for (String v : List.of("supported", "violated", "suspect", "insufficient")) {
             scored += counts.getOrDefault(v, 0);
         }
+        List<Map<String, Object>> bySeverity = BidPrecheckPolicy.bySeverity(allItems);
 
         List<Map<String, Object>> risk = new ArrayList<>();
-        for (Map<String, Object> item : items) {
-            String verdict = (String) item.get("verdict");
-            if (("violated".equals(verdict) || "suspect".equals(verdict)) && risk.size() < 20) {
+        List<Map<String, Object>> ordered = new ArrayList<>(allItems);
+        ordered.sort(java.util.Comparator.comparingInt(
+                item -> severityRank(str(item.get("severity")))));
+        for (Map<String, Object> item : ordered) {
+            String verdict = str(item.get("verdict"));
+            if (BidPrecheckPolicy.isIssue(verdict) && risk.size() < 20) {
+                Map<String, Object> clause = clauseMap.get(str(item.get("clauseId")));
                 Map<String, Object> row = new LinkedHashMap<>();
+                row.put("checkCode", item.get("checkCode"));
                 row.put("clauseId", item.get("clauseId"));
+                row.put("documentId", item.get("documentId"));
+                row.put("clauseTitle", clause == null ? null : clause.get("title"));
+                row.put("category", item.get("category"));
+                row.put("categoryLabel", BidConstants.CATEGORY_LABELS.getOrDefault(
+                        str(item.get("category")), str(item.get("category"))));
+                row.put("severity", item.get("severity"));
+                row.put("severityLabel", BidPrecheckPolicy.severityLabel(str(item.get("severity"))));
                 row.put("verdict", verdict);
                 row.put("verdictLabel", BidConstants.VERDICT_LABELS.get(verdict));
-                row.put("evidence", cut((String) item.get("evidence"), RISK_EVIDENCE_CUT));
+                row.put("evidence", cut(str(item.get("evidence")), RISK_EVIDENCE_CUT));
+                row.put("suggestion", item.get("suggestion"));
                 risk.add(row);
             }
         }
@@ -256,12 +281,14 @@ public class BidReviewService {
         result.put("evidenceBlocks", evidence.size());
         result.put("clausesChecked", items.size());
         result.put("byVerdict", byVerdict);
+        result.put("bySeverity", bySeverity);
         result.put("scored", scored);
         result.put("removedPrevious", removed);
+        result.put("documentIssues", docIssues.size());
         result.put("riskItems", risk);
-        result.put("method", BidResponseJudge.METHOD);
-        result.put("hint", "结论已按投标人写入 finding（check_code=A05）；「证据不足待确认」占多数"
-                + "是文本层口径的正常结果，需人工按目录核对扫描件与另册附件");
+        result.put("method", BidResponseJudge.METHOD + "；严重度按归口类别映射，附修改建议");
+        result.put("hint", "结论已按投标人写入统一 finding（check_code=A05/P01，含严重度与修改建议）；"
+                + "「证据不足待确认」占多数是文本层口径的正常结果，需人工按目录核对扫描件与另册附件");
         return result;
     }
 
@@ -352,6 +379,11 @@ public class BidReviewService {
     public Map<String, Object> addFinding(String tenantId, String projectId, Map<String, Object> params) {        Map<String, Object> item = new LinkedHashMap<>();
         item.put("checkCode", params.get("checkCode"));
         item.put("verdict", params.get("verdict"));
+        Object severity = params.get("severity");
+        Object suggestion = params.get("suggestion");
+        item.put("severity", severity == null || String.valueOf(severity).isBlank()
+                ? "MEDIUM" : severity);
+        item.put("suggestion", suggestion);
         item.put("clauseId", params.get("clauseId"));
         item.put("documentId", params.get("documentId"));
         item.put("subject", params.get("subject"));
@@ -421,6 +453,15 @@ public class BidReviewService {
         result.put("findingId", findingId);
         result.put("status", status);
         return result;
+    }
+
+    private static String str(Object value) {
+        return value == null ? "" : String.valueOf(value);
+    }
+
+    private static int severityRank(String severity) {
+        int idx = BidConstants.SEVERITIES.indexOf(severity);
+        return idx < 0 ? BidConstants.SEVERITIES.size() : idx;
     }
 
     private static boolean bidLike(String kind) {

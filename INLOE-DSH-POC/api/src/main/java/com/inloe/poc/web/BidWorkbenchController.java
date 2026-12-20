@@ -7,18 +7,44 @@ import com.inloe.poc.bid.BidDocumentRepository;
 import com.inloe.poc.bid.BidDocumentView;
 import com.inloe.poc.bid.BidExportService;
 import com.inloe.poc.bid.BidParseService;
+import com.inloe.poc.bid.BidPrecheckPolicy;
+import com.inloe.poc.bid.BidPrecheckReport;
+import com.inloe.poc.bid.BidPrecheckService;
 import com.inloe.poc.bid.BidProject;
 import com.inloe.poc.bid.BidProjectRepository;
 import com.inloe.poc.bid.BidProjectSummary;
 import com.inloe.poc.bid.BidReviewService;
 import com.inloe.poc.bid.BidUploadService;
+import com.inloe.poc.bid.flow.BidEvalFlow;
+import com.inloe.poc.bid.flow.BidEvalFlowDefinition;
+import com.inloe.poc.bid.flow.BidEvalFlowDtos.ConfirmRubricRequest;
+import com.inloe.poc.bid.flow.BidEvalFlowDtos.CreateFlowRequest;
+import com.inloe.poc.bid.flow.BidEvalFlowDtos.GateClauseInput;
+import com.inloe.poc.bid.flow.BidEvalFlowDtos.RubricItemInput;
+import com.inloe.poc.bid.flow.BidEvalFlowException;
+import com.inloe.poc.bid.flow.BidEvalFlowService;
+import com.inloe.poc.bid.supplier.SupplierMaterialService;
+import com.inloe.poc.bid.supplier.SupplierMaterialStore;
+import com.inloe.poc.bid.supplier.SupplierMaterialTypes;
+import com.inloe.poc.bid.writing.BidWritingDocx;
+import com.inloe.poc.bid.writing.BidWritingReport;
+import com.inloe.poc.bid.writing.BidWritingService;
 import com.inloe.poc.persistence.TaskPersistence;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -35,7 +61,7 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 import org.springframework.web.util.UriUtils;
 
 /**
- * 招采业务工作台：项目总览、文档登记/解析、条款归口、双维矩阵、五档结论复核与导出追溯。
+ * 招标工作台 / 投标工作台：项目总览、文档登记/解析、条款归口、条款分布、事前审核与五档结论复核/导出追溯。
  * 所有页面复用任务看板的服务端渲染外壳；写操作全部走表单 + CSRF，并写平台审计。
  */
 @Controller
@@ -54,11 +80,16 @@ public class BidWorkbenchController {
     private final BidProjectRepository projects;
     private final TaskPersistence persistence;
     private final com.inloe.poc.org.OrgScopeService orgScope;
+    private final BidEvalFlowService flows;
+    private final BidPrecheckService precheck;
+    private final BidWritingService writing;
+    private final SupplierMaterialService materials;
 
     public BidWorkbenchController(BidDocumentRepository documents, BidParseService parseService,
             BidUploadService uploads, BidClauseService clauses, BidReviewService reviews,
             BidExportService exports, BidProjectRepository projects, TaskPersistence persistence,
-            com.inloe.poc.org.OrgScopeService orgScope) {
+            com.inloe.poc.org.OrgScopeService orgScope, BidEvalFlowService flows,
+            BidPrecheckService precheck, BidWritingService writing, SupplierMaterialService materials) {
         this.documents = documents;
         this.parseService = parseService;
         this.uploads = uploads;
@@ -68,6 +99,10 @@ public class BidWorkbenchController {
         this.projects = projects;
         this.persistence = persistence;
         this.orgScope = orgScope;
+        this.flows = flows;
+        this.precheck = precheck;
+        this.writing = writing;
+        this.materials = materials;
     }
 
     @GetMapping
@@ -92,12 +127,15 @@ public class BidWorkbenchController {
         String body = """
                 <div class="page-head">
                   <div>
-                    <h1>招采工作台</h1>
-                    <p class="sub">项目：__PROJECT__。按“文件登记 → 解析 → 条款归口 → 主题索引 → 结论复核 → 导出”推进招采审查。</p>
+                    <h1>__WORKBENCH_TITLE__</h1>
+                    <p class="sub">__WORKBENCH_SUBTITLE__</p>
                   </div>
                   <div class="right"><a class="btn" href="__SELF__">刷新</a>
                     <a class="btn secondary" href="__DOCS__">文档</a>
-                    <a class="btn secondary" href="__EXPORT__">导出</a></div>
+                    <a class="btn secondary" href="__PRECHECK__">事前审核</a>
+                    __WRITING_LINK__
+                    __MATERIALS_LINK__
+                    __INNER_ACTIONS__</div>
                 </div>
                 __BANNERS__
                 __TABS__
@@ -125,12 +163,28 @@ public class BidWorkbenchController {
                 </div>
                 """;
         return WorkbenchController.html(WorkbenchController.page(
-                WorkbenchController.shell(user, token, "bid", "招采工作台", body),
+                WorkbenchController.shell(user, token, "bid", workbenchTitle(user), body),
                 WorkbenchController.values(
-                        "__PROJECT__", WorkbenchController.esc(projectLabel(user, pid)),
+                        "__WORKBENCH_TITLE__", workbenchTitle(user),
+                        "__WORKBENCH_SUBTITLE__", "项目：" + WorkbenchController.esc(projectLabel(user, pid)) + "。"
+                                + (isSupplier(user)
+                                ? "按“文件登记 → 解析 → 条款归口 → 条款分布 → 事前审核”准备投标文件并完成自查。"
+                                : "按“文件登记 → 解析 → 条款归口 → 条款分布 → 事前审核 / 结论复核 → 导出”推进招标审查。"),
                         "__SELF__", link("/workbench/bid", user, pid),
                         "__DOCS__", link("/workbench/bid/documents", user, pid),
-                        "__EXPORT__", link("/workbench/bid/artifacts", user, pid),
+                        "__PRECHECK__", link("/workbench/bid/precheck", user, pid),
+                        "__WRITING_LINK__", canAccessWriting(user)
+                                ? "<a class=\"btn secondary\" href=\""
+                                        + esc(link("/workbench/bid/writing", user, pid)) + "\">标书撰写</a>"
+                                : "",
+                        "__MATERIALS_LINK__", canAccessMaterials(user)
+                                ? "<a class=\"btn secondary\" href=\""
+                                        + esc(link("/workbench/bid/materials", user, pid)) + "\">企业资料</a>"
+                                : "",
+                        "__INNER_ACTIONS__", isSupplier(user) ? ""
+                                : "<a class=\"btn secondary\" href=\"" + esc(link("/workbench/bid/workflow", user, pid))
+                                + "\">评标流程</a> <a class=\"btn secondary\" href=\""
+                                + esc(link("/workbench/bid/artifacts", user, pid)) + "\">导出</a>",
                         "__CLAUSES__", link("/workbench/bid/clauses", user, pid),
                         "__BANNERS__", WorkbenchController.banners(model),
                         "__TABS__", tabs("overview", user, pid),
@@ -160,7 +214,7 @@ public class BidWorkbenchController {
         String kindFilter = trim(kind);
         String subjectFilter = trim(subject);
         List<BidDocumentView> rows = documents.list(user.tenantId(), pid, kindFilter, subjectFilter, LIST_LIMIT);
-        boolean canPrep = canPrep(user);
+        boolean canPrep = canDocPrep(user);
         String body = """
                 <div class="page-head">
                   <div>
@@ -229,7 +283,7 @@ public class BidWorkbenchController {
                 __TABS__
                 <section class="card">
                   <div class="card-h"><h2>条款清单</h2><span class="hint">最多展示 __LIMIT__ 条</span>
-                    <div class="acts"><a class="btn secondary small" href="__MATRIX__">双维矩阵</a></div></div>
+                    <div class="acts"><a class="btn secondary small" href="__MATRIX__">条款分布</a></div></div>
                   <div class="card-b">__FILTERS__</div>
                   <div class="table-wrap">
                     <table><thead><tr><th>条款</th><th>归口 / 主题</th><th>定位 / 方法</th>__ACTION_HEAD__</tr></thead>
@@ -263,28 +317,28 @@ public class BidWorkbenchController {
         }
         Map<String, Object> matrix = clauses.indexMatrix(user.tenantId(), pid, true);
         List<BidDocumentView> docs = documents.list(user.tenantId(), pid, null, null, LIST_LIMIT);
-        boolean canPrep = canPrep(user);
+        boolean canPrep = canDocPrep(user);
         String body = """
                 <div class="page-head">
                   <div>
-                    <h1>双维索引矩阵</h1>
-                    <p class="sub">内容主题 × 归口类别。仅统计启用条款；人工已确认主题的条款在重跑索引时保留。</p>
+                    <h1>条款分布矩阵</h1>
+                    <p class="sub">内容主题 × 归口类别的条款分布统计，仅统计启用招标条款；不是投标响应矩阵（响应矩阵见「事前审核」）。人工已确认主题的条款在重跑索引时保留。</p>
                   </div>
                   <div class="right"><a class="btn" href="__SELF__">刷新</a></div>
                 </div>
                 __BANNERS__
                 __TABS__
                 <div class="metric-grid">
-                  <div class="metric"><div class="k">矩阵条款</div><div class="v">__TOTAL__</div><div class="d">主题行 × 类别列</div></div>
+                  <div class="metric"><div class="k">分布条款</div><div class="v">__TOTAL__</div><div class="d">主题行 × 类别列</div></div>
                 </div>
                 <section class="card">
-                  <div class="card-h"><h2>主题分布</h2><span class="hint">行合计按主题，列按类别合计降序</span>
+                  <div class="card-h"><h2>条款分布（内容主题 × 归口类别）</h2><span class="hint">行合计按主题，列按类别合计降序</span>
                     <div class="acts">__INDEX_FORM__</div></div>
                   <div class="table-wrap">__MATRIX__</div>
                 </section>
                 """;
         return WorkbenchController.html(WorkbenchController.page(
-                WorkbenchController.shell(user, token, "bid", "双维索引矩阵", body),
+                WorkbenchController.shell(user, token, "bid", "条款分布", body),
                 WorkbenchController.values(
                         "__SELF__", link("/workbench/bid/matrix", user, pid),
                         "__BANNERS__", WorkbenchController.banners(model),
@@ -292,6 +346,1543 @@ public class BidWorkbenchController {
                         "__TOTAL__", String.valueOf(num(matrix.get("grandTotal"))),
                         "__INDEX_FORM__", canPrep ? indexForm(pid, docs, documentId, token) : "",
                         "__MATRIX__", matrixTable(matrix))));
+    }
+
+    @GetMapping("/precheck")
+    public ResponseEntity<String> precheckPage(
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @RequestParam(value = "subject", required = false) String subject,
+            @RequestParam(value = "category", required = false) String category,
+            @AuthenticationPrincipal PilotUserPrincipal user, CsrfToken token, Model model) {
+        String pid;
+        try {
+            pid = requireProject(user, projectId);
+        } catch (AccessDeniedException e) {
+            return forbidden(e, user, token);
+        }
+        String selected = nullToEmpty(trim(subject));
+        String categoryFilter = trim(category);
+        Map<String, Object> matrix = null;
+        String computeError = null;
+        if (!selected.isEmpty()) {
+            try {
+                matrix = precheck.matrix(user.tenantId(), pid, selected, 1000);
+            } catch (Exception e) {
+                computeError = WorkbenchController.message(e);
+            }
+        }
+        Map<String, Object> bidderInfo = reviews.bidderList(user.tenantId(), pid);
+        List<Map<String, Object>> bidders = bidderInfo.get("bidders") instanceof List<?> list
+                ? castList(list) : List.of();
+        boolean canRun = canPrecheck(user);
+        boolean canReviewPrecheck = canPrecheckReview(user);
+        String selfPath = link("/workbench/bid/precheck"
+                + (selected.isEmpty() ? "" : "?subject=" + enc(selected)), user, pid);
+        String reportLink = selected.isEmpty() ? ""
+                : "<a class=\"btn secondary\" target=\"_blank\" rel=\"noopener\" href=\""
+                + esc(link("/workbench/bid/precheck/report?subject=" + enc(selected), user, pid))
+                + "\">审核报告 HTML</a>";
+        String summary;
+        if (computeError != null) {
+            summary = "<div class=\"banner bad\">" + esc(computeError) + "</div>";
+        } else if (matrix != null) {
+            summary = precheckSummary(matrix);
+        } else {
+            summary = "<div class=\"banner info\"><span>选择投标人并运行事前审核后，这里显示严重度汇总、投标响应矩阵与修改建议。</span></div>";
+        }
+        String body = """
+                <div class="page-head">
+                  <div>
+                    <h1>投标文件事前审核</h1>
+                    <p class="sub">统一复用条款归口作需求底账：A05 条款响应 + P01 文件可用性，结论写入统一结论表；按“废标阻断 / 高风险 / 一般 / 优化”汇总并给出修改建议。</p>
+                  </div>
+                  <div class="right"><a class="btn" href="__SELF__">刷新</a>__REPORT_LINK__</div>
+                </div>
+                __BANNERS__
+                __TABS__
+                <section class="card">
+                  <div class="card-h"><h2>运行事前审核</h2><span class="hint">按投标人成套投标文件对照启用招标条款</span></div>
+                  <div class="card-b">__FORM__</div>
+                </section>
+                __SUMMARY__
+                __MATRIX_CARD__
+                __DOC_ISSUES__
+                """;
+        return WorkbenchController.html(WorkbenchController.page(
+                WorkbenchController.shell(user, token, "bid", "事前审核", body),
+                WorkbenchController.values(
+                        "__SELF__", selfPath,
+                        "__REPORT_LINK__", reportLink,
+                        "__BANNERS__", WorkbenchController.banners(model),
+                        "__TABS__", tabs("precheck", user, pid),
+                        "__FORM__", canRun ? precheckForm(pid, bidders, selected, categoryFilter, token)
+                                : "当前角色仅可查看事前审核结果。",
+                        "__SUMMARY__", summary,
+                        "__MATRIX_CARD__", matrix == null || computeError != null ? ""
+                                : precheckMatrixCard(matrix, canReviewPrecheck, token, pid, selected),
+                        "__DOC_ISSUES__", matrix == null || computeError != null ? ""
+                                : precheckDocIssuesCard(mapList(matrix.get("docIssues")),
+                                        canReviewPrecheck, token, pid, selected))));
+    }
+
+    @PostMapping("/precheck/run")
+    public String runPrecheck(
+            @RequestParam("subject") String subject,
+            @RequestParam(value = "category", required = false) String category,
+            @RequestParam(value = "keepReviewed", required = false) String keepReviewed,
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        String pid = fallbackProject(user, projectId);
+        String clean = nullToEmpty(trim(subject));
+        try {
+            pid = requireProject(user, projectId);
+            requirePrecheck(user);
+            Map<String, Object> result = precheck.run(user.tenantId(), pid, clean, trim(category),
+                    "1".equals(keepReviewed));
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("projectId", pid);
+            detail.put("subject", clean);
+            detail.put("clausesChecked", String.valueOf(result.get("clausesChecked")));
+            detail.put("documentIssues", String.valueOf(result.get("documentIssues")));
+            detail.put("bySeverity", severitySummaryText(result.get("bySeverity")));
+            detail.put("keepReviewed", String.valueOf("1".equals(keepReviewed)));
+            audit(user, "BID_PRECHECK_RUN", clean, detail);
+            redirect.addFlashAttribute("notice", precheckNotice(result));
+        } catch (Exception e) {
+            redirect.addFlashAttribute("error", WorkbenchController.message(e));
+        }
+        String path = "/workbench/bid/precheck";
+        if (!clean.isEmpty()) {
+            path += "?subject=" + enc(clean);
+        }
+        return "redirect:" + redirectPath(path, user, pid);
+    }
+
+    @PostMapping("/precheck/findings/{findingId}/review")
+    public String reviewPrecheckFinding(
+            @PathVariable String findingId,
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @RequestParam(value = "subject", required = false) String subject,
+            @RequestParam("status") String status,
+            @RequestParam(value = "note", required = false) String note,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        String pid = fallbackProject(user, projectId);
+        String clean = nullToEmpty(trim(subject));
+        try {
+            pid = requireProject(user, projectId);
+            requirePrecheckReview(user);
+            reviews.reviewFinding(user.tenantId(), findingId, trim(status), user.userId(), trim(note));
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("projectId", pid);
+            detail.put("status", trim(status));
+            detail.put("note", nullToEmpty(note));
+            detail.put("subject", clean);
+            audit(user, "BID_PRECHECK_REVIEW", findingId, detail);
+            redirect.addFlashAttribute("notice", "事前审核结论复核已记录：" + trim(status));
+        } catch (Exception e) {
+            redirect.addFlashAttribute("error", WorkbenchController.message(e));
+        }
+        String path = "/workbench/bid/precheck";
+        if (!clean.isEmpty()) {
+            path += "?subject=" + enc(clean);
+        }
+        return "redirect:" + redirectPath(path, user, pid);
+    }
+
+    @GetMapping("/precheck/report")
+    public ResponseEntity<String> precheckReport(
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @RequestParam(value = "subject", required = false) String subject,
+            @AuthenticationPrincipal PilotUserPrincipal user, CsrfToken token) {
+        try {
+            String pid = requireProject(user, projectId);
+            String clean = trim(subject);
+            if (clean == null) {
+                throw new IllegalArgumentException("必须指定投标人（subject）才能生成事前审核报告");
+            }
+            Map<String, Object> report = precheck.report(user.tenantId(), pid, clean, 1000);
+            return ResponseEntity.ok()
+                    .contentType(MediaType.parseMediaType("text/html;charset=UTF-8"))
+                    .body(BidPrecheckReport.html(report));
+        } catch (AccessDeniedException e) {
+            return forbidden(e, user, token);
+        } catch (RuntimeException e) {
+            return WorkbenchController.html(WorkbenchController.errorPage(
+                    "事前审核报告", WorkbenchController.message(e), user, token),
+                    HttpServletResponse.SC_BAD_REQUEST);
+        }
+    }
+
+    @GetMapping("/writing")
+    public ResponseEntity<String> writingPage(
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @RequestParam(value = "subject", required = false) String subject,
+            @AuthenticationPrincipal PilotUserPrincipal user, CsrfToken token, Model model) {
+        String pid;
+        try {
+            pid = requireProject(user, projectId);
+            requireWritingAccess(user);
+        } catch (AccessDeniedException e) {
+            return forbidden(e, user, token);
+        }
+        String selected = nullToEmpty(trim(subject));
+        Map<String, Object> bidderInfo = reviews.bidderList(user.tenantId(), pid);
+        List<Map<String, Object>> bidders = bidderInfo.get("bidders") instanceof List<?> list
+                ? castList(list) : List.of();
+        Set<String> subjects = new LinkedHashSet<>();
+        for (Map<String, Object> bidder : bidders) {
+            String s = nullToEmpty(trim(str(bidder.get("subject"))));
+            if (!s.isEmpty()) {
+                subjects.add(s);
+            }
+        }
+        Map<String, Object> view = writing.view(user.tenantId(), pid, selected);
+        if (selected.isEmpty() && subjects.size() == 1) {
+            selected = subjects.iterator().next();
+            view = writing.view(user.tenantId(), pid, selected);
+        }
+        List<Map<String, Object>> drafts = mapList(view.get("drafts"));
+        for (Map<String, Object> d : drafts) {
+            String s = nullToEmpty(trim(str(d.get("subject"))));
+            if (!s.isEmpty()) {
+                subjects.add(s);
+            }
+        }
+        boolean hasDraft = Boolean.TRUE.equals(view.get("hasDraft"));
+        boolean canWrite = canWriteWriting(user);
+        boolean generatedAny = hasDraft && num(map(view.get("summary")).get("generated")) > 0;
+        String selfPath = link("/workbench/bid/writing"
+                + (selected.isEmpty() ? "" : "?subject=" + enc(selected)), user, pid);
+        String reportLink = hasDraft
+                ? "<a class=\"btn secondary\" target=\"_blank\" rel=\"noopener\" href=\""
+                        + esc(link("/workbench/bid/writing/report?subject=" + enc(selected), user, pid))
+                        + "\">自检报告 HTML</a>" : "";
+        String exportLink = hasDraft && generatedAny
+                ? "<a class=\"btn secondary\" href=\""
+                        + esc(link("/workbench/bid/writing/export?format=docx&subject=" + enc(selected), user, pid))
+                        + "\">导出 Word</a> <a class=\"btn secondary\" href=\""
+                        + esc(link("/workbench/bid/writing/export?format=md&subject=" + enc(selected), user, pid))
+                        + "\">导出 Markdown</a>" : "";
+        StringBuilder stream = new StringBuilder();
+        Object chatUser = model.getAttribute("chatUser");
+        if (chatUser != null && !String.valueOf(chatUser).isBlank()) {
+            stream.append(writingUserMessage(String.valueOf(chatUser)));
+        }
+        if (model.getAttribute("notice") != null) {
+            stream.append(writingAssistantMessage("<div class=\"banner ok\">"
+                    + esc(String.valueOf(model.getAttribute("notice"))) + "</div>"));
+        }
+        if (model.getAttribute("error") != null) {
+            stream.append(writingAssistantMessage("<div class=\"banner bad\">"
+                    + esc(String.valueOf(model.getAttribute("error"))) + "</div>"));
+        }
+        String headHint;
+        String quickPrompts = "";
+        String composer;
+        if (selected.isEmpty()) {
+            headHint = "先选投标人，我来准备标书草稿";
+            StringBuilder welcome = new StringBuilder();
+            welcome.append("<p><b>你好，我是标书撰写助手。</b>我可以按招标文件的格式要求帮你拆目录、确认事实、逐章生成正文、做一致性自检并导出。</p>");
+            if (!subjects.isEmpty()) {
+                welcome.append("<p>先告诉我这次要写哪家投标人的标书：</p><div class=\"writing-quick\">");
+                for (String s : subjects) {
+                    welcome.append("<a class=\"btn\" href=\"")
+                            .append(esc(link("/workbench/bid/writing?subject=" + enc(s), user, pid)))
+                            .append("\">").append(esc(s)).append("</a>");
+                }
+                welcome.append("</div><p class=\"hint\" style=\"margin:8px 0 0\">也可以直接在下方输入投标人全称。</p>");
+            } else {
+                welcome.append("<p>还没有识别到投标人文件。你可以在下方输入投标人全称开始，或先到「项目文件」上传并解析招标文件/投标文件。</p>");
+            }
+            stream.append(writingAssistantMessage(welcome.toString()));
+            stream.append(writingDraftList(drafts, selected, user, pid));
+            composer = writingComposer(pid, selected, true, token,
+                    "输入投标人全称，例如：北京示例科技有限公司",
+                    "输入投标人全称后发送；若项目里已有草稿，会一起列出来。");
+        } else if (!hasDraft) {
+            headHint = "当前投标人：" + selected;
+            StringBuilder intro = new StringBuilder();
+            intro.append("<p>好，这次写 <b>「").append(esc(selected)).append("」</b> 的标书。</p>")
+                    .append("<p>我会先读取已解析的招标文件，优先按“投标文件格式/组成”拆分目录：格式模板章保留原文，其余作为扩写章，并提取待确认事实。生成正文前需要你确认这些事实。</p>")
+                    .append(writingToolRow(false, "初始化标书草稿", "等待开始"));
+            if (canWrite) {
+                intro.append("<p class=\"hint\" style=\"margin:6px 0 8px\">这一步会初始化「")
+                        .append(esc(selected)).append("」标书草稿；点击按钮或直接对我说“开始写标书”。</p>")
+                        .append("<form class=\"inline-form\" method=\"post\" action=\"/workbench/bid/writing/prepare\">")
+                        .append(csrf(token)).append(hidden("projectId", pid)).append(hidden("subject", selected))
+                        .append("<button class=\"btn primary\" type=\"submit\">开始写标书</button></form>");
+            } else {
+                intro.append("<p class=\"hint\">当前角色仅可查看；仅供应商可在投标工作台初始化标书草稿。</p>");
+            }
+            stream.append(writingAssistantMessage(intro.toString()));
+            stream.append(writingDraftList(drafts, selected, user, pid));
+            String ph = canWrite ? "对助手说：开始写标书（或输入你的要求）"
+                    : "当前角色仅可查看标书草稿";
+            composer = writingComposer(pid, selected, canWrite, token, ph,
+                    "可以从“开始写标书”开始；初始化后这里会出现事实确认与章节列表。");
+        } else {
+            headHint = "当前投标人：" + selected;
+            Map<String, Object> draft = map(view.get("draft"));
+            Map<String, Object> summary = map(view.get("summary"));
+            int factsTotal = num(summary.get("factsTotal"));
+            int factsPending = num(summary.get("factsPending"));
+            int factsConfirmed = num(summary.get("factsConfirmed"));
+            int chaptersTotal = num(summary.get("chaptersTotal"));
+            int generated = num(summary.get("generated"));
+            int issuesTotal = num(summary.get("issuesTotal"));
+            String coveragePct = str(summary.get("coveragePct"));
+            String outlineLabel = nullToEmpty(str(draft.get("outlineSourceLabel")));
+            if (outlineLabel.isBlank()) {
+                outlineLabel = "格式优先目录";
+            }
+            StringBuilder summaryMsg = new StringBuilder();
+            summaryMsg.append("<p>好，「<b>").append(esc(selected)).append("</b>」的标书草稿已打开");
+            if (!str(draft.get("title")).isBlank()) {
+                summaryMsg.append(" · ").append(esc(str(draft.get("title"))));
+            }
+            summaryMsg.append("。</p>");
+            summaryMsg.append(writingSummary(view));
+            summaryMsg.append(writingToolRow(true, "读取招标文件并规划目录",
+                    outlineLabel + " · " + chaptersTotal + " 章"));
+            summaryMsg.append(writingToolRow(factsPending == 0, "事实确认",
+                    factsPending > 0 ? "待确认 " + factsPending + " 项"
+                            : (factsTotal > 0 ? "已确认 " + factsConfirmed + " 项" : "暂无事实")));
+            summaryMsg.append(writingToolRow(generated >= chaptersTotal && chaptersTotal > 0, "章节生成",
+                    "已生成 " + generated + "/" + chaptersTotal + " 章"));
+            summaryMsg.append(writingToolRow(issuesTotal == 0 && generated > 0, "一致性自检",
+                    "问题 " + issuesTotal + " 项 · 条款覆盖率 " + coveragePct + "%"));
+            if (!canWrite) {
+                summaryMsg.append("<p style=\"margin-top:8px\">当前角色只读：可展开下方面板查看事实、章节、自检与覆盖率。</p>");
+            } else if (factsPending > 0) {
+                summaryMsg.append("<p style=\"margin-top:8px\">下一步先确认事实。我已把待确认项列在下方，逐条保存后就能生成章节；也可以直接对我说“确认全部事实”。</p>");
+            } else if (generated < chaptersTotal) {
+                summaryMsg.append("<p style=\"margin-top:8px\">事实已确认，可以开始生成章节。点击下方快捷回复或对我说“生成第 ")
+                        .append(firstPendingChapterNo(view)).append(" 章”/“生成下一章”。</p>");
+            } else {
+                summaryMsg.append("<p style=\"margin-top:8px\">章节已全部生成，可以执行一致性自检并导出 Word / Markdown。</p>");
+            }
+            stream.append(writingAssistantMessage(summaryMsg.toString()));
+
+            stream.append(writingAssistantMessage(
+                    "<details class=\"writing-fold\"" + (factsPending > 0 ? " open" : "") + "><summary>事实确认 · 待确认 "
+                            + factsPending + " 项</summary>"
+                            + writingFactsCard(view, pid, selected, canWrite, token) + "</details>"));
+            stream.append(writingAssistantMessage(
+                    "<details class=\"writing-fold\"><summary>标书章节 · 已生成 " + generated + "/" + chaptersTotal
+                            + "（点击展开逐章生成、改写、人工编辑与版本历史）</summary>"
+                            + writingChaptersCard(view, pid, selected, canWrite, token) + "</details>"));
+            stream.append(writingAssistantMessage(
+                    "<details class=\"writing-fold\"" + (issuesTotal > 0 ? " open" : "") + "><summary>一致性自检 · "
+                            + issuesTotal + " 项问题</summary>"
+                            + writingCheckCard(view, pid, selected, canWrite, token) + "</details>"));
+            stream.append(writingAssistantMessage(
+                    "<details class=\"writing-fold\"><summary>招标条款覆盖率 · " + coveragePct + "%</summary>"
+                            + writingCoverageCard(view) + "</details>"));
+            if (!canWrite) {
+                stream.append(writingAssistantMessage(
+                        "<p class=\"hint\" style=\"margin:0\">当前角色仅可查看标书草稿；仅供应商可在投标工作台初始化、确认事实、生成/重写/编辑章节与执行自检。</p>"));
+            }
+            quickPrompts = writingQuickPrompts(view, pid, selected, canWrite, user, token);
+            String ph = !canWrite ? "当前角色仅可查看标书草稿"
+                    : factsPending > 0 ? "对助手说：确认全部事实 / 执行一致性检查 / 导出 Word"
+                    : "对助手说：生成第 1 章、突出本地服务团队 / 执行一致性检查 / 导出 Word";
+            String hint = !canWrite ? "只读视图：可在下方展开查看事实、章节、自检与覆盖率。"
+                    : factsPending > 0 ? "先确认事实，再生成章节；也可以点击上方快捷回复。"
+                    : "支持：生成第 N 章 / 生成《章节标题》并附加要求 / 执行一致性检查 / 导出 Word。";
+            composer = writingComposer(pid, selected, canWrite, token, ph, hint);
+        }
+        String body = """
+                <div class="page-head">
+                  <div>
+                    <h1>标书撰写</h1>
+                    <p class="sub">和标书撰写助手对话，完成目录规划、事实确认、逐章生成、自检与导出。</p>
+                  </div>
+                  <div class="right"><a class="btn" href="__SELF__">刷新</a>__REPORT_LINK____EXPORT_LINK__</div>
+                </div>
+                __TABS__
+                <section class="writing-chat">
+                  <div class="writing-chat-head">
+                    <div class="writing-chat-avatar">AI</div>
+                    <div>
+                      <div class="title">标书撰写助手 <span class="status">在线</span></div>
+                      <div class="head-sub">__HEAD_HINT__</div>
+                    </div>
+                    <div class="head-right">__SELECTOR__</div>
+                  </div>
+                  <div class="writing-chat-stream">__STREAM__</div>
+                  <div class="writing-composer-wrap">__QUICK_PROMPTS____COMPOSER__</div>
+                </section>
+                """;
+        return WorkbenchController.html(WorkbenchController.page(
+                WorkbenchController.shell(user, token, "bid", "标书撰写", body),
+                WorkbenchController.values(
+                        "__SELF__", selfPath,
+                        "__REPORT_LINK__", reportLink,
+                        "__EXPORT_LINK__", exportLink,
+                        "__TABS__", tabs("writing", user, pid),
+                        "__HEAD_HINT__", esc(headHint),
+                        "__SELECTOR__", writingSelector(pid, subjects, selected),
+                        "__STREAM__", stream.toString(),
+                        "__QUICK_PROMPTS__", quickPrompts,
+                        "__COMPOSER__", composer)));
+    }
+
+    @PostMapping("/writing/prepare")
+    public String prepareWriting(
+            @RequestParam("subject") String subject,
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        String pid = fallbackProject(user, projectId);
+        String clean = nullToEmpty(trim(subject));
+        try {
+            pid = requireProject(user, projectId);
+            requireWritingAccess(user);
+            doPrepareWriting(user, pid, clean, redirect);
+        } catch (Exception e) {
+            redirect.addFlashAttribute("error", WorkbenchController.message(e));
+        }
+        return "redirect:" + redirectPath(writingPath(clean), user, pid);
+    }
+
+    @PostMapping("/writing/chat")
+    public String writingChat(
+            @RequestParam(value = "message", required = false) String message,
+            @RequestParam(value = "subject", required = false) String subject,
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        String pid = fallbackProject(user, projectId);
+        String clean = nullToEmpty(trim(subject));
+        String msg = nullToEmpty(trim(message));
+        if (!msg.isEmpty()) {
+            redirect.addFlashAttribute("chatUser", msg);
+        }
+        try {
+            pid = requireProject(user, projectId);
+            requireWritingAccess(user);
+            if (msg.isEmpty()) {
+                redirect.addFlashAttribute("error", "请输入你想让我做的事，例如“开始写标书”。");
+                return "redirect:" + redirectPath(writingPath(clean), user, pid);
+            }
+            if (clean.isEmpty()) {
+                if (looksLikeWritingCommand(msg)) {
+                    redirect.addFlashAttribute("error", "请先选择或输入投标人，再开始写标书。");
+                    return "redirect:" + redirectPath("/workbench/bid/writing", user, pid);
+                }
+                String target = msg.length() > 120 ? msg.substring(0, 120).trim() : msg;
+                redirect.addFlashAttribute("notice", "已选择投标人「" + target + "」。");
+                return "redirect:" + redirectPath(writingPath(target), user, pid);
+            }
+            Map<String, Object> view = writing.view(user.tenantId(), pid, clean);
+            boolean hasDraft = Boolean.TRUE.equals(view.get("hasDraft"));
+            if (!hasDraft) {
+                if (containsAny(msg, "开始", "初始化", "写标书", "写一份", "帮我写", "生成草稿")) {
+                    doPrepareWriting(user, pid, clean, redirect);
+                } else {
+                    redirect.addFlashAttribute("error", "还没有标书草稿。可以对我说“开始写标书”来初始化。");
+                }
+                return "redirect:" + redirectPath(writingPath(clean), user, pid);
+            }
+            if (msg.contains("导出")) {
+                String format = msg.toLowerCase().contains("md") || msg.contains("markdown") ? "md" : "docx";
+                return "redirect:" + redirectPath(
+                        "/workbench/bid/writing/export?format=" + format + "&subject=" + enc(clean), user, pid);
+            }
+            if (msg.contains("忽略") && containsAny(msg, "全部", "所有", "都")) {
+                doIgnoreAllFacts(user, pid, clean, view, redirect);
+                return "redirect:" + redirectPath(writingPath(clean), user, pid);
+            }
+            if (msg.contains("确认") && (!msg.contains("生成")
+                    || containsAny(msg, "确认全部", "全部确认", "确认所有", "所有确认"))) {
+                doConfirmAllFacts(user, pid, clean, view, redirect);
+                return "redirect:" + redirectPath(writingPath(clean), user, pid);
+            }
+            if (msg.contains("自检") || msg.contains("一致性")
+                    || (msg.contains("检查") && !msg.contains("生成"))) {
+                doWritingCheck(user, pid, clean, redirect);
+                return "redirect:" + redirectPath(writingPath(clean), user, pid);
+            }
+            if (containsAny(msg, "生成", "写", "重写", "扩写", "起草")) {
+                doGenerateFromChat(user, pid, clean, view, msg, redirect);
+                return "redirect:" + redirectPath(writingPath(clean), user, pid);
+            }
+            redirect.addFlashAttribute("error",
+                    "我没太理解。你可以试试：确认全部事实 / 生成第 1 章 / 生成《章节标题》 / 执行一致性检查 / 导出 Word。");
+        } catch (Exception e) {
+            redirect.addFlashAttribute("error", WorkbenchController.message(e));
+        }
+        return "redirect:" + redirectPath(writingPath(clean), user, pid);
+    }
+
+    private void doPrepareWriting(PilotUserPrincipal user, String pid, String clean, RedirectAttributes redirect) {
+        requireWritingWrite(user);
+        Map<String, Object> result = writing.prepare(user.tenantId(), pid, clean,
+                user.userId(), user.displayName());
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("projectId", pid);
+        detail.put("subject", clean);
+        detail.put("draftId", result.get("draftId"));
+        detail.put("created", result.get("created"));
+        detail.put("chapters", result.get("chapters"));
+        audit(user, "BID_WRITING_PREPARE", clean, detail);
+        if (Boolean.TRUE.equals(result.get("created"))) {
+            String outlineNotes = nullToEmpty(result.get("outlineNotes"));
+            String source = outlineNotes.isBlank() ? ""
+                    : (outlineNotes.startsWith("目录来源：") ? outlineNotes : "目录来源：" + outlineNotes);
+            redirect.addFlashAttribute("notice", "已初始化标书草稿：" + result.get("chapters") + " 个章节、"
+                    + result.get("facts") + " 项待确认事实。" + source);
+        } else {
+            redirect.addFlashAttribute("notice", "已存在标书草稿，已直接打开。");
+        }
+    }
+
+    @PostMapping("/writing/facts")
+    public String saveWritingFact(
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @RequestParam("subject") String subject,
+            @RequestParam("factKey") String factKey,
+            @RequestParam(value = "factLabel", required = false) String factLabel,
+            @RequestParam(value = "factValue", required = false) String factValue,
+            @RequestParam(value = "status", required = false) String status,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        String pid = fallbackProject(user, projectId);
+        String clean = nullToEmpty(trim(subject));
+        try {
+            pid = requireProject(user, projectId);
+            requireWritingWrite(user);
+            Map<String, Object> result = writing.saveFact(user.tenantId(), pid, clean, factKey,
+                    factLabel, factValue, status == null ? "confirmed" : status, user.displayName());
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("projectId", pid);
+            detail.put("subject", clean);
+            detail.put("factKey", result.get("factKey"));
+            detail.put("status", result.get("status"));
+            audit(user, "BID_WRITING_FACT_SAVE", clean, detail);
+            redirect.addFlashAttribute("notice", "事实已保存：" + result.get("factLabel")
+                    + "（" + BidWritingService.factStatusLabel(str(result.get("status"))) + "）");
+        } catch (Exception e) {
+            redirect.addFlashAttribute("error", WorkbenchController.message(e));
+        }
+        return "redirect:" + redirectPath(writingPath(clean), user, pid);
+    }
+
+    @PostMapping("/writing/chapters/{chapterId}/generate")
+    public String generateWritingChapter(
+            @PathVariable String chapterId,
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @RequestParam("subject") String subject,
+            @RequestParam(value = "instruction", required = false) String instruction,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        String pid = fallbackProject(user, projectId);
+        String clean = nullToEmpty(trim(subject));
+        try {
+            pid = requireProject(user, projectId);
+            requireWritingWrite(user);
+            String inst = trim(instruction);
+            Map<String, Object> result = writing.generateChapter(user.tenantId(), pid, clean, chapterId,
+                    inst, user.displayName());
+            auditGenerateChapter(user, pid, clean, chapterId, inst, result);
+            redirect.addFlashAttribute("notice", writingGenerateNotice(result));
+        } catch (Exception e) {
+            redirect.addFlashAttribute("error", WorkbenchController.message(e));
+        }
+        return "redirect:" + redirectPath(writingPath(clean), user, pid);
+    }
+
+    @PostMapping("/writing/chapters/{chapterId}/save")
+    public String saveWritingChapter(
+            @PathVariable String chapterId,
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @RequestParam("subject") String subject,
+            @RequestParam(value = "content", required = false) String content,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        String pid = fallbackProject(user, projectId);
+        String clean = nullToEmpty(trim(subject));
+        try {
+            pid = requireProject(user, projectId);
+            requireWritingWrite(user);
+            Map<String, Object> result = writing.saveManual(user.tenantId(), pid, clean, chapterId,
+                    content, user.displayName());
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("projectId", pid);
+            detail.put("subject", clean);
+            detail.put("chapterId", chapterId);
+            detail.put("versionNo", result.get("versionNo"));
+            detail.put("wordCount", result.get("wordCount"));
+            audit(user, "BID_WRITING_CHAPTER_SAVE", chapterId, detail);
+            redirect.addFlashAttribute("notice", "已保存人工编辑版本 v" + result.get("versionNo")
+                    + "（" + result.get("wordCount") + " 字）");
+        } catch (Exception e) {
+            redirect.addFlashAttribute("error", WorkbenchController.message(e));
+        }
+        return "redirect:" + redirectPath(writingPath(clean), user, pid);
+    }
+
+    @PostMapping("/writing/chapters/{chapterId}/restore")
+    public String restoreWritingVersion(
+            @PathVariable String chapterId,
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @RequestParam("subject") String subject,
+            @RequestParam("versionId") String versionId,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        String pid = fallbackProject(user, projectId);
+        String clean = nullToEmpty(trim(subject));
+        try {
+            pid = requireProject(user, projectId);
+            requireWritingWrite(user);
+            Map<String, Object> result = writing.restoreVersion(user.tenantId(), pid, clean, chapterId,
+                    versionId, user.displayName());
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("projectId", pid);
+            detail.put("subject", clean);
+            detail.put("chapterId", chapterId);
+            detail.put("restoredFrom", versionId);
+            detail.put("versionNo", result.get("versionNo"));
+            audit(user, "BID_WRITING_CHAPTER_RESTORE", chapterId, detail);
+            redirect.addFlashAttribute("notice", "已还原旧版本内容为新版本 v" + result.get("versionNo"));
+        } catch (Exception e) {
+            redirect.addFlashAttribute("error", WorkbenchController.message(e));
+        }
+        return "redirect:" + redirectPath(writingPath(clean), user, pid);
+    }
+
+    @PostMapping("/writing/check")
+    public String checkWriting(
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @RequestParam("subject") String subject,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        String pid = fallbackProject(user, projectId);
+        String clean = nullToEmpty(trim(subject));
+        try {
+            pid = requireProject(user, projectId);
+            doWritingCheck(user, pid, clean, redirect);
+        } catch (Exception e) {
+            redirect.addFlashAttribute("error", WorkbenchController.message(e));
+        }
+        return "redirect:" + redirectPath(writingPath(clean), user, pid);
+    }
+
+    @GetMapping("/writing/report")
+    public ResponseEntity<String> writingReport(
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @RequestParam(value = "subject", required = false) String subject,
+            @AuthenticationPrincipal PilotUserPrincipal user, CsrfToken token) {
+        try {
+            String pid = requireProject(user, projectId);
+            requireWritingAccess(user);
+            String clean = trim(subject);
+            if (clean == null) {
+                throw new IllegalArgumentException("必须指定投标人（subject）才能生成标书自检报告");
+            }
+            Map<String, Object> report = writing.report(user.tenantId(), pid, clean);
+            return ResponseEntity.ok()
+                    .contentType(MediaType.parseMediaType("text/html;charset=UTF-8"))
+                    .body(BidWritingReport.html(report));
+        } catch (AccessDeniedException e) {
+            return forbidden(e, user, token);
+        } catch (RuntimeException e) {
+            return WorkbenchController.html(WorkbenchController.errorPage(
+                    "标书自检报告", WorkbenchController.message(e), user, token),
+                    HttpServletResponse.SC_BAD_REQUEST);
+        }
+    }
+
+    @GetMapping("/writing/export")
+    public ResponseEntity<?> writingExport(
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @RequestParam(value = "subject", required = false) String subject,
+            @RequestParam(value = "format", required = false) String format,
+            @AuthenticationPrincipal PilotUserPrincipal user, CsrfToken token) {
+        try {
+            String pid = requireProject(user, projectId);
+            requireWritingAccess(user);
+            String clean = trim(subject);
+            if (clean == null) {
+                throw new IllegalArgumentException("必须指定投标人（subject）才能导出标书");
+            }
+            String title = writing.draftTitle(user.tenantId(), pid, clean);
+            String base = safeFilename(title);
+            HttpHeaders headers = new HttpHeaders();
+            if ("md".equalsIgnoreCase(trim(format)) || "markdown".equalsIgnoreCase(trim(format))) {
+                String markdown = writing.markdown(user.tenantId(), pid, clean);
+                headers.setContentDisposition(ContentDisposition.attachment()
+                        .filename(base + ".md", StandardCharsets.UTF_8).build());
+                headers.setContentType(new MediaType("text", "markdown", StandardCharsets.UTF_8));
+                return ResponseEntity.ok().headers(headers).body(markdown);
+            }
+            byte[] bytes = writing.docx(user.tenantId(), pid, clean);
+            headers.setContentDisposition(ContentDisposition.attachment()
+                    .filename(base + ".docx", StandardCharsets.UTF_8).build());
+            headers.setContentType(new MediaType("application",
+                    "vnd.openxmlformats-officedocument.wordprocessingml.document"));
+            headers.setContentLength(bytes.length);
+            return ResponseEntity.ok().headers(headers).body(bytes);
+        } catch (AccessDeniedException e) {
+            return forbidden(e, user, token);
+        } catch (RuntimeException e) {
+            return WorkbenchController.html(WorkbenchController.errorPage(
+                    "标书导出", WorkbenchController.message(e), user, token),
+                    HttpServletResponse.SC_BAD_REQUEST);
+        }
+    }
+
+    private void doWritingCheck(PilotUserPrincipal user, String pid, String clean, RedirectAttributes redirect) {
+        requireWritingWrite(user);
+        Map<String, Object> result = writing.checkConsistency(user.tenantId(), pid, clean);
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("projectId", pid);
+        detail.put("subject", clean);
+        detail.put("issuesTotal", result.get("issuesTotal"));
+        detail.put("bySeverity", writingSeveritySummaryText(result.get("bySeverity")));
+        audit(user, "BID_WRITING_CHECK", clean, detail);
+        Map<String, Object> coverage = map(result.get("coverage"));
+        redirect.addFlashAttribute("notice", "一致性自检完成：共 " + result.get("issuesTotal")
+                + " 项问题（" + writingSeveritySummaryText(result.get("bySeverity")) + "），条款覆盖率 "
+                + str(coverage.get("pct")) + "%");
+    }
+
+    private void doConfirmAllFacts(PilotUserPrincipal user, String pid, String clean,
+            Map<String, Object> view, RedirectAttributes redirect) {
+        requireWritingWrite(user);
+        int confirmed = 0;
+        int skipped = 0;
+        for (Map<String, Object> fact : mapList(view.get("facts"))) {
+            if (!"pending".equals(str(fact.get("status")))) {
+                continue;
+            }
+            String value = nullToEmpty(trim(str(fact.get("factValue"))));
+            if (value.isEmpty()) {
+                skipped++;
+                continue;
+            }
+            writing.saveFact(user.tenantId(), pid, clean, str(fact.get("factKey")),
+                    str(fact.get("factLabel")), value, "confirmed", user.displayName());
+            confirmed++;
+        }
+        if (confirmed > 0) {
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("projectId", pid);
+            detail.put("subject", clean);
+            detail.put("confirmed", confirmed);
+            detail.put("skipped", skipped);
+            audit(user, "BID_WRITING_FACT_CONFIRM_ALL", clean, detail);
+            String notice = "已确认 " + confirmed + " 项事实";
+            if (skipped > 0) {
+                notice += "；另有 " + skipped + " 项事实值为空，请在「事实确认」里补充后保存";
+            }
+            redirect.addFlashAttribute("notice", notice + "。");
+        } else if (skipped > 0) {
+            redirect.addFlashAttribute("error",
+                    "有 " + skipped + " 项事实值为空，无法直接确认；请在「事实确认」里补充事实值。");
+        } else {
+            redirect.addFlashAttribute("notice", "没有待确认事实。");
+        }
+    }
+
+    private void doIgnoreAllFacts(PilotUserPrincipal user, String pid, String clean,
+            Map<String, Object> view, RedirectAttributes redirect) {
+        requireWritingWrite(user);
+        int ignored = 0;
+        for (Map<String, Object> fact : mapList(view.get("facts"))) {
+            if (!"pending".equals(str(fact.get("status")))) {
+                continue;
+            }
+            writing.saveFact(user.tenantId(), pid, clean, str(fact.get("factKey")),
+                    str(fact.get("factLabel")), str(fact.get("factValue")), "ignored", user.displayName());
+            ignored++;
+        }
+        if (ignored > 0) {
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("projectId", pid);
+            detail.put("subject", clean);
+            detail.put("ignored", ignored);
+            audit(user, "BID_WRITING_FACT_IGNORE_ALL", clean, detail);
+            redirect.addFlashAttribute("notice", "已忽略 " + ignored + " 项待确认事实。");
+        } else {
+            redirect.addFlashAttribute("notice", "没有待确认事实。");
+        }
+    }
+
+    private void doGenerateFromChat(PilotUserPrincipal user, String pid, String clean,
+            Map<String, Object> view, String msg, RedirectAttributes redirect) {
+        requireWritingWrite(user);
+        List<Map<String, Object>> chapters = mapList(view.get("chapters"));
+        if (chapters.isEmpty()) {
+            redirect.addFlashAttribute("error", "尚未规划章节，请先初始化标书草稿。");
+            return;
+        }
+        int pending = 0;
+        for (Map<String, Object> fact : mapList(view.get("facts"))) {
+            if ("pending".equals(str(fact.get("status")))) {
+                pending++;
+            }
+        }
+        if (pending > 0) {
+            redirect.addFlashAttribute("error", "还有 " + pending
+                    + " 项待确认事实：请先确认或忽略后再生成章节，也可以对我说“确认全部事实”。");
+            return;
+        }
+        Map<String, Object> target = matchChapter(msg, chapters);
+        if (target == null) {
+            redirect.addFlashAttribute("error",
+                    "请指定要生成的章节，例如“生成第 1 章”或“生成《技术方案》”；也可以说“生成下一章”。");
+            return;
+        }
+        String chapterId = str(target.get("chapterId"));
+        boolean template = "locked_template".equals(str(target.get("chapterType")));
+        String inst = template ? null : chatInstruction(msg, str(target.get("title")));
+        Map<String, Object> result = writing.generateChapter(user.tenantId(), pid, clean, chapterId,
+                inst, user.displayName());
+        auditGenerateChapter(user, pid, clean, chapterId, inst, result);
+        redirect.addFlashAttribute("notice", writingGenerateNotice(result));
+    }
+
+    private void auditGenerateChapter(PilotUserPrincipal user, String pid, String clean,
+            String chapterId, String inst, Map<String, Object> result) {
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("projectId", pid);
+        detail.put("subject", clean);
+        detail.put("chapterId", chapterId);
+        detail.put("versionNo", result.get("versionNo"));
+        detail.put("wordCount", result.get("wordCount"));
+        detail.put("rewrite", inst != null);
+        audit(user, "BID_WRITING_CHAPTER_GENERATE", chapterId, detail);
+    }
+
+    private static String writingGenerateNotice(Map<String, Object> result) {
+        StringBuilder notice = new StringBuilder("章节已生成：v").append(result.get("versionNo"))
+                .append("（").append(result.get("wordCount")).append(" 字）");
+        String modelSummary = nullToEmpty(result.get("modelSummary"));
+        if (!modelSummary.isBlank()) {
+            notice.append("，模型 ").append(modelSummary);
+        }
+        if (result.get("degradedReasons") instanceof List<?> degraded) {
+            List<String> reasons = new ArrayList<>();
+            for (Object item : degraded) {
+                if (item != null && !String.valueOf(item).isBlank()) {
+                    reasons.add(String.valueOf(item));
+                }
+            }
+            if (!reasons.isEmpty()) {
+                notice.append("；").append(String.join("；", reasons));
+            }
+        }
+        return notice.toString();
+    }
+
+    private static Map<String, Object> matchChapter(String msg, List<Map<String, Object>> chapters) {
+        Matcher matcher = Pattern.compile("第\\s*(\\d+)\\s*章").matcher(msg);
+        if (matcher.find()) {
+            int no = Integer.parseInt(matcher.group(1));
+            for (Map<String, Object> chapter : chapters) {
+                if (num(chapter.get("chapterNo")) == no) {
+                    return chapter;
+                }
+            }
+        }
+        if (msg.contains("下一章")) {
+            Map<String, Object> pending = firstPendingChapter(chapters);
+            if (pending != null) {
+                return pending;
+            }
+        }
+        Map<String, Object> best = null;
+        int bestLen = 0;
+        for (Map<String, Object> chapter : chapters) {
+            String title = str(chapter.get("title")).trim();
+            if (title.length() >= 2 && msg.contains(title) && title.length() > bestLen) {
+                best = chapter;
+                bestLen = title.length();
+            }
+        }
+        return best;
+    }
+
+    private static String chatInstruction(String msg, String title) {
+        String rest = msg;
+        if (title != null && !title.isBlank()) {
+            rest = rest.replace(title, " ");
+        }
+        rest = rest.replaceAll("第\\s*\\d+\\s*章", " ");
+        rest = rest.replaceAll("帮我|请你?|麻烦|生成|撰写|写一下|重写|扩写|起草|正文|章节|一下", " ");
+        rest = rest.replaceAll("[，,。.!！?？:：;；\"'“”《》\\[\\]()（）]", " ")
+                .replaceAll("\\s+", " ").trim();
+        if (rest.length() < 2) {
+            return null;
+        }
+        return rest.length() > 500 ? rest.substring(0, 500) : rest;
+    }
+
+    private static boolean containsAny(String text, String... words) {
+        for (String word : words) {
+            if (text.contains(word)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean looksLikeWritingCommand(String msg) {
+        String compact = msg.replaceAll("[\\s，。,.!！?？]", "");
+        return Set.of("开始", "开始写", "开始写标书", "初始化", "初始化标书草稿",
+                "写标书", "帮我写标书", "生成标书").contains(compact);
+    }
+
+    private static Map<String, Object> firstPendingChapter(Map<String, Object> view) {
+        return firstPendingChapter(mapList(view.get("chapters")));
+    }
+
+    private static Map<String, Object> firstPendingChapter(List<Map<String, Object>> chapters) {
+        for (Map<String, Object> chapter : chapters) {
+            if (str(chapter.get("content")).isBlank()) {
+                return chapter;
+            }
+        }
+        return null;
+    }
+
+    private static int firstPendingChapterNo(Map<String, Object> view) {
+        Map<String, Object> pending = firstPendingChapter(view);
+        if (pending != null) {
+            int no = num(pending.get("chapterNo"));
+            if (no > 0) {
+                return no;
+            }
+        }
+        List<Map<String, Object>> chapters = mapList(view.get("chapters"));
+        if (!chapters.isEmpty()) {
+            int no = num(chapters.get(0).get("chapterNo"));
+            if (no > 0) {
+                return no;
+            }
+        }
+        return 1;
+    }
+
+    private static String writingAssistantMessage(String html) {
+        return "<div class=\"writing-msg assistant\"><div class=\"avatar\">AI</div>"
+                + "<div class=\"bubble\">" + html + "</div></div>";
+    }
+
+    private static String writingUserMessage(String text) {
+        return "<div class=\"writing-msg user\"><div class=\"bubble\">"
+                + WorkbenchController.esc(text) + "</div></div>";
+    }
+
+    private static String writingToolRow(boolean done, String title, String status) {
+        return "<div class=\"writing-tool " + (done ? "done" : "todo") + "\"><span class=\"ico\">"
+                + (done ? "✓" : "…") + "</span><b>" + WorkbenchController.esc(title)
+                + "</b><span class=\"st\">" + WorkbenchController.esc(status) + "</span></div>";
+    }
+
+    private static String writingComposer(String pid, String subject, boolean enabled, CsrfToken token,
+            String placeholder, String hint) {
+        String disabled = enabled ? "" : " disabled";
+        return "<form class=\"writing-composer" + (enabled ? "" : " is-disabled")
+                + "\" method=\"post\" action=\"/workbench/bid/writing/chat\">"
+                + csrf(token) + hidden("projectId", pid) + hidden("subject", subject)
+                + "<textarea name=\"message\" rows=\"1\" placeholder=\""
+                + WorkbenchController.esc(placeholder) + "\"" + disabled + " required></textarea>"
+                + "<button class=\"btn primary\" type=\"submit\"" + disabled + ">发送</button>"
+                + "</form><p class=\"writing-composer-hint\">" + WorkbenchController.esc(hint) + "</p>";
+    }
+
+    private static String writingQuickPrompts(Map<String, Object> view, String pid, String subject,
+            boolean canWrite, PilotUserPrincipal user, CsrfToken token) {
+        if (!canWrite || subject.isBlank()) {
+            return "";
+        }
+        Map<String, Object> summary = map(view.get("summary"));
+        int factsPending = num(summary.get("factsPending"));
+        int generated = num(summary.get("generated"));
+        int issuesTotal = num(summary.get("issuesTotal"));
+        StringBuilder sb = new StringBuilder("<div class=\"writing-quickbar\">");
+        if (factsPending > 0) {
+            sb.append(chatPromptForm(pid, subject, token, "确认全部事实", "btn primary"));
+        } else {
+            Map<String, Object> next = firstPendingChapter(view);
+            if (next != null) {
+                sb.append(chatPromptForm(pid, subject, token,
+                        "生成第 " + str(next.get("chapterNo")) + " 章", "btn primary"));
+            }
+            if (generated > 0 || issuesTotal > 0) {
+                sb.append(chatPromptForm(pid, subject, token, "执行一致性检查", "btn"));
+            }
+        }
+        if (generated > 0) {
+            sb.append("<a class=\"btn\" href=\"")
+                    .append(WorkbenchController.esc(link(
+                            "/workbench/bid/writing/export?format=docx&subject=" + enc(subject), user, pid)))
+                    .append("\">导出 Word</a>");
+        }
+        return sb.append("</div>").toString();
+    }
+
+    private static String chatPromptForm(String pid, String subject, CsrfToken token,
+            String message, String css) {
+        return "<form class=\"inline-form\" method=\"post\" action=\"/workbench/bid/writing/chat\">"
+                + csrf(token) + hidden("projectId", pid) + hidden("subject", subject)
+                + hidden("message", message)
+                + "<button class=\"" + css + "\" type=\"submit\">"
+                + WorkbenchController.esc(message) + "</button></form>";
+    }
+
+    private static String writingPath(String subject) {
+        return "/workbench/bid/writing" + (subject == null || subject.isBlank()
+                ? "" : "?subject=" + enc(subject));
+    }
+
+    private static String safeFilename(String raw) {
+        String t = raw == null ? "" : raw.replaceAll("[\\\\/:*?\"<>|\\r\\n]", "_").strip();
+        return t.isEmpty() ? "投标文件" : t;
+    }
+
+    private static String writingSelector(String pid, Set<String> subjects, String selected) {
+        StringBuilder sb = new StringBuilder("<details class=\"writing-pick\"><summary>切换投标人</summary>")
+                .append("<div class=\"writing-pick-body\">")
+                .append("<form class=\"filters\" method=\"get\" action=\"/workbench/bid/writing\">")
+                .append(hidden("projectId", pid));
+        if (subjects.isEmpty()) {
+            sb.append("<div><label>投标人全称</label><input type=\"text\" name=\"subject\" value=\"")
+                    .append(WorkbenchController.esc(selected))
+                    .append("\" placeholder=\"如：XX有限公司\"></div>")
+                    .append("<div class=\"filter-actions\"><button class=\"btn primary\" type=\"submit\">进入撰写</button></div>")
+                    .append("</form><p class=\"hint\">还没有带投标人的项目文件时可直接输入投标人全称初始化草稿；"
+                            + "建议先在「项目文件」上传并解析招标文件与投标文件。</p>");
+        } else {
+            sb.append("<div><label>投标人</label><select name=\"subject\">")
+                    .append("<option value=\"\">请选择投标人</option>");
+            for (String s : subjects) {
+                sb.append("<option value=\"").append(WorkbenchController.esc(s)).append("\"")
+                        .append(s.equals(selected) ? " selected" : "").append(">")
+                        .append(WorkbenchController.esc(s)).append("</option>");
+            }
+            sb.append("</select></div><div class=\"filter-actions\"><button class=\"btn primary\" type=\"submit\">切换</button></div></form>");
+        }
+        return sb.append("</div></details>").toString();
+    }
+
+    private static String writingDraftList(List<Map<String, Object>> drafts, String selected,
+            PilotUserPrincipal user, String pid) {
+        if (drafts.isEmpty()) {
+            return "";
+        }
+        StringBuilder bubble = new StringBuilder("<p><b>已有标书草稿</b>（").append(drafts.size())
+                .append(" 份），点一份继续：</p><div class=\"writing-quick\">");
+        for (Map<String, Object> d : drafts) {
+            String s = str(d.get("subject"));
+            bubble.append("<a class=\"btn\" href=\"")
+                    .append(esc(link("/workbench/bid/writing?subject=" + enc(s), user, pid))).append("\">")
+                    .append(esc(s));
+            if (!str(d.get("title")).isBlank()) {
+                bubble.append(" · ").append(esc(str(d.get("title"))));
+            }
+            if (s.equals(selected)) {
+                bubble.append(" · 当前");
+            }
+            bubble.append("</a>");
+        }
+        return writingAssistantMessage(bubble.append("</div>").toString());
+    }
+
+    private static String writingSummary(Map<String, Object> view) {
+        Map<String, Object> summary = map(view.get("summary"));
+        return "<div class=\"writing-stats\">"
+                + "<span class=\"writing-stat\"><b>" + esc(str(summary.get("chaptersTotal")))
+                + "</b>章节</span>"
+                + "<span class=\"writing-stat\"><b>" + esc(str(summary.get("generated")))
+                + "</b>已生成</span>"
+                + "<span class=\"writing-stat\"><b>" + esc(str(summary.get("wordsTotal")))
+                + "</b>总字数</span>"
+                + "<span class=\"writing-stat\"><b>" + esc(str(summary.get("factsPending")))
+                + "</b>未确认事实</span>"
+                + "<span class=\"writing-stat\"><b>" + esc(str(summary.get("issuesTotal")))
+                + "</b>自检问题</span>"
+                + "<span class=\"writing-stat\"><b>" + esc(str(summary.get("coveragePct")))
+                + "%</b>条款覆盖率</span>"
+                + "</div>";
+    }
+
+    private static String writingFactsCard(Map<String, Object> view, String pid, String subject,
+            boolean canWrite, CsrfToken token) {
+        List<Map<String, Object>> facts = mapList(view.get("facts"));
+        StringBuilder sb = new StringBuilder("<section class=\"card\"><div class=\"card-h\"><h2>事实确认</h2>")
+                .append("<span class=\"hint\">生成章节前，待确认事实必须全部确认或忽略；已确认事实用于约束模型不得编造企业信息</span></div>")
+                .append("<div class=\"card-b\">");
+        if (facts.isEmpty()) {
+            sb.append("<p class=\"empty\">暂无事实底稿。</p>");
+        }
+        for (Map<String, Object> f : facts) {
+            String key = str(f.get("factKey"));
+            String label = str(f.get("factLabel"));
+            String value = str(f.get("factValue"));
+            String status = str(f.get("status"));
+            if (canWrite) {
+                sb.append("<form class=\"filters\" method=\"post\" action=\"/workbench/bid/writing/facts\">")
+                        .append(csrf(token)).append(hidden("projectId", pid)).append(hidden("subject", subject))
+                        .append(hidden("factKey", key)).append(hidden("factLabel", label));
+            } else {
+                sb.append("<div class=\"filters\">");
+            }
+            sb.append("<div style=\"flex:1;min-width:260px\"><label>")
+                    .append(esc(label)).append(" <span class=\"tag\">").append(esc(key)).append("</span>")
+                    .append(" <span class=\"badge ").append(factBadgeClass(status)).append("\">")
+                    .append(esc(str(f.get("statusLabel")))).append("</span></label>")
+                    .append("<input type=\"text\" name=\"factValue\" value=\"").append(esc(value)).append("\"")
+                    .append(canWrite ? "" : " disabled").append("></div>")
+                    .append("<div><label>来源</label><div class=\"hint\" style=\"padding-top:8px\">")
+                    .append(esc(str(f.get("source")))).append("</div></div>");
+            if (canWrite) {
+                sb.append("<div><label>状态</label><select name=\"status\">")
+                        .append("<option value=\"pending\"").append("pending".equals(status) ? " selected" : "")
+                        .append(">待确认</option>")
+                        .append("<option value=\"confirmed\"").append("confirmed".equals(status) ? " selected" : "")
+                        .append(">已确认</option>")
+                        .append("<option value=\"ignored\"").append("ignored".equals(status) ? " selected" : "")
+                        .append(">已忽略</option></select></div>")
+                        .append("<div class=\"filter-actions\"><button class=\"btn primary small\" type=\"submit\">保存</button></div>")
+                        .append("</form>");
+            } else {
+                sb.append("<div class=\"filter-actions\"><span class=\"hint\">只读</span></div></div>");
+            }
+        }
+        if (canWrite) {
+            sb.append("<details style=\"margin-top:12px\"><summary>新增自定义事实</summary>")
+                    .append("<form class=\"filters\" style=\"margin-top:8px\" method=\"post\" action=\"/workbench/bid/writing/facts\">")
+                    .append(csrf(token)).append(hidden("projectId", pid)).append(hidden("subject", subject))
+                    .append("<div><label>事实键</label><input type=\"text\" name=\"factKey\" placeholder=\"如 legal_representative\" required></div>")
+                    .append("<div><label>事实名称</label><input type=\"text\" name=\"factLabel\" placeholder=\"如 法定代表人\" required></div>")
+                    .append("<div style=\"flex:1;min-width:220px\"><label>事实值</label><input type=\"text\" name=\"factValue\" placeholder=\"须与标书正文保持一致\" required></div>")
+                    .append("<input type=\"hidden\" name=\"status\" value=\"confirmed\">")
+                    .append("<div class=\"filter-actions\"><button class=\"btn secondary\" type=\"submit\">新增事实</button></div>")
+                    .append("</form></details>");
+        }
+        return sb.append("</div></section>").toString();
+    }
+
+    private static String writingChaptersCard(Map<String, Object> view, String pid, String subject,
+            boolean canWrite, CsrfToken token) {
+        List<Map<String, Object>> chapters = mapList(view.get("chapters"));
+        StringBuilder sb = new StringBuilder("<section class=\"card\"><div class=\"card-h\"><h2>标书章节</h2>")
+                .append("<span class=\"hint\">格式模板章按招标原文复制；扩写章结合确认事实、招标条款、事前审核开放问题与千帆知识库片段生成；每次生成/编辑/还原都追加新版本</span></div>");
+        if (chapters.isEmpty()) {
+            return sb.append("<div class=\"card-b\"><p class=\"empty\">尚未规划目录。</p></div></section>").toString();
+        }
+        for (Map<String, Object> c : chapters) {
+            String cid = str(c.get("chapterId"));
+            boolean template = "locked_template".equals(str(c.get("chapterType")));
+            String content = str(c.get("content"));
+            boolean hasContent = !content.isBlank();
+            String generateUrl = "/workbench/bid/writing/chapters/" + enc(cid) + "/generate";
+            String saveUrl = "/workbench/bid/writing/chapters/" + enc(cid) + "/save";
+            String restoreUrl = "/workbench/bid/writing/chapters/" + enc(cid) + "/restore";
+            sb.append("<div class=\"card-b\" style=\"border-top:1px solid #EDF1F8\">")
+                    .append("<div style=\"display:flex;gap:8px;align-items:center;flex-wrap:wrap\"><b>")
+                    .append(esc(str(c.get("chapterNo")))).append(". ").append(esc(str(c.get("title"))))
+                    .append("</b><span class=\"badge ").append(template ? "run" : "muted").append("\">")
+                    .append(esc(str(c.get("typeLabel")))).append("</span><span class=\"badge ")
+                    .append(hasContent ? "ok" : "muted").append("\">").append(esc(str(c.get("statusLabel"))))
+                    .append("</span>");
+            if (Boolean.TRUE.equals(c.get("needsReview"))) {
+                sb.append("<span class=\"badge warn\">待人工确认</span>");
+            }
+            if (c.get("versionNo") != null) {
+                sb.append("<span class=\"hint\">当前 v").append(esc(str(c.get("versionNo")))).append(" · ")
+                        .append(esc(str(c.get("wordCount")))).append(" 字</span>");
+            }
+            sb.append("</div><div class=\"hint\" style=\"margin-top:4px\">").append(esc(str(c.get("brief"))))
+                    .append("</div>");
+            if (Boolean.TRUE.equals(c.get("templateMissing"))) {
+                sb.append("<div class=\"banner bad\" style=\"margin:8px 0\">格式模板章缺少招标文件原始模板正文：生成会被拦截；"
+                        + "请补充招标文件格式章节并重新解析/归口，或直接使用人工编辑填写正文。</div>");
+            }
+            if (canWrite) {
+                if (template) {
+                    if (!Boolean.TRUE.equals(c.get("templateMissing"))) {
+                        sb.append("<form class=\"inline-form\" style=\"margin-top:8px\" method=\"post\" action=\"")
+                                .append(generateUrl).append("\">").append(csrf(token))
+                                .append(hidden("projectId", pid)).append(hidden("subject", subject))
+                                .append("<button class=\"btn primary small\" type=\"submit\">")
+                                .append(hasContent ? "重新复制原文" : "按招标原文生成").append("</button></form>");
+                    }
+                } else {
+                    sb.append("<form class=\"filters\" style=\"margin-top:8px\" method=\"post\" action=\"")
+                            .append(generateUrl).append("\">").append(csrf(token))
+                            .append(hidden("projectId", pid)).append(hidden("subject", subject))
+                            .append("<div style=\"flex:1;min-width:260px\"><label>")
+                            .append(hasContent ? "按意见重写（可选；留空则重新生成）" : "生成要求（可选）")
+                            .append("</label><input type=\"text\" name=\"instruction\" placeholder=\"如：突出天津本地服务团队与 2 小时响应承诺\"></div>")
+                            .append("<div class=\"filter-actions\"><button class=\"btn primary small\" type=\"submit\">")
+                            .append(hasContent ? "按意见重写 / 重新生成" : "生成正文").append("</button></div></form>");
+                }
+                sb.append("<details style=\"margin-top:8px\"><summary>人工编辑正文</summary>")
+                        .append("<form method=\"post\" action=\"").append(saveUrl).append("\" style=\"margin-top:8px\">")
+                        .append(csrf(token)).append(hidden("projectId", pid)).append(hidden("subject", subject))
+                        .append("<textarea name=\"content\" rows=\"14\" style=\"font-family:ui-monospace,Menlo,monospace;line-height:1.6\"")
+                        .append(" placeholder=\"在此填写或粘贴章节 Markdown 正文\">")
+                        .append(WorkbenchController.esc(content)).append("</textarea>")
+                        .append("<div style=\"margin-top:8px\"><button class=\"btn secondary\" type=\"submit\">保存人工版本</button></div>")
+                        .append("</form></details>");
+            }
+            if (hasContent) {
+                sb.append("<details style=\"margin-top:8px\"><summary>查看当前正文（")
+                        .append(esc(str(c.get("wordCount")))).append(" 字）</summary>")
+                        .append("<pre style=\"white-space:pre-wrap;word-break:break-word;background:#F7F9FC;border:1px solid #EDF1F8;border-radius:10px;padding:12px;margin:8px 0 0;font:13px/1.7 inherit\">")
+                        .append(WorkbenchController.esc(content)).append("</pre></details>");
+            }
+            List<Map<String, Object>> versions = mapList(c.get("versions"));
+            if (!versions.isEmpty()) {
+                String currentVersionId = str(c.get("currentVersionId"));
+                sb.append("<details style=\"margin-top:8px\"><summary>版本历史（").append(versions.size())
+                        .append("）</summary><div class=\"table-wrap\"><table><thead><tr><th>版本</th><th>来源</th>")
+                        .append("<th>字数</th><th>说明 / 模型</th><th>时间</th>")
+                        .append(canWrite ? "<th>操作</th>" : "").append("</tr></thead><tbody>");
+                for (Map<String, Object> v : versions) {
+                    String vid = str(v.get("versionId"));
+                    sb.append("<tr><td><b>v").append(esc(str(v.get("versionNo")))).append("</b></td><td><span class=\"tag\">")
+                            .append(esc(str(v.get("changeLabel")))).append("</span></td><td>")
+                            .append(esc(str(v.get("wordCount")))).append("</td><td>");
+                    if (!str(v.get("instruction")).isBlank()) {
+                        sb.append("<div>").append(esc(cut(str(v.get("instruction")), 120))).append("</div>");
+                    }
+                    if (!str(v.get("modelSummary")).isBlank()) {
+                        sb.append("<div class=\"muted\">").append(esc(str(v.get("modelSummary")))).append("</div>");
+                    }
+                    if (!str(v.get("preview")).isBlank()) {
+                        sb.append("<div class=\"muted\">").append(esc(cut(str(v.get("preview")), 120))).append("</div>");
+                    }
+                    sb.append("</td><td class=\"muted\">").append(esc(str(v.get("createdAt")))).append("</td>");
+                    if (canWrite) {
+                        sb.append("<td>");
+                        if (!vid.equals(currentVersionId)) {
+                            sb.append("<form class=\"inline-form\" method=\"post\" action=\"").append(restoreUrl).append("\">")
+                                    .append(csrf(token)).append(hidden("projectId", pid)).append(hidden("subject", subject))
+                                    .append(hidden("versionId", vid))
+                                    .append("<button class=\"btn ghost small\" type=\"submit\">还原为新版本</button></form>");
+                        } else {
+                            sb.append("<span class=\"hint\">当前</span>");
+                        }
+                        sb.append("</td>");
+                    }
+                    sb.append("</tr>");
+                }
+                sb.append("</tbody></table></div></details>");
+            }
+            sb.append("</div>");
+        }
+        return sb.append("</section>").toString();
+    }
+
+    private static String writingCheckCard(Map<String, Object> view, String pid, String subject,
+            boolean canWrite, CsrfToken token) {
+        List<Map<String, Object>> issues = mapList(view.get("issues"));
+        StringBuilder sb = new StringBuilder("<section class=\"card\"><div class=\"card-h\"><h2>一致性自检</h2>")
+                .append("<span class=\"hint\">已确认事实覆盖、禁用口吻词（我们/你们）、占位符、字数下限、章节缺失与条款覆盖；每次执行整批替换上次结果</span></div>")
+                .append("<div class=\"card-b\">");
+        if (canWrite) {
+            sb.append("<form class=\"inline-form\" method=\"post\" action=\"/workbench/bid/writing/check\">")
+                    .append(csrf(token)).append(hidden("projectId", pid)).append(hidden("subject", subject))
+                    .append("<button class=\"btn primary\" type=\"submit\">执行一致性检查</button></form>");
+        } else {
+            sb.append("<p class=\"hint\">当前角色仅可查看自检结果。</p>");
+        }
+        if (issues.isEmpty()) {
+            sb.append("<p class=\"empty\">尚未执行一致性检查。</p>");
+        } else {
+            sb.append("<div class=\"table-wrap\"><table><thead><tr><th>严重度</th><th>类型</th><th>问题</th><th>证据 / 位置</th></tr></thead><tbody>");
+            for (Map<String, Object> issue : issues) {
+                String severity = str(issue.get("severity"));
+                sb.append("<tr><td><span class=\"badge ").append(writingSeverityBadgeClass(severity)).append("\">")
+                        .append(esc(str(issue.get("severityLabel")))).append("</span></td><td>")
+                        .append(esc(str(issue.get("typeLabel")))).append("</td><td>")
+                        .append(esc(str(issue.get("issueText")))).append("</td><td class=\"muted\">")
+                        .append(esc(str(issue.get("evidence")))).append("</td></tr>");
+            }
+            sb.append("</tbody></table></div>");
+        }
+        return sb.append("</div></section>").toString();
+    }
+
+    private static String writingCoverageCard(Map<String, Object> view) {
+        Map<String, Object> coverage = map(view.get("coverage"));
+        List<Map<String, Object>> uncovered = mapList(view.get("uncoveredClauses"));
+        StringBuilder sb = new StringBuilder("<section class=\"card\"><div class=\"card-h\"><h2>招标条款覆盖率</h2>")
+                .append("<span class=\"hint\">当前正文对启用招标条款关键词的命中情况（复用条款归口底账）</span></div>")
+                .append("<div class=\"card-b\"><div class=\"metric-grid\">")
+                .append(metricCard("条款覆盖率", str(coverage.get("pct")) + "%", "启用条款关键词命中"))
+                .append(metricCard("已覆盖", str(coverage.get("covered")), "命中任一关键词"))
+                .append(metricCard("启用条款", str(coverage.get("total")), "条款底账总数"))
+                .append("</div>");
+        if (uncovered.isEmpty()) {
+            sb.append("<p class=\"empty\">全部启用招标条款均在正文命中关键词（或尚未生成正文）。</p>");
+        } else {
+            int limit = Math.min(uncovered.size(), 60);
+            sb.append("<div class=\"table-wrap\"><table><thead><tr><th>条款号</th><th>类别</th><th>招标要求</th><th>定位</th></tr></thead><tbody>");
+            for (int i = 0; i < limit; i++) {
+                Map<String, Object> row = uncovered.get(i);
+                sb.append("<tr><td>").append(esc(str(row.get("code")))).append("</td><td>")
+                        .append(esc(str(row.get("categoryLabel")))).append("</td><td><b>")
+                        .append(esc(str(row.get("title")))).append("</b><div class=\"muted\">")
+                        .append(esc(str(row.get("body")))).append("</div></td><td class=\"muted\">")
+                        .append(esc(str(row.get("locator")))).append("</td></tr>");
+            }
+            sb.append("</tbody></table></div>");
+            if (uncovered.size() > limit) {
+                sb.append("<p class=\"hint\">共 ").append(uncovered.size()).append(" 条未覆盖，仅展示前 ")
+                        .append(limit).append(" 条；完整清单见 HTML 自检报告。</p>");
+            }
+        }
+        return sb.append("</div></section>").toString();
+    }
+
+    private static String factBadgeClass(String status) {
+        return switch (status == null ? "" : status) {
+            case "confirmed" -> "ok";
+            case "ignored" -> "muted";
+            default -> "warn";
+        };
+    }
+
+    private static String writingSeverityBadgeClass(String severity) {
+        return switch (severity == null ? "" : severity) {
+            case "HIGH" -> "bad";
+            case "MEDIUM" -> "warn";
+            default -> "muted";
+        };
+    }
+
+    @GetMapping("/materials")
+    public ResponseEntity<String> materialsPage(
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @RequestParam(value = "subject", required = false) String subject,
+            @RequestParam(value = "edit", required = false) String edit,
+            @AuthenticationPrincipal PilotUserPrincipal user, CsrfToken token, Model model) {
+        String pid;
+        String selected;
+        try {
+            pid = requireProject(user, projectId);
+            requireMaterialsAccess(user);
+            selected = resolveMaterialSubject(user, pid, subject, false);
+        } catch (AccessDeniedException e) {
+            return forbidden(e, user, token);
+        }
+        Map<String, Object> view = selected == null ? null : materials.view(user.tenantId(), selected, LocalDate.now());
+        if (view == null) {
+            view = Map.of("summary", Map.of(), "materials", List.of(), "qualifications", List.of());
+        }
+        Map<String, Object> summary = map(view.get("summary"));
+        List<Map<String, Object>> materialRows = mapList(view.get("materials"));
+        List<Map<String, Object>> qualificationRows = mapList(view.get("qualifications"));
+        boolean canWrite = canWriteMaterials(user) && selected != null;
+        String editId = trim(edit);
+        Map<String, Object> editRow = null;
+        if (editId != null) {
+            for (Map<String, Object> row : qualificationRows) {
+                if (editId.equals(str(row.get("qualificationId")))) {
+                    editRow = row;
+                    break;
+                }
+            }
+        }
+        String selfPath = link(materialsPath(selected), user, pid);
+        String writingLink = canAccessWriting(user) && selected != null
+                ? " <a class=\"btn secondary\" href=\""
+                        + esc(link("/workbench/bid/writing?subject=" + enc(selected), user, pid))
+                        + "\">去写标书</a>"
+                : "";
+        String body = """
+                <div class="page-head">
+                  <div>
+                    <h1>企业资料台账</h1>
+                    <p class="sub">按投标人主体维护资质证书、资信证明与内部资料；上传文本资料自动解析文本块，可登记千帆知识库映射，并在标书撰写证据包中优先引用有效资质。</p>
+                  </div>
+                  <div class="right"><a class="btn" href="__SELF__">刷新</a>__WRITING_LINK__</div>
+                </div>
+                __BANNERS__
+                __TABS__
+                __SUBJECT_BAR__
+                <div class="metric-grid">
+                  <div class="metric"><div class="k">内部资料</div><div class="v">__MATERIALS_TOTAL__</div><div class="d">已解析 __PARSED__ · 解析失败 __PARSE_FAILED__</div></div>
+                  <div class="metric"><div class="k">千帆已映射</div><div class="v">__KB_MAPPED__</div><div class="d">已登记 kb_document_id 的资料</div></div>
+                  <div class="metric"><div class="k">有效资质</div><div class="v">__QUAL_ACTIVE__</div><div class="d">台账共 __QUAL_TOTAL__ 条</div></div>
+                  <div class="metric"><div class="k">过期 / 失效</div><div class="v">__QUAL_INVALID__</div><div class="d">临期（30 天内）__QUAL_EXPIRING__ 条</div></div>
+                </div>
+                __UPLOAD_CARD__
+                __MATERIALS_CARD__
+                __QUALIFICATIONS_CARD__
+                """;
+        return WorkbenchController.html(WorkbenchController.page(
+                WorkbenchController.shell(user, token, "bid", "企业资料", body),
+                WorkbenchController.values(
+                        "__SELF__", selfPath,
+                        "__WRITING_LINK__", writingLink,
+                        "__BANNERS__", WorkbenchController.banners(model),
+                        "__TABS__", tabs("materials", user, pid),
+                        "__SUBJECT_BAR__", materialsSubjectBar(user, pid, selected),
+                        "__MATERIALS_TOTAL__", String.valueOf(num(summary.get("materialsTotal"))),
+                        "__PARSED__", String.valueOf(num(summary.get("parsed"))),
+                        "__PARSE_FAILED__", String.valueOf(num(summary.get("parseFailed"))),
+                        "__KB_MAPPED__", String.valueOf(num(summary.get("kbMapped"))),
+                        "__QUAL_ACTIVE__", String.valueOf(num(summary.get("qualificationsActive"))),
+                        "__QUAL_TOTAL__", String.valueOf(num(summary.get("qualificationsTotal"))),
+                        "__QUAL_INVALID__", String.valueOf(num(summary.get("qualificationsInvalid"))),
+                        "__QUAL_EXPIRING__", String.valueOf(num(summary.get("qualificationsExpiring"))),
+                        "__UPLOAD_CARD__", materialsUploadCard(pid, selected, token, canWrite),
+                        "__MATERIALS_CARD__", materialsListCard(pid, selected, token, canWrite, materialRows),
+                        "__QUALIFICATIONS_CARD__", qualificationsCard(pid, selected, token, canWrite,
+                                qualificationRows, materialRows, editRow, selfPath))));
+    }
+
+    @PostMapping("/materials/upload")
+    public String uploadMaterial(
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(value = "materialType", required = false) String materialType,
+            @RequestParam(value = "title", required = false) String title,
+            @RequestParam(value = "subject", required = false) String subject,
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        String pid = fallbackProject(user, projectId);
+        String redirectSubject = isSupplier(user) ? nullToEmpty(user.supplierSubject()) : nullToEmpty(trim(subject));
+        try {
+            pid = requireProject(user, projectId);
+            requireMaterialsWrite(user);
+            String target = resolveMaterialSubject(user, pid, subject, true);
+            redirectSubject = target;
+            byte[] bytes;
+            try {
+                bytes = file.getBytes();
+            } catch (IOException e) {
+                throw new IllegalStateException("读取上传文件失败：" + e.getMessage(), e);
+            }
+            Map<String, Object> result = materials.upload(user.tenantId(), target, trim(materialType),
+                    trim(title), bytes, originalFilename(file), user.userId(), user.displayName());
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("projectId", pid);
+            detail.put("subject", target);
+            detail.put("materialId", result.get("materialId"));
+            detail.put("filename", result.get("filename"));
+            detail.put("materialType", result.get("materialType"));
+            detail.put("parseStatus", result.get("parseStatus"));
+            audit(user, "BID_SUPPLIER_MATERIAL_UPLOAD", String.valueOf(result.get("materialId")), detail);
+            String notice = "已上传内部资料：" + result.get("filename");
+            if ("PARSED".equals(result.get("parseStatus"))) {
+                notice += "（解析 " + result.get("chunkCount") + " 个文本块）";
+            } else if (result.get("parseError") != null) {
+                notice += "；解析失败：" + result.get("parseError");
+            }
+            redirect.addFlashAttribute("notice", notice);
+        } catch (Exception e) {
+            redirect.addFlashAttribute("error", WorkbenchController.message(e));
+        }
+        return "redirect:" + redirectPath(materialsPath(redirectSubject), user, pid);
+    }
+
+    @PostMapping("/materials/{materialId}/kb")
+    public String mapMaterialKb(
+            @PathVariable String materialId,
+            @RequestParam(value = "kbDocumentId", required = false) String kbDocumentId,
+            @RequestParam(value = "kbKnowledgebaseId", required = false) String kbKnowledgebaseId,
+            @RequestParam(value = "kbProjectId", required = false) String kbProjectId,
+            @RequestParam(value = "subject", required = false) String subject,
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        String pid = fallbackProject(user, projectId);
+        String redirectSubject = isSupplier(user) ? nullToEmpty(user.supplierSubject()) : nullToEmpty(trim(subject));
+        try {
+            pid = requireProject(user, projectId);
+            requireMaterialsWrite(user);
+            String target = resolveMaterialSubject(user, pid, subject, true);
+            redirectSubject = target;
+            SupplierMaterialStore.Material updated = materials.registerKbMapping(user.tenantId(), target,
+                    materialId, kbDocumentId, kbKnowledgebaseId, kbProjectId);
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("projectId", pid);
+            detail.put("subject", target);
+            detail.put("materialId", updated.materialId());
+            detail.put("kbDocumentId", updated.kbDocumentId());
+            detail.put("kbKnowledgebaseId", nullToEmpty(updated.kbKnowledgebaseId()));
+            detail.put("kbProjectId", nullToEmpty(updated.kbProjectId()));
+            audit(user, "BID_SUPPLIER_MATERIAL_KB_MAP", updated.materialId(), detail);
+            redirect.addFlashAttribute("notice", "已登记千帆知识库映射：" + updated.title()
+                    + " → " + updated.kbDocumentId());
+        } catch (Exception e) {
+            redirect.addFlashAttribute("error", WorkbenchController.message(e));
+        }
+        return "redirect:" + redirectPath(materialsPath(redirectSubject), user, pid);
+    }
+
+    @PostMapping("/materials/qualifications")
+    public String saveMaterialQualification(
+            @RequestParam(value = "qualificationId", required = false) String qualificationId,
+            @RequestParam(value = "materialType", required = false) String materialType,
+            @RequestParam(value = "name", required = false) String name,
+            @RequestParam(value = "certNo", required = false) String certNo,
+            @RequestParam(value = "issuer", required = false) String issuer,
+            @RequestParam(value = "levelOrScope", required = false) String levelOrScope,
+            @RequestParam(value = "validFrom", required = false) String validFrom,
+            @RequestParam(value = "validTo", required = false) String validTo,
+            @RequestParam(value = "status", required = false) String status,
+            @RequestParam(value = "sourceMaterialId", required = false) String sourceMaterialId,
+            @RequestParam(value = "assetId", required = false) String assetId,
+            @RequestParam(value = "fieldsJson", required = false) String fieldsJson,
+            @RequestParam(value = "subject", required = false) String subject,
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        String pid = fallbackProject(user, projectId);
+        String redirectSubject = isSupplier(user) ? nullToEmpty(user.supplierSubject()) : nullToEmpty(trim(subject));
+        try {
+            pid = requireProject(user, projectId);
+            requireMaterialsWrite(user);
+            String target = resolveMaterialSubject(user, pid, subject, true);
+            redirectSubject = target;
+            String cleanQualificationId = trim(qualificationId);
+            boolean created = cleanQualificationId == null;
+            LocalDate from = parseDateParam(validFrom, "有效期开始日期");
+            LocalDate to = parseDateParam(validTo, "有效期截止日期");
+            SupplierMaterialStore.Qualification saved = materials.saveQualification(user.tenantId(), target,
+                    cleanQualificationId, trim(materialType), name, certNo, issuer, levelOrScope,
+                    from, to, status, sourceMaterialId, assetId, fieldsJson, user.userId());
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("projectId", pid);
+            detail.put("subject", target);
+            detail.put("qualificationId", saved.qualificationId());
+            detail.put("name", saved.name());
+            detail.put("status", saved.status());
+            detail.put("created", created);
+            audit(user, "BID_SUPPLIER_QUALIFICATION_SAVE", saved.qualificationId(), detail);
+            redirect.addFlashAttribute("notice", (created ? "已新增资质：" : "已更新资质：") + saved.name());
+        } catch (Exception e) {
+            redirect.addFlashAttribute("error", WorkbenchController.message(e));
+        }
+        return "redirect:" + redirectPath(materialsPath(redirectSubject), user, pid);
+    }
+
+    @PostMapping("/materials/qualifications/{qualificationId}/delete")
+    public String deleteMaterialQualification(
+            @PathVariable String qualificationId,
+            @RequestParam(value = "subject", required = false) String subject,
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        String pid = fallbackProject(user, projectId);
+        String redirectSubject = isSupplier(user) ? nullToEmpty(user.supplierSubject()) : nullToEmpty(trim(subject));
+        try {
+            pid = requireProject(user, projectId);
+            requireMaterialsWrite(user);
+            String target = resolveMaterialSubject(user, pid, subject, true);
+            redirectSubject = target;
+            boolean deleted = materials.deleteQualification(user.tenantId(), target, qualificationId);
+            if (!deleted) {
+                throw new IllegalArgumentException("资质不存在或不属于当前投标人：" + qualificationId);
+            }
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("projectId", pid);
+            detail.put("subject", target);
+            detail.put("qualificationId", qualificationId);
+            audit(user, "BID_SUPPLIER_QUALIFICATION_DELETE", qualificationId, detail);
+            redirect.addFlashAttribute("notice", "已删除资质：" + qualificationId);
+        } catch (Exception e) {
+            redirect.addFlashAttribute("error", WorkbenchController.message(e));
+        }
+        return "redirect:" + redirectPath(materialsPath(redirectSubject), user, pid);
     }
 
     @GetMapping("/findings")
@@ -307,6 +1898,9 @@ public class BidWorkbenchController {
             pid = requireProject(user, projectId);
         } catch (AccessDeniedException e) {
             return forbidden(e, user, token);
+        }
+        if (isSupplier(user)) {
+            return forbidden(new AccessDeniedException("投标工作台账号仅可访问文档准备与事前审核，不可访问招标工作台评标页面"), user, token);
         }
         String docId = trim(documentId);
         String verdictFilter = trim(verdict);
@@ -378,6 +1972,9 @@ public class BidWorkbenchController {
             pid = requireProject(user, projectId);
         } catch (AccessDeniedException e) {
             return forbidden(e, user, token);
+        }
+        if (isSupplier(user)) {
+            return forbidden(new AccessDeniedException("投标工作台账号仅可访问文档准备与事前审核，不可访问招标工作台评标页面"), user, token);
         }
         String selected = nullToEmpty(trim(subject));
         Map<String, Object> result = null;
@@ -460,6 +2057,9 @@ public class BidWorkbenchController {
         } catch (AccessDeniedException e) {
             return forbidden(e, user, token);
         }
+        if (isSupplier(user)) {
+            return forbidden(new AccessDeniedException("投标工作台账号仅可访问文档准备与事前审核，不可访问招标工作台评标页面"), user, token);
+        }
         List<Map<String, Object>> rows = artifactList(user, pid, LIST_LIMIT);
         List<BidDocumentView> docs = documents.list(user.tenantId(), pid, null, null, LIST_LIMIT);
         boolean canExport = canReview(user);
@@ -511,7 +2111,7 @@ public class BidWorkbenchController {
         String pid = fallbackProject(user, projectId);
         try {
             pid = requireProject(user, projectId);
-            requirePrep(user);
+            requireDocPrep(user);
             byte[] bytes;
             try {
                 bytes = file.getBytes();
@@ -546,7 +2146,7 @@ public class BidWorkbenchController {
         String pid = fallbackProject(user, projectId);
         try {
             pid = requireProject(user, projectId);
-            requirePrep(user);
+            requireDocPrep(user);
             parseService.register(user.tenantId(), pid, documentId, null, trim(kind), trim(subject), trim(version));
             audit(user, "BID_DOCUMENT_REGISTER", documentId,
                     Map.of("projectId", pid, "kind", trim(kind), "subject", nullToEmpty(subject),
@@ -566,7 +2166,7 @@ public class BidWorkbenchController {
         String pid = fallbackProject(user, projectId);
         try {
             pid = requireProject(user, projectId);
-            requirePrep(user);
+            requireDocPrep(user);
             Map<String, Object> result = parseService.parse(user.tenantId(), pid, documentId);
             audit(user, "BID_DOCUMENT_PARSE", documentId, Map.of("projectId", pid,
                     "blockCount", String.valueOf(result.get("blockCount")),
@@ -589,7 +2189,7 @@ public class BidWorkbenchController {
         String pid = fallbackProject(user, projectId);
         try {
             pid = requireProject(user, projectId);
-            requirePrep(user);
+            requireDocPrep(user);
             String mode = "auto".equalsIgnoreCase(trim(assist)) ? "auto" : "off";
             Map<String, Object> result = clauses.extract(user.tenantId(), pid, documentId, mode);
             audit(user, "BID_CLAUSE_EXTRACT", documentId, Map.of("projectId", pid, "assist", mode,
@@ -643,7 +2243,7 @@ public class BidWorkbenchController {
         String pid = fallbackProject(user, projectId);
         try {
             pid = requireProject(user, projectId);
-            requirePrep(user);
+            requireDocPrep(user);
             String docId = trim(documentId);
             Map<String, Object> result = clauses.indexBuild(user.tenantId(), pid, docId,
                     includeDisabled != null, LIST_LIMIT);
@@ -1079,6 +2679,204 @@ public class BidWorkbenchController {
         return v == Math.rint(v) ? String.valueOf((long) v) : String.valueOf(v);
     }
 
+    private static String precheckForm(String pid, List<Map<String, Object>> bidders, String selected,
+            String category, CsrfToken token) {
+        if (bidders.isEmpty()) {
+            return "<p class=\"hint\">还没有带投标人的投标文件：先在「项目文件」上传并选择类型“投标文件/报价清单”、"
+                    + "填写投标人全称并完成解析，再回来运行事前审核。</p>";
+        }
+        StringBuilder subjects = new StringBuilder();
+        for (Map<String, Object> bidder : bidders) {
+            String subject = String.valueOf(bidder.get("subject"));
+            subjects.append("<option value=\"").append(WorkbenchController.esc(subject)).append("\"")
+                    .append(subject.equals(selected) ? " selected" : "").append(">")
+                    .append(WorkbenchController.esc(subject))
+                    .append("（").append(num(bidder.get("docCount"))).append(" 册，已解析 ")
+                    .append(num(bidder.get("parsed"))).append(" 册）</option>");
+        }
+        return "<form class=\"filters\" method=\"post\" action=\"/workbench/bid/precheck/run\">"
+                + csrf(token) + hidden("projectId", pid)
+                + "<div><label>投标人</label><select name=\"subject\">" + subjects + "</select></div>"
+                + "<div><label>要求类别</label><select name=\"category\"><option value=\"\">全部类别</option>"
+                + optionsWithEmpty(BidConstants.CATEGORY_CODES, BidConstants.CATEGORY_LABELS, category)
+                + "</select></div>"
+                + "<div><label>重跑口径</label><label class=\"check\" style=\"margin-top:0\">"
+                + "<input type=\"checkbox\" name=\"keepReviewed\" value=\"1\" checked>保留人工复核过的结论</label></div>"
+                + "<div class=\"filter-actions\"><button class=\"btn primary\" type=\"submit\">运行事前审核</button></div>"
+                + "</form>"
+                + "<p class=\"hint\">前提：招标文件已完成条款归口且条款启用；投标文件已解析出文本层。"
+                + "A05 按归口类别映射严重度（废标红线→废标阻断，资格/硬性→高风险，格式/编制/评分→一般，技术等→优化），"
+                + "未解析文件生成 P01 文件可用性问题。</p>";
+    }
+
+    private static String precheckSummary(Map<String, Object> matrix) {
+        Map<String, Object> summary = map(matrix.get("summary"));
+        Object bySeverity = matrix.get("bySeverity");
+        StringBuilder sb = new StringBuilder("<div class=\"metric-grid\">")
+                .append(metricCard("要求条款", summary.get("clausesTotal"), "统一条款归口底账"))
+                .append(metricCard("已检查", summary.get("checked"), "已有 A05 条款结论"))
+                .append(metricCard("待检查", summary.get("pending"), "尚未覆盖的启用条款"))
+                .append(metricCard("待复核", summary.get("pendingReview"), "open 状态结论"))
+                .append("</div><div class=\"metric-grid\">");
+        String[][] sevMeta = {
+                {"BLOCKER", "废标红线类问题，优先处理"},
+                {"HIGH", "资格/硬性响应/文件可用性"},
+                {"MEDIUM", "格式/编制/评分项覆盖"},
+                {"LOW", "技术建议与优化项"}};
+        for (String[] meta : sevMeta) {
+            sb.append(metricCard(BidConstants.SEVERITY_LABELS.get(meta[0]),
+                    String.valueOf(BidPrecheckPolicy.severityCount(bySeverity, meta[0])), meta[1]));
+        }
+        sb.append("</div>");
+        return sb.toString();
+    }
+
+    private static String precheckMatrixCard(Map<String, Object> matrix, boolean canReview,
+            CsrfToken token, String pid, String subject) {
+        List<Map<String, Object>> rows = mapList(matrix.get("rows"));
+        int cols = canReview ? 7 : 6;
+        StringBuilder sb = new StringBuilder("<section class=\"card\"><div class=\"card-h\">")
+                .append("<h2>投标响应矩阵（招标要求 × 响应结论）</h2><span class=\"hint\">")
+                .append(esc(str(matrix.get("method")))).append("</span></div>")
+                .append("<div class=\"table-wrap\"><table><thead><tr><th>招标要求</th><th>归口 / 主题</th>")
+                .append("<th>响应结论</th><th>严重度</th><th>响应证据 / 修改建议</th><th>状态</th>")
+                .append(canReview ? "<th>复核</th>" : "").append("</tr></thead><tbody>");
+        if (rows.isEmpty()) {
+            sb.append("<tr><td colspan=\"").append(cols)
+                    .append("\" class=\"empty\">暂无启用招标条款：请先在「项目文件」解析招标文件并完成条款归口。</td></tr>");
+        }
+        for (Map<String, Object> row : rows) {
+            String verdict = str(row.get("verdict"));
+            String findingId = str(row.get("findingId"));
+            String status = str(row.get("status"));
+            sb.append("<tr><td style=\"white-space:normal;max-width:340px\"><div>");
+            if (!str(row.get("code")).isBlank()) {
+                sb.append("<span class=\"tag\">").append(esc(str(row.get("code")))).append("</span> ");
+            }
+            sb.append("<b>").append(esc(str(row.get("title")))).append("</b></div>")
+                    .append("<div class=\"evidence\">").append(esc(str(row.get("body")))).append("</div>")
+                    .append("<div class=\"muted\">").append(esc(str(row.get("locator")))).append("</div></td><td>")
+                    .append("<span class=\"badge run\">").append(esc(str(row.get("categoryLabel")))).append("</span>")
+                    .append("<div class=\"muted\">").append(esc(str(row.get("themeLabel")))).append("</div></td><td>")
+                    .append("<span class=\"badge ").append(verdictClass(verdict)).append("\">")
+                    .append(esc(str(row.get("verdictLabel")))).append("</span>");
+            if (!findingId.isBlank()) {
+                sb.append("<div class=\"muted\"><span class=\"tag\">")
+                        .append(esc(str(row.get("checkCode")))).append("</span></div>");
+            }
+            sb.append("</td><td><span class=\"badge ").append(severityBadgeClass(str(row.get("severity"))))
+                    .append("\">").append(esc(str(row.get("severityLabel")))).append("</span></td>")
+                    .append("<td style=\"white-space:normal;max-width:440px\">");
+            if (!str(row.get("evidence")).isBlank()) {
+                sb.append("<div class=\"evidence\">").append(esc(str(row.get("evidence")))).append("</div>");
+            }
+            if (!str(row.get("limitation")).isBlank()) {
+                sb.append("<div class=\"muted\">").append(esc(str(row.get("limitation")))).append("</div>");
+            }
+            if (!str(row.get("suggestion")).isBlank()) {
+                sb.append("<div><b>修改建议：</b>").append(esc(str(row.get("suggestion")))).append("</div>");
+            }
+            sb.append("</td><td>");
+            if (findingId.isBlank()) {
+                sb.append("<span class=\"badge muted\">").append(esc(str(row.get("statusLabel"))))
+                        .append("</span>");
+            } else {
+                sb.append(findingStatus(status));
+            }
+            sb.append("</td>");
+            if (canReview) {
+                sb.append("<td>");
+                if (!findingId.isBlank()) {
+                    sb.append(precheckReviewForm(findingId, status, token, pid, subject));
+                }
+                sb.append("</td>");
+            }
+            sb.append("</tr>");
+        }
+        sb.append("</tbody></table></div></section>");
+        return sb.toString();
+    }
+
+    private static String precheckDocIssuesCard(List<Map<String, Object>> docIssues, boolean canReview,
+            CsrfToken token, String pid, String subject) {
+        if (docIssues.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder("<section class=\"card\"><div class=\"card-h\">")
+                .append("<h2>文件可用性问题（P01）</h2><span class=\"hint\">未解析成功的投标/报价文件未进入 A05 证据池</span>")
+                .append("</div><div class=\"table-wrap\"><table><thead><tr><th>文件</th><th>结论 / 严重度</th>")
+                .append("<th>证据</th><th>修改建议</th><th>状态</th>")
+                .append(canReview ? "<th>复核</th>" : "").append("</tr></thead><tbody>");
+        for (Map<String, Object> row : docIssues) {
+            String findingId = str(row.get("findingId"));
+            String status = str(row.get("status"));
+            sb.append("<tr><td><span class=\"tag\">").append(esc(shortId(str(row.get("documentId")))))
+                    .append("</span></td><td><span class=\"badge ").append(verdictClass(str(row.get("verdict"))))
+                    .append("\">").append(esc(str(row.get("verdictLabel")))).append("</span> <span class=\"badge ")
+                    .append(severityBadgeClass(str(row.get("severity")))).append("\">")
+                    .append(esc(str(row.get("severityLabel")))).append("</span></td><td style=\"white-space:normal;max-width:420px\">")
+                    .append(esc(str(row.get("evidence")))).append("</td><td style=\"white-space:normal;max-width:340px\">")
+                    .append(esc(str(row.get("suggestion")))).append("</td><td>")
+                    .append(findingStatus(status)).append("</td>");
+            if (canReview) {
+                sb.append("<td>").append(findingId.isBlank() ? ""
+                        : precheckReviewForm(findingId, status, token, pid, subject)).append("</td>");
+            }
+            sb.append("</tr>");
+        }
+        sb.append("</tbody></table></div></section>");
+        return sb.toString();
+    }
+
+    private static String precheckReviewForm(String findingId, String status, CsrfToken token,
+            String pid, String subject) {
+        return "<form class=\"form-row\" method=\"post\" action=\"/workbench/bid/precheck/findings/"
+                + enc(findingId) + "/review\">" + csrf(token) + hidden("projectId", pid)
+                + hidden("subject", subject)
+                + "<select name=\"status\" aria-label=\"复核状态\">" + statusOptions(status) + "</select>"
+                + "<input type=\"text\" name=\"note\" placeholder=\"复核意见\" style=\"width:110px\">"
+                + "<button class=\"btn primary small\" type=\"submit\">记录</button></form>";
+    }
+
+    private static String severityBadgeClass(String severity) {
+        return switch (severity == null ? "" : severity) {
+            case "BLOCKER" -> "bad";
+            case "HIGH" -> "warn";
+            case "MEDIUM" -> "run";
+            case "LOW" -> "muted";
+            default -> "muted";
+        };
+    }
+
+    private static String writingSeveritySummaryText(Object bySeverity) {
+        Map<?, ?> counts = bySeverity instanceof Map<?, ?> m ? m : Map.of();
+        return "高 " + writingSeverityCount(counts.get("HIGH")) + " / 中 "
+                + writingSeverityCount(counts.get("MEDIUM")) + " / 低 "
+                + writingSeverityCount(counts.get("LOW"));
+    }
+
+    private static int writingSeverityCount(Object value) {
+        return value instanceof Number n ? n.intValue() : 0;
+    }
+
+    private static String severitySummaryText(Object bySeverity) {
+        StringBuilder sb = new StringBuilder();
+        for (String sev : BidConstants.SEVERITIES) {
+            if (sb.length() > 0) {
+                sb.append(" / ");
+            }
+            sb.append(BidConstants.SEVERITY_LABELS.get(sev)).append(" ")
+                    .append(BidPrecheckPolicy.severityCount(bySeverity, sev));
+        }
+        return sb.toString();
+    }
+
+    private static String precheckNotice(Map<String, Object> result) {
+        return "事前审核完成：条款 " + num(result.get("clausesChecked")) + " 条，文件可用性问题 "
+                + num(result.get("documentIssues")) + " 条（"
+                + severitySummaryText(result.get("bySeverity")) + "）";
+    }
+
     private static String findingRows(List<Map<String, Object>> rows, boolean canReview,
             CsrfToken token, String pid, PilotUserPrincipal user) {
         if (rows.isEmpty()) {
@@ -1227,16 +3025,845 @@ public class BidWorkbenchController {
         return sb.toString();
     }
 
+    @GetMapping("/workflow")
+    public ResponseEntity<String> workflowPage(
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @RequestParam(value = "flowId", required = false) String flowId,
+            @AuthenticationPrincipal PilotUserPrincipal user, CsrfToken token, Model model) {
+        String pid;
+        try {
+            pid = requireProject(user, projectId);
+        } catch (AccessDeniedException e) {
+            return forbidden(e, user, token);
+        }
+        if (isSupplier(user)) {
+            return forbidden(new AccessDeniedException("投标工作台账号仅可访问文档准备与事前审核，不可访问招标工作台评标页面"), user, token);
+        }
+        List<String> subjects = new ArrayList<>();
+        for (Map<String, Object> row : mapList(reviews.bidderList(user.tenantId(), pid).get("bidders"))) {
+            if (num(row.get("parsed")) > 0 && num(row.get("blocks")) > 0) {
+                String subject = trim(str(row.get("subject")));
+                if (subject != null && !subjects.contains(subject)) {
+                    subjects.add(subject);
+                }
+            }
+        }
+        List<Map<String, Object>> flowRows = mapList(flows.list(user, pid, 100).get("flows"));
+        List<Map<String, Object>> templates = new ArrayList<>();
+        Map<String, Object> templateListResp = flows.listTemplates(user);
+        if (templateListResp != null) {
+            templates = mapList(templateListResp.get("templates"));
+        }
+        String selectedId = trim(flowId);
+        if (selectedId == null && !flowRows.isEmpty()) {
+            selectedId = trim(str(flowRows.get(0).get("flowId")));
+        }
+        Map<String, Object> detail = null;
+        String detailError = null;
+        if (selectedId != null) {
+            try {
+                Map<String, Object> loaded = flows.get(user, selectedId);
+                if (!pid.equals(str(loaded.get("projectId")))) {
+                    detailError = "该评标流程不属于当前项目";
+                } else {
+                    detail = loaded;
+                }
+            } catch (RuntimeException e) {
+                detailError = WorkbenchController.message(e);
+            }
+        }
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("<div class=\"page-head\"><div><h1>评标流程</h1>")
+                .append("<p class=\"sub\">参照 BBMG 九个数字员工五阶段编排：extract → tender → bid_parse → scoring → report；tender 完成后暂停等待人工确认评分表。</p></div>")
+                .append("<div class=\"right\"><a class=\"btn\" href=\"")
+                .append(esc(link("/workbench/bid/workflow", user, pid))).append("\">刷新</a>")
+                .append("<a class=\"btn secondary\" href=\"")
+                .append(esc(link("/workbench/bid/documents", user, pid))).append("\">项目文件</a></div></div>")
+                .append(WorkbenchController.banners(model))
+                .append(tabs("workflow", user, pid));
+
+        int activeCount = 0;
+        int awaitingCount = 0;
+        int completedCount = 0;
+        for (Map<String, Object> row : flowRows) {
+            String st = str(row.get("status"));
+            if (BidEvalFlow.RUNNING.equals(st)) {
+                activeCount++;
+            } else if (BidEvalFlow.AWAITING_RUBRIC.equals(st)) {
+                awaitingCount++;
+            } else if (BidEvalFlow.COMPLETED.equals(st)) {
+                completedCount++;
+            }
+        }
+        sb.append("<div class=\"metric-grid\">")
+                .append(metricCard("评标流程", flowRows.size(), "当前项目全部流程"))
+                .append(metricCard("执行中 / 待确认", activeCount + awaitingCount,
+                        "执行中 " + activeCount + " · 待确认 " + awaitingCount))
+                .append(metricCard("已完成", completedCount, "已生成评标报告"))
+                .append(metricCard("可评投标人", subjects.size(), "已解析投标文件的投标人"))
+                .append("</div>");
+
+        sb.append("<div class=\"banner info\"><span>流程模板（五阶段骨架、数字员工启停、单步超时、评分项上限）由管理端维护");
+        if ("ADMIN".equals(user.role())) {
+            sb.append("：<a href=\"/workbench/settings/flow-templates\">前往管理端 › 流程模板</a>");
+        } else {
+            sb.append("，如需调整请联系管理员");
+        }
+        sb.append("；发起流程时可在下方选择模板，创建时会快照模板配置。</span></div>");
+        if (canPrep(user)) {
+            sb.append(workflowCreateCard(pid, user, subjects, token, templates));
+        }
+        sb.append(workflowListCard(flowRows, selectedId, user, pid));
+        if (detailError != null) {
+            sb.append("<div class=\"banner bad\">").append(esc(detailError)).append("</div>");
+        }
+        if (detail != null) {
+            sb.append(workflowDetail(pid, detail, user, token));
+        }
+        sb.append("<script src=\"/workbench-flow.js\" defer></script>");
+        return WorkbenchController.html(WorkbenchController.page(
+                WorkbenchController.shell(user, token, "bid", "评标流程", sb.toString()),
+                WorkbenchController.values()));
+    }
+
+    @PostMapping("/workflow")
+    public String createWorkflow(
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @RequestParam(value = "name", required = false) String name,
+            @RequestParam(value = "subject", required = false) String subject,
+            @RequestParam(value = "maxItems", required = false) String maxItems,
+            @RequestParam(value = "templateId", required = false) String templateId,
+            @AuthenticationPrincipal PilotUserPrincipal user,
+            RedirectAttributes redirect) {
+        String pid = null;
+        try {
+            pid = requireProject(user, projectId);
+            requirePrep(user);
+            Integer max = null;
+            String maxText = trim(maxItems);
+            if (maxText != null) {
+                try {
+                    max = Integer.valueOf(maxText);
+                } catch (NumberFormatException e) {
+                    throw BidEvalFlowException.badRequest("FLOW_RUBRIC_INVALID", "评分项上限须为 1-30 的整数");
+                }
+                if (max < 1 || max > 30) {
+                    throw BidEvalFlowException.badRequest("FLOW_RUBRIC_INVALID", "评分项上限须为 1-30 的整数");
+                }
+            }
+            String subjectText = trim(subject);
+            List<String> subjects = subjectText == null ? null : List.of(subjectText);
+            Map<String, Object> created = flows.create(user,
+                    new CreateFlowRequest(pid, trim(name), subjects, max, trim(templateId)));
+            redirect.addFlashAttribute("notice", "评标流程已创建并开始执行：" + created.get("flowId"));
+            return "redirect:" + redirectPath(
+                    "/workbench/bid/workflow?flowId=" + enc(str(created.get("flowId"))), user, pid);
+        } catch (RuntimeException e) {
+            redirect.addFlashAttribute("error", WorkbenchController.message(e));
+            return "redirect:" + redirectPath("/workbench/bid/workflow", user, pid);
+        }
+    }
+
+    @PostMapping("/workflow/{flowId}/rubric")
+    public String confirmWorkflowRubric(
+            @PathVariable String flowId,
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @RequestParam(value = "itemId", required = false) List<String> itemIds,
+            @RequestParam(value = "itemName", required = false) List<String> itemNames,
+            @RequestParam(value = "itemCriteria", required = false) List<String> itemCriterias,
+            @RequestParam(value = "itemMaxScore", required = false) List<String> itemScores,
+            @RequestParam(value = "itemKind", required = false) List<String> itemKinds,
+            @RequestParam(value = "gateClauseId", required = false) List<String> gateIds,
+            @RequestParam(value = "gateText", required = false) List<String> gateTexts,
+            @RequestParam(value = "gateCategory", required = false) List<String> gateCategories,
+            @AuthenticationPrincipal PilotUserPrincipal user,
+            RedirectAttributes redirect) {
+        String pid = null;
+        try {
+            pid = requireProject(user, projectId);
+            requireInternal(user);
+            List<RubricItemInput> items = new ArrayList<>();
+            int itemCount = maxSize(itemIds, itemNames, itemCriterias, itemScores, itemKinds);
+            for (int i = 0; i < itemCount; i++) {
+                String id = trim(at(itemIds, i));
+                String itemName = trim(at(itemNames, i));
+                String criteria = trim(at(itemCriterias, i));
+                String scoreText = trim(at(itemScores, i));
+                String kind = trim(at(itemKinds, i));
+                if (id == null && itemName == null && criteria == null && scoreText == null && kind == null) {
+                    continue;
+                }
+                Double score = null;
+                if (scoreText != null) {
+                    try {
+                        score = Double.valueOf(scoreText);
+                    } catch (NumberFormatException e) {
+                        throw BidEvalFlowException.badRequest("FLOW_RUBRIC_INVALID",
+                                "第 " + (items.size() + 1) + " 个评分项的满分须为数字");
+                    }
+                }
+                items.add(new RubricItemInput(id, itemName, criteria, kind, score, null));
+            }
+            List<GateClauseInput> gates = new ArrayList<>();
+            int gateCount = maxSize(gateIds, gateTexts, gateCategories);
+            for (int i = 0; i < gateCount; i++) {
+                String id = trim(at(gateIds, i));
+                String text = trim(at(gateTexts, i));
+                String category = trim(at(gateCategories, i));
+                if (id == null && text == null && category == null) {
+                    continue;
+                }
+                gates.add(new GateClauseInput(id, text, category));
+            }
+            flows.confirmRubric(user, flowId, new ConfirmRubricRequest(items, gates));
+            redirect.addFlashAttribute("notice", "评分表已确认，流程继续执行 bid_parse → scoring → report");
+        } catch (RuntimeException e) {
+            redirect.addFlashAttribute("error", WorkbenchController.message(e));
+        }
+        return "redirect:" + redirectPath("/workbench/bid/workflow?flowId=" + enc(flowId), user, pid);
+    }
+
+    @PostMapping("/workflow/{flowId}/cancel")
+    public String cancelWorkflow(
+            @PathVariable String flowId,
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @AuthenticationPrincipal PilotUserPrincipal user,
+            RedirectAttributes redirect) {
+        String pid = null;
+        try {
+            pid = requireProject(user, projectId);
+            requireInternal(user);
+            flows.cancel(user, flowId);
+            redirect.addFlashAttribute("notice", "评标流程已取消：" + flowId);
+        } catch (RuntimeException e) {
+            redirect.addFlashAttribute("error", WorkbenchController.message(e));
+        }
+        return "redirect:" + redirectPath("/workbench/bid/workflow?flowId=" + enc(flowId), user, pid);
+    }
+
+    private static String esc(String value) {
+        return WorkbenchController.esc(value);
+    }
+
+    private static String metricCard(String label, Object value, String hint) {
+        return "<div class=\"metric\"><div class=\"k\">" + esc(label) + "</div><div class=\"v\">"
+                + esc(str(value)) + "</div><div class=\"d\">" + esc(hint) + "</div></div>";
+    }
+
+    private static String workflowCreateCard(String pid, PilotUserPrincipal user,
+            List<String> subjects, CsrfToken token, List<Map<String, Object>> templates) {
+        StringBuilder opts = new StringBuilder();
+        opts.append("<option value=\"\">全部已解析投标人</option>");
+        for (String subject : subjects) {
+            opts.append("<option value=\"").append(esc(subject)).append("\">")
+                    .append(esc(subject)).append("</option>");
+        }
+        StringBuilder tplOpts = new StringBuilder();
+        tplOpts.append("<option value=\"default\">BBMG 标准五阶段（默认）</option>");
+        for (Map<String, Object> tpl : templates) {
+            String id = str(tpl.get("templateId"));
+            if (id == null || id.isBlank() || "default".equals(id)) {
+                continue;
+            }
+            tplOpts.append("<option value=\"").append(esc(id)).append("\">")
+                    .append(esc(str(tpl.get("name")))).append("</option>");
+        }
+        return "<section class=\"card\"><div class=\"card-h\"><h2>发起评标流程</h2>"
+                + "<span class=\"hint\">按所选流程模板快照执行：创建时锁定启停的数字员工、单步超时与评分项上限，后续修改模板不影响已创建流程</span></div>"
+                + "<div class=\"card-b\"><form class=\"inline-form\" method=\"post\" action=\"/workbench/bid/workflow\">"
+                + csrf(token) + hidden("projectId", pid)
+                + "<label for=\"wf-name\">流程名称</label><input id=\"wf-name\" type=\"text\" name=\"name\" placeholder=\"留空默认：标书评标流程 · 项目名\">"
+                + "<label for=\"wf-subject\">参评投标人</label><select id=\"wf-subject\" name=\"subject\">"
+                + opts + "</select>"
+                + "<label for=\"wf-template\">流程模板</label><select id=\"wf-template\" name=\"templateId\">"
+                + tplOpts + "</select>"
+                + "<label for=\"wf-max\">评分项上限</label><input id=\"wf-max\" type=\"text\" name=\"maxItems\" placeholder=\"跟随模板\" style=\"max-width:110px\">"
+                + "<button class=\"btn primary\" type=\"submit\">创建并开始评标</button></form>"
+                + "<p class=\"hint\">创建后立即异步执行；extract 与 tender 完成后流程进入“待确认评分表”，由提交人 / 审批人 / 管理员确认或编辑评分表后继续评分。</p>"
+                + "</div></section>";
+    }
+
+    private static String workflowListCard(List<Map<String, Object>> rows, String selectedId,
+            PilotUserPrincipal user, String pid) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("<section class=\"card\"><div class=\"card-h\"><h2>流程列表</h2>")
+                .append("<span class=\"hint\">按创建时间倒序；点击“查看”在下方展开阶段进度、评分表、评分结果与事件</span></div>")
+                .append("<div class=\"table-wrap\"><table><thead><tr><th>流程</th><th>状态</th><th>当前阶段</th>")
+                .append("<th>评分表</th><th>创建人</th><th>创建时间</th><th>操作</th></tr></thead><tbody>");
+        if (rows.isEmpty()) {
+            sb.append("<tr><td colspan=\"7\" class=\"empty\">当前项目还没有评标流程</td></tr>");
+        }
+        for (Map<String, Object> row : rows) {
+            String id = str(row.get("flowId"));
+            boolean active = id.equals(selectedId);
+            String tplName = trim(str(row.get("templateName")));
+            sb.append("<tr><td><b>").append(esc(str(row.get("name")))).append("</b><div class=\"hint\">")
+                    .append(esc(id))
+                    .append(tplName == null ? "" : " · 模板：" + esc(tplName))
+                    .append("</div></td><td><span class=\"badge ")
+                    .append(workflowStatusClass(str(row.get("status")))).append("\">")
+                    .append(esc(str(row.get("statusLabel")))).append("</span></td><td>")
+                    .append(esc(str(row.get("stageLabel")))).append("</td><td>")
+                    .append(rubricStatusLabel(str(row.get("rubricStatus")))).append("</td><td>")
+                    .append(esc(str(row.get("createdByName")))).append("</td><td class=\"hint\">")
+                    .append(esc(timeText(row.get("createdAt")))).append("</td><td>")
+                    .append("<a class=\"btn secondary small\" href=\"")
+                    .append(esc(link("/workbench/bid/workflow?flowId=" + enc(id), user, pid))).append("\">")
+                    .append(active ? "当前查看" : "查看").append("</a></td></tr>");
+        }
+        sb.append("</tbody></table></div></section>");
+        return sb.toString();
+    }
+
+    private static String workflowDetail(String pid, Map<String, Object> detail,
+            PilotUserPrincipal user, CsrfToken token) {
+        String flowId = str(detail.get("flowId"));
+        String status = str(detail.get("status"));
+        Map<String, Object> rubric = map(detail.get("rubric"));
+        Map<String, Object> scoring = map(detail.get("scoring"));
+        Map<String, Object> report = map(detail.get("report"));
+        boolean cancellable = (BidEvalFlow.RUNNING.equals(status) || BidEvalFlow.AWAITING_RUBRIC.equals(status))
+                && ("ADMIN".equals(user.role()) || str(detail.get("createdBy")).equals(user.userId()));
+        boolean canConfirm = BidEvalFlow.AWAITING_RUBRIC.equals(status)
+                && ("ADMIN".equals(user.role()) || "SUBMITTER".equals(user.role())
+                        || "APPROVER".equals(user.role()));
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("<div id=\"flow-live\" data-flow-id=\"").append(esc(flowId))
+                .append("\" data-flow-status=\"").append(esc(status)).append("\">");
+        sb.append("<section class=\"card\"><div class=\"card-h\"><h2>")
+                .append(esc(str(detail.get("name")))).append("</h2>")
+                .append("<span class=\"badge ").append(workflowStatusClass(status)).append("\">")
+                .append(esc(str(detail.get("statusLabel")))).append("</span>")
+                .append("<span class=\"hint\">").append(esc(flowId)).append(" · 当前阶段：")
+                .append(esc(str(detail.get("stageLabel")))).append(" · 评分表：")
+                .append(rubricStatusLabel(str(detail.get("rubricStatus")))).append(" · 创建人：")
+                .append(esc(str(detail.get("createdByName")))).append(" · 创建时间：")
+                .append(esc(timeText(detail.get("createdAt"))))
+                .append(trim(str(detail.get("templateName"))) == null ? ""
+                        : " · 模板：" + esc(str(detail.get("templateName"))))
+                .append("</span><div class=\"acts\">");
+        if (!report.isEmpty()) {
+            sb.append("<a class=\"btn secondary small\" target=\"_blank\" rel=\"noopener\" href=\"/api/bid-eval-flows/")
+                    .append(esc(enc(flowId))).append("/report?format=html\">评标报告 HTML</a>")
+                    .append("<a class=\"btn secondary small\" target=\"_blank\" rel=\"noopener\" href=\"/api/bid-eval-flows/")
+                    .append(esc(enc(flowId))).append("/report?format=json\">报告 JSON</a>");
+        }
+        if (cancellable) {
+            sb.append("<form class=\"inline-form\" method=\"post\" action=\"/workbench/bid/workflow/")
+                    .append(esc(enc(flowId))).append("/cancel\">").append(csrf(token))
+                    .append(hidden("projectId", pid))
+                    .append("<button class=\"btn danger small\" type=\"submit\">取消流程</button></form>");
+        }
+        sb.append("</div></div><div class=\"card-b\">");
+        if (!str(detail.get("errorCode")).isBlank() || !str(detail.get("errorMessage")).isBlank()) {
+            sb.append("<div class=\"banner bad\">").append(esc(str(detail.get("errorCode"))))
+                    .append("：").append(esc(str(detail.get("errorMessage")))).append("</div>");
+        }
+        sb.append("<div class=\"metric-grid\">");
+        for (Map<String, Object> stage : mapList(detail.get("stages"))) {
+            List<String> empLabels = new ArrayList<>();
+            for (Map<String, Object> emp : mapList(stage.get("employees"))) {
+                empLabels.add(str(emp.get("label")));
+            }
+            sb.append("<div class=\"metric\"><div class=\"k\">").append(esc(str(stage.get("label"))))
+                    .append("</div><div class=\"v\"><span class=\"badge ")
+                    .append(stageStatusClass(str(stage.get("status")))).append("\">")
+                    .append(esc(str(stage.get("statusLabel")))).append("</span></div><div class=\"d\">")
+                    .append(esc(str(stage.get("summary")))).append("</div><div class=\"hint\">")
+                    .append(esc(empLabels.isEmpty() ? "本地汇总" : String.join("、", empLabels)))
+                    .append("</div></div>");
+        }
+        sb.append("</div></div></section>");
+
+        if (BidEvalFlow.AWAITING_RUBRIC.equals(status)) {
+            sb.append("<div class=\"banner warn\">流程暂停在 tender 阶段：请核对评分表草稿；可修改评分项与门槛条款（留空的新增行会被忽略），确认后自动继续 bid_parse → scoring → report。</div>");
+        }
+        sb.append(workflowRubricCard(pid, flowId, rubric, canConfirm, token));
+        sb.append(workflowRequirementsCard(detail));
+        sb.append(workflowDocumentsCard(detail));
+        if (!scoring.isEmpty()) {
+            sb.append(workflowScoringCard(scoring));
+        }
+        if (!report.isEmpty()) {
+            sb.append(workflowReportCard(report, flowId));
+        }
+        sb.append(workflowEventsCard(detail));
+        sb.append("</div>");
+        return sb.toString();
+    }
+
+    private static String workflowRubricCard(String pid, String flowId, Map<String, Object> rubric,
+            boolean canConfirm, CsrfToken token) {
+        List<Map<String, Object>> items = mapList(rubric.get("items"));
+        List<Map<String, Object>> gates = mapList(rubric.get("gateClauses"));
+        boolean confirmed = Boolean.TRUE.equals(rubric.get("confirmed"));
+        StringBuilder sb = new StringBuilder();
+        sb.append("<section class=\"card\"><div class=\"card-h\"><h2>评分表")
+                .append(confirmed ? "（已确认）" : "（待确认草稿）").append("</h2>")
+                .append("<span class=\"hint\">来源：").append(esc(rubricSourceLabel(str(rubric.get("source")))))
+                .append(" · 满分：").append(esc(fmtNum(dbl(rubric.get("totalMaxScore")))));
+        if (confirmed) {
+            sb.append(" · 确认人：").append(esc(str(rubric.get("confirmedByName"))))
+                    .append(" · 确认时间：").append(esc(timeText(rubric.get("confirmedAt"))));
+        }
+        sb.append("</span></div><div class=\"card-b\">");
+        if (rubric.isEmpty()) {
+            sb.append("<p class=\"hint\">评分表尚未生成（tender 阶段完成后出现）。</p></div></section>");
+            return sb.toString();
+        }
+        if (canConfirm) {
+            sb.append("<form method=\"post\" action=\"/workbench/bid/workflow/")
+                    .append(esc(enc(flowId))).append("/rubric\">")
+                    .append(csrf(token)).append(hidden("projectId", pid));
+        }
+        sb.append("<h3>评分项（").append(items.size()).append("）</h3>")
+                .append("<div class=\"table-wrap\"><table><thead><tr><th>#</th><th>编号</th><th>评分项</th>")
+                .append("<th>评分标准</th><th>满分</th><th>类型</th>")
+                .append(canConfirm ? "" : "<th>来源</th>").append("</tr></thead><tbody>");
+        if (canConfirm) {
+            int idx = 0;
+            for (Map<String, Object> item : items) {
+                idx++;
+                sb.append("<tr><td>").append(idx).append("</td>")
+                        .append("<td><input type=\"text\" name=\"itemId\" value=\"")
+                        .append(esc(str(item.get("itemId")))).append("\" style=\"max-width:78px\"></td>")
+                        .append("<td><input type=\"text\" name=\"itemName\" value=\"")
+                        .append(esc(str(item.get("name")))).append("\"></td>")
+                        .append("<td><textarea name=\"itemCriteria\" rows=\"2\">")
+                        .append(esc(str(item.get("criteria")))).append("</textarea></td>")
+                        .append("<td><input type=\"text\" name=\"itemMaxScore\" value=\"")
+                        .append(esc(fmtNum(dbl(item.get("maxScore"))))).append("\" style=\"max-width:64px\"></td>")
+                        .append("<td><input type=\"text\" name=\"itemKind\" value=\"")
+                        .append(esc(str(item.get("kind")))).append("\" style=\"max-width:88px\"></td></tr>");
+            }
+            sb.append("<tr><td>+</td><td><input type=\"text\" name=\"itemId\" placeholder=\"R99\" style=\"max-width:78px\"></td>")
+                    .append("<td><input type=\"text\" name=\"itemName\" placeholder=\"新增评分项名称\"></td>")
+                    .append("<td><textarea name=\"itemCriteria\" rows=\"2\" placeholder=\"评分标准\"></textarea></td>")
+                    .append("<td><input type=\"text\" name=\"itemMaxScore\" placeholder=\"10\" style=\"max-width:64px\"></td>")
+                    .append("<td><input type=\"text\" name=\"itemKind\" placeholder=\"scoring\" style=\"max-width:88px\"></td></tr>");
+        } else {
+            if (items.isEmpty()) {
+                sb.append("<tr><td colspan=\"7\" class=\"empty\">暂无评分项</td></tr>");
+            }
+            int idx = 0;
+            for (Map<String, Object> item : items) {
+                idx++;
+                sb.append("<tr><td>").append(idx).append("</td><td>")
+                        .append(esc(str(item.get("itemId")))).append("</td><td><b>")
+                        .append(esc(str(item.get("name")))).append("</b></td><td>")
+                        .append(esc(str(item.get("criteria")))).append("</td><td>")
+                        .append(esc(fmtNum(dbl(item.get("maxScore"))))).append("</td><td>")
+                        .append(esc(str(item.get("kind")))).append("</td><td class=\"hint\">")
+                        .append(esc(rubricSourceLabel(str(item.get("source"))))).append("</td></tr>");
+            }
+        }
+        sb.append("</tbody></table></div>");
+        sb.append("<h3>门槛条款（").append(gates.size()).append("）</h3>")
+                .append("<div class=\"table-wrap\"><table><thead><tr><th>#</th><th>编号</th><th>条款内容</th><th>类别</th>")
+                .append(canConfirm ? "" : "<th>来源</th>").append("</tr></thead><tbody>");
+        if (canConfirm) {
+            int idx = 0;
+            for (Map<String, Object> gate : gates) {
+                idx++;
+                sb.append("<tr><td>").append(idx).append("</td>")
+                        .append("<td><input type=\"text\" name=\"gateClauseId\" value=\"")
+                        .append(esc(str(gate.get("clauseId")))).append("\" style=\"max-width:78px\"></td>")
+                        .append("<td><textarea name=\"gateText\" rows=\"2\">")
+                        .append(esc(str(gate.get("text")))).append("</textarea></td>")
+                        .append("<td><input type=\"text\" name=\"gateCategory\" value=\"")
+                        .append(esc(str(gate.get("category")))).append("\" style=\"max-width:120px\"></td></tr>");
+            }
+            sb.append("<tr><td>+</td><td><input type=\"text\" name=\"gateClauseId\" placeholder=\"G99\" style=\"max-width:78px\"></td>")
+                    .append("<td><textarea name=\"gateText\" rows=\"2\" placeholder=\"新增门槛条款内容\"></textarea></td>")
+                    .append("<td><input type=\"text\" name=\"gateCategory\" placeholder=\"qualification\" style=\"max-width:120px\"></td></tr>");
+        } else {
+            if (gates.isEmpty()) {
+                sb.append("<tr><td colspan=\"5\" class=\"empty\">暂无门槛条款</td></tr>");
+            }
+            int idx = 0;
+            for (Map<String, Object> gate : gates) {
+                idx++;
+                sb.append("<tr><td>").append(idx).append("</td><td>")
+                        .append(esc(str(gate.get("clauseId")))).append("</td><td>")
+                        .append(esc(str(gate.get("text")))).append("</td><td>")
+                        .append(esc(categoryLabel(str(gate.get("category"))))).append("</td><td class=\"hint\">")
+                        .append(esc(rubricSourceLabel(str(gate.get("source"))))).append("</td></tr>");
+            }
+        }
+        sb.append("</tbody></table></div>");
+        if (canConfirm) {
+            sb.append("<div class=\"acts\"><button class=\"btn primary\" type=\"submit\">确认评分表并继续执行</button>")
+                    .append("<span class=\"hint\">确认后立即调用数字员工执行 bid_parse → scoring → report</span></div></form>");
+        }
+        sb.append("</div></section>");
+        return sb.toString();
+    }
+
+    private static String workflowRequirementsCard(Map<String, Object> detail) {
+        List<Map<String, Object>> points = mapList(detail.get("requirements"));
+        if (points.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("<section class=\"card\"><div class=\"card-h\"><h2>技术 / 评审需求拆解</h2>")
+                .append("<span class=\"hint\">来自 bbmg-bid-req-decompose，作为逐项判分的对照要点</span></div>")
+                .append("<div class=\"table-wrap\"><table><thead><tr><th>编号</th><th>需求要点</th><th>类别</th></tr></thead><tbody>");
+        for (Map<String, Object> point : points) {
+            sb.append("<tr><td>").append(esc(str(point.get("pointId")))).append("</td><td>")
+                    .append(esc(str(point.get("text")))).append("</td><td>")
+                    .append(esc(categoryLabel(str(point.get("category"))))).append("</td></tr>");
+        }
+        sb.append("</tbody></table></div></section>");
+        return sb.toString();
+    }
+
+    private static String workflowDocumentsCard(Map<String, Object> detail) {
+        List<Map<String, Object>> docs = mapList(detail.get("documents"));
+        if (docs.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("<section class=\"card\"><div class=\"card-h\"><h2>OCR 文字底稿（extract）</h2>")
+                .append("<span class=\"hint\">每份文档经 bbmg-bid-page-ocr 识别后的块数；网关不可用时回退本地解析块</span></div>")
+                .append("<div class=\"table-wrap\"><table><thead><tr><th>文件</th><th>类型</th><th>投标人</th>")
+                .append("<th>页数</th><th>解析块</th><th>OCR 块</th><th>兜底</th><th>任务</th></tr></thead><tbody>");
+        for (Map<String, Object> doc : docs) {
+            sb.append("<tr><td>").append(esc(str(doc.get("filename")))).append("</td><td>")
+                    .append(esc(kindLabel(str(doc.get("kind"))))).append("</td><td>")
+                    .append(esc(str(doc.get("subject")))).append("</td><td>")
+                    .append(esc(str(doc.get("pageCount")))).append("</td><td>")
+                    .append(esc(str(doc.get("blockCount")))).append("</td><td>")
+                    .append(esc(str(doc.get("ocrBlockCount")))).append("</td><td>")
+                    .append(Boolean.TRUE.equals(doc.get("fallback")) ? "<span class=\"badge warn\">本地兜底</span>"
+                            : "<span class=\"badge ok\">数字员工</span>")
+                    .append("</td><td class=\"hint\">").append(esc(shortId(str(doc.get("taskId")))))
+                    .append("</td></tr>");
+        }
+        sb.append("</tbody></table></div></section>");
+        return sb.toString();
+    }
+
+    private static String workflowScoringCard(Map<String, Object> scoring) {
+        List<Map<String, Object>> bidders = mapList(scoring.get("bidders"));
+        if (bidders.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Map<String, Object> bidder : bidders) {
+            String gateStatus = str(bidder.get("gateStatus"));
+            sb.append("<section class=\"card\"><div class=\"card-h\"><h2>评分结果 · ")
+                    .append(esc(str(bidder.get("subject")))).append("</h2>")
+                    .append("<span class=\"badge ").append(verdictBadgeClass(gateStatus)).append("\">")
+                    .append(esc(str(bidder.get("gateStatusLabel")))).append("</span>")
+                    .append("<span class=\"hint\">标书类型：").append(esc(str(bidder.get("kind"))))
+                    .append(" · AI 建议总分：<b>").append(esc(fmtNum(dbl(bidder.get("aiScore"))))).append("</b> / ")
+                    .append(esc(fmtNum(dbl(bidder.get("maxScore")))))
+                    .append(" · 评分项 ").append(esc(str(bidder.get("itemCount"))))
+                    .append(" · 待复核 ").append(esc(str(bidder.get("needsReviewCount"))))
+                    .append("</span></div><div class=\"card-b\">");
+            List<Map<String, Object>> gates = mapList(bidder.get("gateResults"));
+            sb.append("<h3>门槛核查（").append(gates.size()).append("）</h3>")
+                    .append("<div class=\"table-wrap\"><table><thead><tr><th>门槛条款</th><th>结论</th><th>说明</th><th>证据块</th></tr></thead><tbody>");
+            if (gates.isEmpty()) {
+                sb.append("<tr><td colspan=\"4\" class=\"empty\">暂无门槛条款</td></tr>");
+            }
+            for (Map<String, Object> gate : gates) {
+                sb.append("<tr><td><b>").append(esc(str(gate.get("clauseId")))).append("</b> ")
+                        .append(esc(str(gate.get("clauseText")))).append("</td><td><span class=\"badge ")
+                        .append(verdictBadgeClass(str(gate.get("verdict")))).append("\">")
+                        .append(esc(str(gate.get("verdictLabel")))).append("</span>")
+                        .append(Boolean.TRUE.equals(gate.get("needsReview")) ? " <span class=\"badge warn\">待复核</span>" : "")
+                        .append("</td><td>").append(esc(str(gate.get("reason")))).append("</td><td class=\"hint\">")
+                        .append(esc(joinText(gate.get("evidenceBlockIds"), "、"))).append("</td></tr>");
+            }
+            sb.append("</tbody></table></div>");
+            List<Map<String, Object>> items = mapList(bidder.get("items"));
+            sb.append("<h3>逐项判分（").append(items.size()).append("）</h3>")
+                    .append("<div class=\"table-wrap\"><table><thead><tr><th>评分项</th><th>满分</th><th>结论</th>")
+                    .append("<th>建议分</th><th>说明</th><th>证据块 / 引文</th></tr></thead><tbody>");
+            if (items.isEmpty()) {
+                sb.append("<tr><td colspan=\"6\" class=\"empty\">暂无评分项结果</td></tr>");
+            }
+            for (Map<String, Object> item : items) {
+                sb.append("<tr><td><b>").append(esc(str(item.get("name")))).append("</b><div class=\"hint\">")
+                        .append(esc(str(item.get("itemId")))).append("</div></td><td>")
+                        .append(esc(fmtNum(dbl(item.get("maxScore"))))).append("</td><td><span class=\"badge ")
+                        .append(verdictBadgeClass(str(item.get("verdict")))).append("\">")
+                        .append(esc(str(item.get("verdictLabel")))).append("</span>")
+                        .append(Boolean.TRUE.equals(item.get("needsReview")) ? " <span class=\"badge warn\">待复核</span>" : "")
+                        .append("</td><td><b>").append(esc(fmtNum(dbl(item.get("suggestedScore")))))
+                        .append("</b></td><td>").append(esc(str(item.get("reason"))));
+                String missing = joinText(item.get("missing"), "；");
+                if (!missing.isBlank()) {
+                    sb.append("<div class=\"hint\">缺失：").append(esc(missing)).append("</div>");
+                }
+                sb.append("</td><td class=\"hint\">")
+                        .append(esc(joinText(item.get("evidenceBlockIds"), "、")))
+                        .append("</td></tr>");
+            }
+            sb.append("</tbody></table></div>");
+            Map<String, Object> verification = map(bidder.get("verification"));
+            if (!verification.isEmpty()) {
+                sb.append("<p class=\"hint\">引文与印章核验：<span class=\"badge ")
+                        .append(verdictBadgeClass(str(verification.get("verdict")))).append("\">")
+                        .append(esc(str(verification.get("verdictLabel")))).append("</span> 已核验 ")
+                        .append(esc(str(verification.get("verifiedCount")))).append(" 条 · ")
+                        .append(esc(str(verification.get("reason")))).append("</p>");
+            }
+            sb.append("</div></section>");
+        }
+        return sb.toString();
+    }
+
+    private static String workflowReportCard(Map<String, Object> report, String flowId) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("<section class=\"card\"><div class=\"card-h\"><h2>评标报告汇总</h2>")
+                .append("<span class=\"hint\">生成时间：").append(esc(timeText(report.get("generatedAt"))))
+                .append(" · 方法：").append(esc(str(report.get("method")))).append("</span>")
+                .append("<div class=\"acts\"><a class=\"btn secondary small\" target=\"_blank\" rel=\"noopener\" href=\"/api/bid-eval-flows/")
+                .append(esc(enc(flowId))).append("/report?format=html\">完整报告 HTML</a></div></div><div class=\"card-b\">");
+        String disclaimer = str(report.get("disclaimer"));
+        if (!disclaimer.isBlank()) {
+            sb.append("<div class=\"banner warn\">").append(esc(disclaimer)).append("</div>");
+        }
+        sb.append("<h3>投标人排名与 AI 建议总分</h3><div class=\"table-wrap\"><table><thead><tr>")
+                .append("<th>排名</th><th>投标人</th><th>标书类型</th><th>门槛核查</th><th>AI 建议总分</th>")
+                .append("<th>满分</th><th>待复核</th></tr></thead><tbody>");
+        List<Map<String, Object>> bidders = mapList(report.get("bidders"));
+        if (bidders.isEmpty()) {
+            sb.append("<tr><td colspan=\"7\" class=\"empty\">暂无投标人评分结果</td></tr>");
+        }
+        for (Map<String, Object> bidder : bidders) {
+            sb.append("<tr><td>").append(esc(str(bidder.get("rank")))).append("</td><td><b>")
+                    .append(esc(str(bidder.get("subject")))).append("</b></td><td>")
+                    .append(esc(str(bidder.get("kind")))).append("</td><td><span class=\"badge ")
+                    .append(verdictBadgeClass(str(bidder.get("gateStatus")))).append("\">")
+                    .append(esc(str(bidder.get("gateStatusLabel")))).append("</span></td><td><b>")
+                    .append(esc(fmtNum(dbl(bidder.get("aiScore"))))).append("</b> / ")
+                    .append(esc(fmtNum(dbl(bidder.get("maxScore"))))).append("</td><td>")
+                    .append(esc(str(bidder.get("needsReviewCount")))).append("</td><td>")
+                    .append(esc(str(bidder.get("itemCount")))).append("</td></tr>");
+        }
+        sb.append("</tbody></table></div>");
+        List<Map<String, Object>> pending = mapList(report.get("pendingReview"));
+        sb.append("<h3>待人工复核清单（").append(pending.size()).append("）</h3>")
+                .append("<div class=\"table-wrap\"><table><thead><tr><th>投标人</th><th>类型</th>")
+                .append("<th>评分项 / 门槛</th><th>结论</th><th>说明</th></tr></thead><tbody>");
+        if (pending.isEmpty()) {
+            sb.append("<tr><td colspan=\"5\" class=\"empty\">无待复核项</td></tr>");
+        }
+        for (Map<String, Object> item : pending) {
+            sb.append("<tr><td>").append(esc(str(item.get("subject")))).append("</td><td>")
+                    .append("gate".equals(str(item.get("type"))) ? "门槛" : "评分项").append("</td><td>")
+                    .append(esc(str(item.get("name")))).append("</td><td><span class=\"badge ")
+                    .append(verdictBadgeClass(str(item.get("verdict")))).append("\">")
+                    .append(esc(str(item.get("verdictLabel")))).append("</span></td><td class=\"hint\">")
+                    .append(esc(str(item.get("reason")))).append("</td></tr>");
+        }
+        sb.append("</tbody></table></div></div></section>");
+        return sb.toString();
+    }
+
+    private static String workflowEventsCard(Map<String, Object> detail) {
+        List<Map<String, Object>> events = mapList(detail.get("events"));
+        int from = Math.max(0, events.size() - 80);
+        StringBuilder sb = new StringBuilder();
+        sb.append("<section class=\"card\"><div class=\"card-h\"><h2>执行事件</h2>")
+                .append("<span class=\"hint\">最近 ").append(events.size() - from).append(" 条 / 共 ")
+                .append(events.size()).append(" 条</span></div>")
+                .append("<div class=\"table-wrap\"><table><thead><tr><th>时间</th><th>阶段</th><th>步骤</th>")
+                .append("<th>数字员工</th><th>任务</th><th>状态</th><th>消息</th></tr></thead><tbody>");
+        if (events.isEmpty()) {
+            sb.append("<tr><td colspan=\"7\" class=\"empty\">暂无执行事件</td></tr>");
+        }
+        for (int i = from; i < events.size(); i++) {
+            Map<String, Object> event = events.get(i);
+            String stageKey = str(event.get("stage"));
+            String agent = str(event.get("agentLabel"));
+            if (agent.isBlank()) {
+                agent = str(event.get("agentProfile"));
+            }
+            sb.append("<tr><td class=\"hint\">").append(esc(timeText(event.get("at")))).append("</td><td>")
+                    .append(esc(eventStageLabel(stageKey))).append("</td><td>")
+                    .append(esc(str(event.get("step")))).append("</td><td>")
+                    .append(esc(agent)).append("</td><td class=\"hint\">")
+                    .append(esc(shortId(str(event.get("taskId"))))).append("</td><td><span class=\"badge ")
+                    .append(eventStatusClass(str(event.get("status")))).append("\">")
+                    .append(esc(str(event.get("type")))).append("</span></td><td>")
+                    .append(esc(cut(str(event.get("message")), 240))).append("</td></tr>");
+        }
+        sb.append("</tbody></table></div></section>");
+        return sb.toString();
+    }
+
+    private static String workflowStatusClass(String status) {
+        return switch (status == null ? "" : status) {
+            case BidEvalFlow.RUNNING -> "run";
+            case BidEvalFlow.AWAITING_RUBRIC -> "warn";
+            case BidEvalFlow.COMPLETED -> "ok";
+            case BidEvalFlow.FAILED -> "bad";
+            default -> "muted";
+        };
+    }
+
+    private static String stageStatusClass(String status) {
+        return switch (status == null ? "" : status) {
+            case "completed" -> "ok";
+            case "running" -> "run";
+            case "awaiting_confirm" -> "warn";
+            case "failed" -> "bad";
+            default -> "muted";
+        };
+    }
+
+    private static String verdictBadgeClass(String verdict) {
+        return switch (verdict == null ? "" : verdict) {
+            case "met", "pass", "verified" -> "ok";
+            case "partial", "uncertain" -> "warn";
+            case "not_met", "not_found", "fail", "failed" -> "bad";
+            default -> "muted";
+        };
+    }
+
+    private static String eventStatusClass(String status) {
+        return switch (status == null ? "" : status) {
+            case "ok" -> "ok";
+            case "warn" -> "warn";
+            case "failed", "error" -> "bad";
+            default -> "run";
+        };
+    }
+
+    private static String rubricStatusLabel(String status) {
+        return switch (status == null ? "" : status) {
+            case "confirmed" -> "已确认";
+            case "pending" -> "待确认";
+            default -> status == null || status.isBlank() ? "—" : esc(status);
+        };
+    }
+
+    private static String rubricSourceLabel(String source) {
+        return switch (source == null ? "" : source) {
+            case BidEvalFlowDefinition.PROFILE_RUBRIC_EXTRACT -> "数字员工提取";
+            case BidEvalFlowDefinition.PROFILE_RUBRIC_DRAFT -> "数字员工起草";
+            case "clause-fallback" -> "条款本地兜底";
+            case "human" -> "人工编辑";
+            default -> source == null || source.isBlank() ? "—" : source;
+        };
+    }
+
+    private static String eventStageLabel(String stage) {
+        if (stage == null || stage.isBlank()) {
+            return "—";
+        }
+        for (String key : BidEvalFlowDefinition.stageKeys()) {
+            if (key.equals(stage)) {
+                return BidEvalFlowDefinition.stageLabel(key);
+            }
+        }
+        return "flow".equals(stage) ? "流程" : stage;
+    }
+
+    private static String timeText(Object value) {
+        if (value == null) {
+            return "";
+        }
+        String text = String.valueOf(value);
+        return (text.length() > 19 ? text.substring(0, 19) : text).replace('T', ' ');
+    }
+
+    private static String joinText(Object value, String separator) {
+        if (value instanceof List<?> list) {
+            StringBuilder sb = new StringBuilder();
+            for (Object item : list) {
+                if (item == null) {
+                    continue;
+                }
+                if (sb.length() > 0) {
+                    sb.append(separator);
+                }
+                sb.append(String.valueOf(item));
+            }
+            return sb.toString();
+        }
+        return value == null ? "" : String.valueOf(value);
+    }
+
+    private static String at(List<String> values, int index) {
+        return values != null && index < values.size() ? values.get(index) : null;
+    }
+
+    @SafeVarargs
+    private static int maxSize(List<String>... lists) {
+        int max = 0;
+        for (List<String> list : lists) {
+            if (list != null && list.size() > max) {
+                max = list.size();
+            }
+        }
+        return max;
+    }
+
+    private static String fmtNum(double value) {
+        if (value == Math.rint(value)) {
+            return String.valueOf((long) value);
+        }
+        return String.valueOf(Math.round(value * 10) / 10.0);
+    }
+
+    private static double dbl(Object value) {
+        if (value instanceof Number n) {
+            return n.doubleValue();
+        }
+        if (value instanceof String s) {
+            try {
+                return Double.parseDouble(s.trim());
+            } catch (NumberFormatException ignored) {
+                return 0;
+            }
+        }
+        return 0;
+    }
+
+    private static Map<String, Object> map(Object value) {
+        return value instanceof Map<?, ?> m ? cast(m) : Map.of();
+    }
+
+    private static List<Map<String, Object>> mapList(Object value) {
+        if (!(value instanceof List<?> list)) {
+            return List.of();
+        }
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Object item : list) {
+            if (item instanceof Map<?, ?> m) {
+                out.add(cast(m));
+            }
+        }
+        return out;
+    }
+
     private static String tabs(String active, PilotUserPrincipal user, String pid) {
-        return "<div class=\"tabs\">"
-                + tab("overview", "/workbench/bid", "总览", active, user, pid)
-                + tab("documents", "/workbench/bid/documents", "项目文件", active, user, pid)
-                + tab("clauses", "/workbench/bid/clauses", "条款归口", active, user, pid)
-                + tab("matrix", "/workbench/bid/matrix", "双维矩阵", active, user, pid)
-                + tab("findings", "/workbench/bid/findings", "结论复核", active, user, pid)
-                + tab("scoring", "/workbench/bid/scoring", "评分测算", active, user, pid)
-                + tab("artifacts", "/workbench/bid/artifacts", "导出与追溯", active, user, pid)
-                + "</div>";
+        StringBuilder sb = new StringBuilder("<div class=\"tabs\">");
+        sb.append(tab("overview", "/workbench/bid", "总览", active, user, pid));
+        sb.append(tab("documents", "/workbench/bid/documents", "项目文件", active, user, pid));
+        sb.append(tab("clauses", "/workbench/bid/clauses", "条款归口", active, user, pid));
+        sb.append(tab("matrix", "/workbench/bid/matrix", "条款分布", active, user, pid));
+        sb.append(tab("precheck", "/workbench/bid/precheck", "事前审核", active, user, pid));
+        if (canAccessWriting(user)) {
+            sb.append(tab("writing", "/workbench/bid/writing", "标书撰写", active, user, pid));
+        }
+        if (canAccessMaterials(user)) {
+            sb.append(tab("materials", "/workbench/bid/materials", "企业资料", active, user, pid));
+        }
+        if (!isSupplier(user)) {
+            sb.append(tab("findings", "/workbench/bid/findings", "结论复核", active, user, pid));
+            sb.append(tab("scoring", "/workbench/bid/scoring", "评分测算", active, user, pid));
+            sb.append(tab("workflow", "/workbench/bid/workflow", "评标流程", active, user, pid));
+            sb.append(tab("artifacts", "/workbench/bid/artifacts", "导出与追溯", active, user, pid));
+        }
+        return sb.append("</div>").toString();
     }
 
     private static String tab(String key, String path, String label, String active,
@@ -1246,7 +3873,13 @@ public class BidWorkbenchController {
     }
 
     private static String link(String path, PilotUserPrincipal user, String pid) {
-        if (user != null && "ADMIN".equals(user.role()) && pid != null && !pid.isBlank()) {
+        if (pid == null || pid.isBlank()) {
+            return path;
+        }
+        String bound = user == null ? null : user.projectId();
+        boolean needProject = user != null && ("ADMIN".equals(user.role()) || bound == null
+                || bound.isBlank() || !bound.equals(pid));
+        if (needProject) {
             return path + (path.contains("?") ? "&" : "?") + "projectId=" + enc(pid);
         }
         return path;
@@ -1318,6 +3951,370 @@ public class BidWorkbenchController {
                 HttpServletResponse.SC_FORBIDDEN);
     }
 
+    private String resolveMaterialSubject(PilotUserPrincipal user, String pid, String requested, boolean strict) {
+        List<String> candidates = materialSubjects(user, pid, !isSupplier(user));
+        if (isSupplier(user)) {
+            String bound = trim(user.supplierSubject());
+            if (bound != null) {
+                return bound;
+            }
+            if (candidates.size() == 1) {
+                return candidates.get(0);
+            }
+            String req = trim(requested);
+            if (req != null && candidates.contains(req)) {
+                return req;
+            }
+            if (candidates.isEmpty()) {
+                throw new AccessDeniedException("当前账号未绑定投标人主体，请联系管理员在用户管理中绑定 supplier_subject");
+            }
+            throw new AccessDeniedException("当前项目存在多个投标人主体且账号未绑定 supplier_subject，请联系管理员绑定后再维护企业资料");
+        }
+        String req = trim(requested);
+        if (req != null) {
+            return req;
+        }
+        if (candidates.size() == 1) {
+            return candidates.get(0);
+        }
+        if (strict) {
+            throw new IllegalArgumentException(candidates.isEmpty()
+                    ? "请指定投标人主体（subject）"
+                    : "存在多个投标人主体，请先选择或填写投标人主体（subject）");
+        }
+        return null;
+    }
+
+    private List<String> materialSubjects(PilotUserPrincipal user, String pid, boolean includeKnown) {
+        Set<String> out = new LinkedHashSet<>();
+        if (pid != null && !pid.isBlank()) {
+            Map<String, Object> bidderInfo = reviews.bidderList(user.tenantId(), pid);
+            if (bidderInfo != null && bidderInfo.get("bidders") instanceof List<?> list) {
+                for (Map<String, Object> bidder : castList(list)) {
+                    String s = trim(str(bidder.get("subject")));
+                    if (s != null) {
+                        out.add(s);
+                    }
+                }
+            }
+            Map<String, Object> writingView = writing == null ? null : writing.view(user.tenantId(), pid, null);
+            if (writingView != null) {
+                for (Map<String, Object> draft : mapList(writingView.get("drafts"))) {
+                    String s = trim(str(draft.get("subject")));
+                    if (s != null) {
+                        out.add(s);
+                    }
+                }
+            }
+        }
+        if (includeKnown) {
+            List<String> known = materials.listKnownSubjects(user.tenantId(), 50);
+            if (known != null) {
+                for (String s : known) {
+                    String t = trim(s);
+                    if (t != null) {
+                        out.add(t);
+                    }
+                }
+            }
+        }
+        return new ArrayList<>(out);
+    }
+
+    private String materialsSubjectBar(PilotUserPrincipal user, String pid, String selected) {
+        StringBuilder sb = new StringBuilder("<section class=\"card\"><div class=\"card-b\">");
+        if (isSupplier(user)) {
+            sb.append("<div><b>当前投标人主体：</b>")
+                    .append(selected == null ? "<span class=\"muted\">未绑定</span>" : esc(selected))
+                    .append("</div><p class=\"hint\" style=\"margin:6px 0 0\">企业资料按“租户 + 投标人主体”强隔离，供应商账号只能维护当前绑定的主体。</p>");
+        } else {
+            List<String> candidates = materialSubjects(user, pid, true);
+            sb.append("<form class=\"filters\" method=\"get\" action=\"/workbench/bid/materials\">")
+                    .append(hidden("projectId", pid))
+                    .append("<div><label>投标人主体</label><input type=\"text\" name=\"subject\" list=\"materialSubjectOptions\" value=\"")
+                    .append(esc(selected)).append("\" placeholder=\"选择或输入投标人全称\"></div>");
+            if (!candidates.isEmpty()) {
+                sb.append("<datalist id=\"materialSubjectOptions\">");
+                for (String c : candidates) {
+                    sb.append("<option value=\"").append(esc(c)).append("\"></option>");
+                }
+                sb.append("</datalist>");
+            }
+            sb.append("<div class=\"filter-actions\"><button class=\"btn primary\" type=\"submit\">切换主体</button></div></form>");
+            sb.append("<p class=\"hint\" style=\"margin:6px 0 0\">管理员可查看和维护所选投标人主体的企业资料与资质台账。</p>");
+        }
+        if (selected == null && !isSupplier(user)) {
+            sb.append("<p class=\"empty\">请选择一个投标人主体后维护企业资料。</p>");
+        }
+        return sb.append("</div></section>").toString();
+    }
+
+    private static String materialsUploadCard(String pid, String selected, CsrfToken token, boolean canWrite) {
+        if (!canWrite) {
+            return selected == null ? "" : "<section class=\"card\"><div class=\"card-h\"><h2>上传内部资料</h2>"
+                    + "<span class=\"hint\">当前角色只读</span></div></section>";
+        }
+        return """
+                <section class="card">
+                  <div class="card-h"><h2>上传内部资料</h2><span class="hint">PDF / Word(.docx) / Excel(.xlsx) / 文本(.txt/.md)，上传后自动解析文本块</span></div>
+                  <div class="card-b">
+                    <form method="post" action="/workbench/bid/materials/upload" enctype="multipart/form-data">
+                      __CSRF__ __PROJECT__ __SUBJECT__
+                      <div class="grid">
+                        <div>
+                          <label for="matFile">选择文件</label>
+                          <input id="matFile" name="file" type="file" accept=".pdf,.docx,.xlsx,.txt,.md" required>
+                        </div>
+                        <div>
+                          <label for="matType">资料类型</label>
+                          <select id="matType" name="materialType">__TYPES__</select>
+                        </div>
+                        <div>
+                          <label for="matTitle">资料标题（可选）</label>
+                          <input id="matTitle" name="title" type="text" placeholder="留空默认使用文件名">
+                        </div>
+                      </div>
+                      <div class="actions"><button class="btn primary" type="submit">上传并解析</button></div>
+                      <p class="hint">一期支持文本类资料本地解析与台账登记；旧版 .doc 请另存为 .docx，图片/证书 OCR 与 Word 嵌图在二期支持。</p>
+                    </form>
+                  </div>
+                </section>
+                """
+                .replace("__CSRF__", csrf(token))
+                .replace("__PROJECT__", hidden("projectId", pid))
+                .replace("__SUBJECT__", hidden("subject", selected))
+                .replace("__TYPES__", materialTypeOptions(null));
+    }
+
+    private static String materialTypeOptions(String selected) {
+        StringBuilder sb = new StringBuilder();
+        for (String type : SupplierMaterialTypes.MATERIAL_TYPES) {
+            sb.append("<option value=\"").append(esc(type)).append("\"").append(type.equals(selected) ? " selected" : "")
+                    .append(">").append(esc(SupplierMaterialTypes.typeLabel(type))).append("</option>");
+        }
+        return sb.toString();
+    }
+
+    private static String qualificationStatusOptions(String selected) {
+        StringBuilder sb = new StringBuilder();
+        for (String status : SupplierMaterialTypes.QUALIFICATION_STATUSES) {
+            sb.append("<option value=\"").append(esc(status)).append("\"")
+                    .append(status.equals(selected) ? " selected" : "").append(">")
+                    .append(esc(SupplierMaterialTypes.statusLabel(status))).append("（").append(esc(status))
+                    .append("）</option>");
+        }
+        return sb.toString();
+    }
+
+    private static String materialsPath(String subject) {
+        String s = trim(subject);
+        return "/workbench/bid/materials" + (s == null ? "" : "?subject=" + enc(s));
+    }
+
+    private static String rowStr(Map<String, Object> row, String key) {
+        return row == null ? "" : str(row.get(key));
+    }
+
+    private static LocalDate parseDateParam(String raw, String label) {
+        String clean = trim(raw);
+        if (clean == null) {
+            return null;
+        }
+        try {
+            return LocalDate.parse(clean);
+        } catch (java.time.format.DateTimeParseException e) {
+            throw new IllegalArgumentException(label + "格式须为 YYYY-MM-DD：" + clean);
+        }
+    }
+
+    private static String materialsListCard(String pid, String selected, CsrfToken token, boolean canWrite,
+            List<Map<String, Object>> rows) {
+        StringBuilder body = new StringBuilder();
+        if (rows.isEmpty()) {
+            body.append("<tr><td colspan=\"3\" class=\"empty\">")
+                    .append(selected == null ? "请先选择投标人主体。" : "暂无内部资料，可在上方上传 PDF / Word / Excel / 文本文件。")
+                    .append("</td></tr>");
+        } else {
+            for (Map<String, Object> row : rows) {
+                String materialId = str(row.get("materialId"));
+                String parseStatus = str(row.get("parseStatus"));
+                String parseClass = "PARSED".equals(parseStatus) ? "ok" : "FAILED".equals(parseStatus) ? "bad" : "warn";
+                boolean mapped = Boolean.TRUE.equals(row.get("kbMapped"));
+                body.append("<tr><td><div><b>").append(esc(str(row.get("title")))).append("</b></div>")
+                        .append("<div class=\"muted\">").append(esc(str(row.get("filename")))).append(" · ")
+                        .append(esc(str(row.get("materialTypeLabel")))).append(" · ")
+                        .append(formatBytes(Math.min(Integer.MAX_VALUE, num(row.get("sizeBytes"))))).append("</div>")
+                        .append("<div class=\"muted\">").append(esc(str(row.get("createdByName"))))
+                        .append(str(row.get("createdAt")).isBlank() ? "" : " · " + esc(str(row.get("createdAt"))))
+                        .append(" · ").append(esc(shortId(materialId))).append("</div></td>");
+                body.append("<td><span class=\"badge ").append(parseClass).append("\">")
+                        .append(esc(str(row.get("parseStatusLabel")))).append("</span>")
+                        .append(" <span class=\"muted\">").append(num(row.get("chunkCount"))).append(" 块");
+                Object pages = row.get("pageCount");
+                if (pages instanceof Number n && n.intValue() > 0) {
+                    body.append(" · ").append(n.intValue()).append(" 页");
+                }
+                body.append("</span>");
+                String parseError = str(row.get("parseError"));
+                if (!parseError.isBlank()) {
+                    body.append("<div class=\"muted\">").append(esc(parseError)).append("</div>");
+                }
+                String preview = str(row.get("preview"));
+                if (!preview.isBlank()) {
+                    body.append("<div class=\"muted\">").append(esc(preview)).append("</div>");
+                }
+                body.append("</td><td>");
+                body.append("<span class=\"badge ").append(mapped ? "ok" : "muted").append("\">")
+                        .append(esc(str(row.get("kbStatusLabel")))).append("</span>");
+                if (canWrite) {
+                    body.append("<form class=\"form-row\" style=\"margin-top:6px\" method=\"post\" action=\"/workbench/bid/materials/")
+                            .append(esc(enc(materialId))).append("/kb\">")
+                            .append(csrf(token)).append(hidden("projectId", pid)).append(hidden("subject", selected))
+                            .append("<input type=\"text\" name=\"kbDocumentId\" placeholder=\"kb_document_id（必填）\" value=\"")
+                            .append(esc(str(row.get("kbDocumentId")))).append("\" required>")
+                            .append("<input type=\"text\" name=\"kbKnowledgebaseId\" placeholder=\"kb_knowledgebase_id（可选）\" value=\"")
+                            .append(esc(str(row.get("kbKnowledgebaseId")))).append("\">")
+                            .append("<input type=\"text\" name=\"kbProjectId\" placeholder=\"kb_project_id（可选）\" value=\"")
+                            .append(esc(str(row.get("kbProjectId")))).append("\">")
+                            .append("<button class=\"btn secondary small\" type=\"submit\">登记映射</button></form>");
+                } else if (!str(row.get("kbDocumentId")).isBlank()) {
+                    body.append("<div class=\"muted\">").append(esc(str(row.get("kbDocumentId")))).append("</div>");
+                }
+                body.append("</td></tr>");
+            }
+        }
+        return "<section class=\"card\"><div class=\"card-h\"><h2>内部资料</h2>"
+                + "<span class=\"hint\">共 " + rows.size() + " 份 · 资料按当前投标人主体隔离</span></div>"
+                + "<div class=\"table-wrap\"><table><thead><tr><th>资料</th><th>解析</th><th>千帆知识库映射</th></tr></thead>"
+                + "<tbody>" + body + "</tbody></table></div></section>";
+    }
+
+    private static String qualificationsCard(String pid, String selected, CsrfToken token, boolean canWrite,
+            List<Map<String, Object>> rows, List<Map<String, Object>> materials,
+            Map<String, Object> editRow, String selfPath) {
+        String qid = rowStr(editRow, "qualificationId");
+        StringBuilder form = new StringBuilder();
+        if (canWrite) {
+            String typeSel = editRow == null ? "qualification" : rowStr(editRow, "materialType");
+            String statusSel = editRow == null ? "active" : rowStr(editRow, "status");
+            StringBuilder sourceOpts = new StringBuilder("<option value=\"\">不关联内部资料</option>");
+            String selectedSource = rowStr(editRow, "sourceMaterialId");
+            for (Map<String, Object> m : materials) {
+                String mid = str(m.get("materialId"));
+                sourceOpts.append("<option value=\"").append(esc(mid)).append("\"")
+                        .append(mid.equals(selectedSource) ? " selected" : "").append(">")
+                        .append(esc(str(m.get("title")))).append("（").append(esc(str(m.get("filename"))))
+                        .append("）</option>");
+            }
+            form.append("<div class=\"card-b\"><h3 style=\"margin:0 0 8px\">")
+                    .append(qid.isEmpty() ? "新增资质/资信" : "编辑资质/资信").append("</h3>")
+                    .append("<form method=\"post\" action=\"/workbench/bid/materials/qualifications\">")
+                    .append(csrf(token)).append(hidden("projectId", pid)).append(hidden("subject", selected))
+                    .append(hidden("qualificationId", qid))
+                    .append("<div class=\"grid\">")
+                    .append("<div><label for=\"qType\">资料类型</label><select id=\"qType\" name=\"materialType\">")
+                    .append(materialTypeOptions(typeSel)).append("</select></div>")
+                    .append("<div><label for=\"qName\">资质/证书名称</label><input id=\"qName\" name=\"name\" type=\"text\" value=\"")
+                    .append(esc(rowStr(editRow, "name"))).append("\" placeholder=\"如 营业执照 / 建筑企业资质证书\" required></div>")
+                    .append("<div><label for=\"qCertNo\">证书编号</label><input id=\"qCertNo\" name=\"certNo\" type=\"text\" value=\"")
+                    .append(esc(rowStr(editRow, "certNo"))).append("\" placeholder=\"如 91310000XXXXXXXX\"></div>")
+                    .append("<div><label for=\"qIssuer\">发证机关</label><input id=\"qIssuer\" name=\"issuer\" type=\"text\" value=\"")
+                    .append(esc(rowStr(editRow, "issuer"))).append("\" placeholder=\"如 市场监督管理局\"></div>")
+                    .append("<div><label for=\"qScope\">等级/范围</label><input id=\"qScope\" name=\"levelOrScope\" type=\"text\" value=\"")
+                    .append(esc(rowStr(editRow, "levelOrScope"))).append("\" placeholder=\"如 一级 / 电子与智能化工程专业承包\"></div>")
+                    .append("<div><label for=\"qFrom\">有效期开始</label><input id=\"qFrom\" name=\"validFrom\" type=\"date\" value=\"")
+                    .append(esc(rowStr(editRow, "validFrom"))).append("\"></div>")
+                    .append("<div><label for=\"qTo\">有效期截止（留空为长期有效）</label><input id=\"qTo\" name=\"validTo\" type=\"date\" value=\"")
+                    .append(esc(rowStr(editRow, "validTo"))).append("\"></div>")
+                    .append("<div><label for=\"qStatus\">台账状态</label><select id=\"qStatus\" name=\"status\">")
+                    .append(qualificationStatusOptions(statusSel)).append("</select></div>")
+                    .append("<div><label for=\"qSource\">来源内部资料（可选）</label><select id=\"qSource\" name=\"sourceMaterialId\">")
+                    .append(sourceOpts).append("</select></div>")
+                    .append("<div><label for=\"qAsset\">证书资产 ID（二期预留，可选）</label><input id=\"qAsset\" name=\"assetId\" type=\"text\" value=\"")
+                    .append(esc(rowStr(editRow, "assetId"))).append("\" placeholder=\"二期图片/OCR 证书资产\"></div>")
+                    .append("<div><label for=\"qFields\">扩展字段 JSON（可选）</label><input id=\"qFields\" name=\"fieldsJson\" type=\"text\" value=\"")
+                    .append(esc(rowStr(editRow, "fieldsJson"))).append("\" placeholder=\"如 {\\\"scope\\\":\\\"全国\\\"}\"></div>")
+                    .append("</div><div class=\"actions\"><button class=\"btn primary\" type=\"submit\">保存资质</button>");
+            if (editRow != null) {
+                form.append(" <a class=\"btn secondary\" href=\"").append(esc(selfPath)).append("\">取消编辑</a>");
+            }
+            form.append("</div><p class=\"hint\">台账状态为 active 但超过截止日期时，自动按已过期处理且不会进入标书有效资质证据包；临期提示为 30 天内。</p></form></div>");
+        }
+        return "<section class=\"card\"><div class=\"card-h\"><h2>资质 / 资信台账</h2>"
+                + "<span class=\"hint\">共 " + rows.size() + " 条 · 当前投标人主体</span></div>"
+                + form + qualificationRowsTable(pid, selected, token, canWrite, rows, selfPath) + "</section>";
+    }
+
+    private static String qualificationRowsTable(String pid, String selected, CsrfToken token, boolean canWrite,
+            List<Map<String, Object>> rows, String selfPath) {
+        int active = 0;
+        int invalid = 0;
+        int expiring = 0;
+        for (Map<String, Object> row : rows) {
+            boolean effective = Boolean.TRUE.equals(row.get("effective"));
+            String validity = str(row.get("validityLabel"));
+            if (effective) {
+                active++;
+                if (validity.startsWith("临期")) {
+                    expiring++;
+                }
+            } else if (!"draft".equals(str(row.get("status")))) {
+                invalid++;
+            }
+        }
+        StringBuilder table = new StringBuilder();
+        if (rows.isEmpty()) {
+            table.append("<tr><td colspan=\"4\" class=\"empty\">")
+                    .append(selected == null ? "请先选择投标人主体。" : "暂无资质台账，可在上方新增营业执照、资质证书、资信证明等。")
+                    .append("</td></tr>");
+        } else {
+            for (Map<String, Object> row : rows) {
+                boolean effective = Boolean.TRUE.equals(row.get("effective"));
+                String validity = str(row.get("validityLabel"));
+                String badge = effective ? (validity.startsWith("临期") ? "warn" : "ok")
+                        : ("draft".equals(str(row.get("status"))) ? "muted" : "bad");
+                String validFrom = str(row.get("validFrom"));
+                String validTo = str(row.get("validTo"));
+                String period = (validFrom.isBlank() ? "长期" : validFrom) + " ~ "
+                        + (validTo.isBlank() ? "长期有效" : validTo);
+                String rowId = str(row.get("qualificationId"));
+                table.append("<tr><td><div><b>").append(esc(str(row.get("name")))).append("</b></div>")
+                        .append("<div class=\"muted\">").append(esc(str(row.get("materialTypeLabel"))))
+                        .append(str(row.get("certNo")).isBlank() ? "" : " · 编号 " + esc(str(row.get("certNo"))))
+                        .append(str(row.get("issuer")).isBlank() ? "" : " · " + esc(str(row.get("issuer"))))
+                        .append("</div>")
+                        .append(str(row.get("levelOrScope")).isBlank() ? ""
+                                : "<div class=\"muted\">等级/范围：" + esc(str(row.get("levelOrScope"))) + "</div>")
+                        .append("</td><td>").append(esc(period))
+                        .append("<div><span class=\"badge ").append(badge).append("\">").append(esc(validity))
+                        .append("</span> <span class=\"muted\">台账状态：").append(esc(str(row.get("statusLabel"))))
+                        .append("</span></div></td><td>")
+                        .append(str(row.get("sourceMaterialId")).isBlank() ? "<span class=\"muted\">未关联资料</span>"
+                                : "<span class=\"muted\">资料 " + esc(shortId(str(row.get("sourceMaterialId")))) + "</span>")
+                        .append(str(row.get("assetId")).isBlank() ? ""
+                                : "<div class=\"muted\">资产 " + esc(str(row.get("assetId"))) + "（二期）</div>")
+                        .append(str(row.get("verifiedAt")).isBlank() ? ""
+                                : "<div class=\"muted\">核验 " + esc(str(row.get("verifiedAt"))) + "</div>")
+                        .append("</td><td>");
+                if (canWrite) {
+                    table.append("<a class=\"btn secondary small\" href=\"")
+                            .append(esc(selfPath + (selfPath.contains("?") ? "&" : "?") + "edit=" + enc(rowId)))
+                            .append("\">编辑</a> <form class=\"inline-form\" method=\"post\" action=\"/workbench/bid/materials/qualifications/")
+                            .append(esc(enc(rowId))).append("/delete\">")
+                            .append(csrf(token)).append(hidden("projectId", pid)).append(hidden("subject", selected))
+                            .append("<button class=\"btn secondary small\" type=\"submit\">删除</button></form>");
+                } else {
+                    table.append("<span class=\"muted\">只读</span>");
+                }
+                table.append("</td></tr>");
+            }
+        }
+        return "<div class=\"table-wrap\"><div class=\"card-b\"><span class=\"hint\">有效 " + active
+                + " · 过期/失效 " + invalid + " · 临期 " + expiring + "</span></div>"
+                + "<table><thead><tr><th>资质</th><th>有效期 / 有效口径</th><th>来源</th><th>操作</th></tr></thead>"
+                + "<tbody>" + table + "</tbody></table></div>";
+    }
+
     private static String originalFilename(MultipartFile file) {
         String original = file.getOriginalFilename();
         return original == null || original.isBlank() ? "未命名文件" : original;
@@ -1338,6 +4335,21 @@ public class BidWorkbenchController {
                 && !orgScope.canSeeData(user, project.orgId())) {
             throw new AccessDeniedException("无权访问其他组织的项目");
         }
+        if (isSupplier(user)) {
+            String bound = user.projectId() == null ? "" : user.projectId().trim();
+            if (bound.isEmpty()) {
+                throw new AccessDeniedException("投标工作台账号未绑定投标项目，请联系管理员在用户管理中绑定");
+            }
+            if (!bound.equals(pid)) {
+                throw new AccessDeniedException("投标工作台账号只能访问绑定的投标项目");
+            }
+            if (project.orgId() == null || !orgScope.canSeeData(user, project.orgId())) {
+                throw new AccessDeniedException("无权访问该投标项目");
+            }
+            if (!"BIDDER".equalsIgnoreCase(project.bidderRole())) {
+                throw new AccessDeniedException("投标工作台账号只能访问投标人项目");
+            }
+        }
         return pid;
     }
 
@@ -1348,14 +4360,98 @@ public class BidWorkbenchController {
         return user.projectId();
     }
 
+    private static boolean isSupplier(PilotUserPrincipal user) {
+        return user != null && "SUPPLIER".equals(user.role());
+    }
+
+    private static boolean canAccessWriting(PilotUserPrincipal user) {
+        return isSupplier(user) || (user != null && "ADMIN".equals(user.role()));
+    }
+
+    private static boolean canWriteWriting(PilotUserPrincipal user) {
+        return isSupplier(user);
+    }
+
+    private static void requireWritingAccess(PilotUserPrincipal user) {
+        if (!canAccessWriting(user)) {
+            throw new AccessDeniedException("标书撰写仅对供应商投标工作台开放；管理员只读，招标侧角色不可访问");
+        }
+    }
+
+    private static void requireWritingWrite(PilotUserPrincipal user) {
+        if (!canWriteWriting(user)) {
+            throw new AccessDeniedException("标书撰写仅供应商可编辑，管理员与其他角色只读");
+        }
+    }
+
+    private static boolean canAccessMaterials(PilotUserPrincipal user) {
+        return isSupplier(user) || (user != null && "ADMIN".equals(user.role()));
+    }
+
+    private static boolean canWriteMaterials(PilotUserPrincipal user) {
+        return canAccessMaterials(user);
+    }
+
+    private static void requireMaterialsAccess(PilotUserPrincipal user) {
+        if (!canAccessMaterials(user)) {
+            throw new AccessDeniedException("企业资料仅对供应商与管理员开放");
+        }
+    }
+
+    private static void requireMaterialsWrite(PilotUserPrincipal user) {
+        if (!canWriteMaterials(user)) {
+            throw new AccessDeniedException("仅供应商与管理员可维护企业资料");
+        }
+    }
+
+    private static String workbenchTitle(PilotUserPrincipal user) {
+        return isSupplier(user) ? "投标工作台" : "招标工作台";
+    }
+
+    private static void requireInternal(PilotUserPrincipal user) {
+        if (isSupplier(user)) {
+            throw new AccessDeniedException("投标工作台账号仅可访问文档准备与事前审核，不可访问招标工作台评标页面");
+        }
+    }
+
     private static void requirePrep(PilotUserPrincipal user) {
         if (!"ADMIN".equals(user.role()) && !"SUBMITTER".equals(user.role())) {
-            throw new AccessDeniedException("仅提交人与管理员可执行文件登记、解析与归口");
+            throw new AccessDeniedException("仅提交人与管理员可执行评标侧对照评判、评分测算与流程编排");
         }
     }
 
     private static boolean canPrep(PilotUserPrincipal user) {
         return "ADMIN".equals(user.role()) || "SUBMITTER".equals(user.role());
+    }
+
+    private static void requireDocPrep(PilotUserPrincipal user) {
+        if (!canDocPrep(user)) {
+            throw new AccessDeniedException("仅提交人、供应商与管理员可执行文件登记、解析与归口");
+        }
+    }
+
+    private static boolean canDocPrep(PilotUserPrincipal user) {
+        return "ADMIN".equals(user.role()) || "SUBMITTER".equals(user.role()) || isSupplier(user);
+    }
+
+    private static void requirePrecheck(PilotUserPrincipal user) {
+        if (!canPrecheck(user)) {
+            throw new AccessDeniedException("仅提交人、供应商与管理员可运行事前审核");
+        }
+    }
+
+    private static boolean canPrecheck(PilotUserPrincipal user) {
+        return "ADMIN".equals(user.role()) || "SUBMITTER".equals(user.role()) || isSupplier(user);
+    }
+
+    private static void requirePrecheckReview(PilotUserPrincipal user) {
+        if (!canPrecheckReview(user)) {
+            throw new AccessDeniedException("仅提交人、审批人与管理员可复核事前审核结论，供应商仅可查看自检结果");
+        }
+    }
+
+    private static boolean canPrecheckReview(PilotUserPrincipal user) {
+        return !isSupplier(user) && (canPrecheck(user) || "APPROVER".equals(user.role()));
     }
 
     private static void requireReview(PilotUserPrincipal user) {

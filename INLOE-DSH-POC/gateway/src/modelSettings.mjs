@@ -86,12 +86,25 @@ export class ModelSettings {
     const cached = this.cache.get(tenantId);
     if (cached && this.now() - cached.at < this.ttlMs) return cached.items;
     const pool = await this.#pool();
-    const [rows] = await pool.query(
-      'SELECT provider_id, display_name, api_protocol, base_url, api_key_cipher, models_json,'
-        + ' default_model, is_default FROM inloe_model_provider'
-        + ' WHERE tenant_id = ? AND enabled = 1 ORDER BY is_default DESC, provider_id',
-      [tenantId],
-    );
+    let rows;
+    try {
+      [rows] = await pool.query(
+        'SELECT provider_id, display_name, api_protocol, base_url, api_key_cipher, models_json,'
+          + ' default_model, is_default, is_fallback FROM inloe_model_provider'
+          + ' WHERE tenant_id = ? AND enabled = 1 ORDER BY is_default DESC, is_fallback DESC, provider_id',
+        [tenantId],
+      );
+    } catch (err) {
+      if (err?.errno !== 1054) throw err;
+      // 滚动升级兼容：数据库尚未执行 20261229_model_fallback.sql 时先按无备用列读取
+      this.#warnOnce('fallback-column', 'inloe_model_provider 缺少 is_fallback 列，备用模型暂不可用，请执行迁移');
+      [rows] = await pool.query(
+        'SELECT provider_id, display_name, api_protocol, base_url, api_key_cipher, models_json,'
+          + ' default_model, is_default FROM inloe_model_provider'
+          + ' WHERE tenant_id = ? AND enabled = 1 ORDER BY is_default DESC, provider_id',
+        [tenantId],
+      );
+    }
     const secret = this.env.INLOE_SECRET_KEY;
     const items = rows.map((row) => {
       const protocol = row.api_protocol;
@@ -112,6 +125,7 @@ export class ModelSettings {
         models: parseModels(row.models_json),
         defaultModel: row.default_model,
         isDefault: Boolean(row.is_default),
+        isFallback: Boolean(row.is_fallback),
         apiKey,
         apiKeyEnv: protocol === PROTOCOL_DEEPSEEK ? 'DEEPSEEK_API_KEY' : keyEnvName(providerId),
       };
@@ -171,19 +185,38 @@ export class ModelSettings {
     if (!selected) {
       return { provider: null, model: requestedModel, env, patch };
     }
+    const routeFor = (item) => item.protocol === PROTOCOL_DEEPSEEK ? 'deepseek-official' : item.providerId;
     // 任务级临时模型也必须出现在路由 models 列表中，否则 DSH 会报 UNKNOWN_MODEL
     const effectiveModel = requestedModel ?? selected.defaultModel;
     const custom = patch.find((item) => item.providerId === selected.providerId);
     if (custom && effectiveModel && !custom.models.includes(effectiveModel)) {
       custom.models = [...custom.models, effectiveModel];
     }
-    return {
-      provider: selected.protocol === PROTOCOL_DEEPSEEK ? 'deepseek-official' : selected.providerId,
+    const result = {
+      provider: routeFor(selected),
       model: effectiveModel,
       env,
       patch,
       selected: selected.providerId,
     };
+    // 备用服务商：同一租户最多一个，取它的默认模型；与主模型相同则不启用备用
+    const backup = list.find((item) => item.isFallback && item !== selected) ?? null;
+    if (backup) {
+      const backupRoute = routeFor(backup);
+      const backupModel = backup.defaultModel;
+      if (backupRoute !== result.provider || backupModel !== result.model) {
+        const backupPatch = patch.find((item) => item.providerId === backup.providerId);
+        if (backupPatch && backupModel && !backupPatch.models.includes(backupModel)) {
+          backupPatch.models = [...backupPatch.models, backupModel];
+        }
+        result.fallback = {
+          provider: backupRoute,
+          model: backupModel,
+          selected: backup.providerId,
+        };
+      }
+    }
+    return result;
   }
 }
 

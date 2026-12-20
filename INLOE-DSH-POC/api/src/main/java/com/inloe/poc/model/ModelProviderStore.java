@@ -47,6 +47,7 @@ public class ModelProviderStore {
             List<String> models,
             String defaultModel,
             boolean isDefault,
+            boolean isFallback,
             boolean enabled,
             String updatedBy,
             String updatedAt) {
@@ -113,12 +114,13 @@ public class ModelProviderStore {
         if (existing.isPresent()) {
             boolean wasDefault = existing.get().isDefault();
             boolean keepDefault = wasDefault && enabled;
+            boolean keepFallback = existing.get().isFallback() && enabled;
             jdbc.update("UPDATE inloe_model_provider SET display_name = ?, api_protocol = ?, base_url = ?,"
                             + " api_key_cipher = ?, models_json = ?, default_model = ?, enabled = ?,"
-                            + " is_default = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP(3)"
+                            + " is_default = ?, is_fallback = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP(3)"
                             + " WHERE tenant_id = ? AND provider_id = ?",
                     displayName, protocol, baseUrl, sealed, writeJson(models), defaultModel,
-                    enabled, keepDefault, actor, tenantId, providerId);
+                    enabled, keepDefault, keepFallback, actor, tenantId, providerId);
         } else {
             boolean defaultExists = jdbc.queryForObject(
                     "SELECT COUNT(*) FROM inloe_model_provider WHERE tenant_id = ? AND is_default = 1",
@@ -127,8 +129,8 @@ public class ModelProviderStore {
             try {
                 jdbc.update("INSERT INTO inloe_model_provider (tenant_id, provider_id, display_name,"
                                 + " api_protocol, base_url, api_key_cipher, models_json, default_model,"
-                                + " is_default, enabled, created_by, updated_by)"
-                                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                + " is_default, is_fallback, enabled, created_by, updated_by)"
+                                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
                         tenantId, providerId, displayName, protocol, baseUrl, sealed,
                         writeJson(models), defaultModel, isDefault, enabled, actor, actor);
             } catch (DuplicateKeyException e) {
@@ -136,7 +138,7 @@ public class ModelProviderStore {
             }
         }
         if (!enabled) {
-            jdbc.update("UPDATE inloe_model_provider SET is_default = 0"
+            jdbc.update("UPDATE inloe_model_provider SET is_default = 0, is_fallback = 0"
                     + " WHERE tenant_id = ? AND provider_id = ?", tenantId, providerId);
         }
         return view(find(tenantId, providerId).orElseThrow(
@@ -153,6 +155,23 @@ public class ModelProviderStore {
         jdbc.update("UPDATE inloe_model_provider SET is_default = 0 WHERE tenant_id = ?", tenantId);
         jdbc.update("UPDATE inloe_model_provider SET is_default = 1 WHERE tenant_id = ? AND provider_id = ?",
                 tenantId, providerId);
+        return view(find(tenantId, providerId).orElseThrow(
+                () -> ModelProviderException.notFound(providerId)));
+    }
+
+    @Transactional
+    public Map<String, Object> setFallback(String tenantId, String providerId) {
+        Provider target = find(tenantId, providerId).orElseThrow(
+                () -> ModelProviderException.notFound(providerId));
+        boolean next = !target.isFallback();
+        if (next && !target.enabled()) {
+            throw ModelProviderException.conflict("服务商已停用，启用后才能设为备用");
+        }
+        jdbc.update("UPDATE inloe_model_provider SET is_fallback = 0 WHERE tenant_id = ?", tenantId);
+        if (next) {
+            jdbc.update("UPDATE inloe_model_provider SET is_fallback = 1 WHERE tenant_id = ? AND provider_id = ?",
+                    tenantId, providerId);
+        }
         return view(find(tenantId, providerId).orElseThrow(
                 () -> ModelProviderException.notFound(providerId)));
     }
@@ -187,6 +206,7 @@ public class ModelProviderStore {
         view.put("models", provider.models());
         view.put("defaultModel", provider.defaultModel());
         view.put("isDefault", provider.isDefault());
+        view.put("isFallback", provider.isFallback());
         view.put("enabled", provider.enabled());
         view.put("hasApiKey", provider.apiKeyCipher() != null && !provider.apiKeyCipher().isBlank());
         view.put("keySuffix", keySuffix(provider));
@@ -220,6 +240,7 @@ public class ModelProviderStore {
                 readModels(rs.getString("models_json")),
                 rs.getString("default_model"),
                 rs.getBoolean("is_default"),
+                rs.getBoolean("is_fallback"),
                 rs.getBoolean("enabled"),
                 rs.getString("updated_by"),
                 updatedAt == null ? null : updatedAt.toInstant().toString());

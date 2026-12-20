@@ -1,7 +1,7 @@
 /**
  * inloe-tools：把 INLOE 招投标工具注册进 DSH 插件树。
  * 工具实现复用 plugins/inloe-demo-plugin 的 handler，保证 mock / 进程内 / 插件树三条路径行为一致。
- * B5 起按任务白名单动态注册：legacy 三工具给解析员工，Java 招采域工具给 bid-domain-review。
+ * B5 起按任务白名单动态注册：legacy 三工具给解析员工，Java 招采/数仓/知识库工具按 profile 白名单注册。
  * 非 T1 工具执行前通过 approval 服务向 SDK 客户端发起审批（网关统一按 T3 记录）。
  */
 import { createRequire } from 'node:module'
@@ -9,13 +9,14 @@ import { queryProject } from '../../inloe-demo-plugin/src/tools/project-query.mj
 import { parseDocument } from '../../inloe-demo-plugin/src/tools/parse-document.mjs'
 import { submitResult } from '../../inloe-demo-plugin/src/tools/result-submit.mjs'
 import { TASK_ID_PATTERN, loadTaskScope } from '../../inloe-demo-plugin/src/sandbox.mjs'
-import { BID_DOMAIN_TOOLS, LEGACY_TOOL_ALLOWLIST } from '../../inloe-demo-plugin/src/bid-catalog.mjs'
+import { HR_ONTOLOGY_TOOLS, INLOE_TOOLS, LEGACY_TOOL_ALLOWLIST, PROCUREMENT_ONTOLOGY_TOOLS } from '../../inloe-demo-plugin/src/bid-catalog.mjs'
 import {
   assertTaskToolAllowed,
   bidToolsRequested,
   invokeBidTool,
   taskToolAllowlist,
 } from '../../inloe-demo-plugin/src/tools/bid-tool.mjs'
+import { queryProcurementOntology } from '../../inloe-demo-plugin/src/tools/ontology-query.mjs'
 
 // 插件部署在 DSH 安装目录之外，裸导入无法解析；以 DSH 入口为基准解析依赖。
 const dshRequire = createRequire(
@@ -135,7 +136,7 @@ export function apply(ctx) {
           type: 'object',
           required: true,
           additionalProperties: true,
-          description: '结构化结果：status、summary、overview、qualifications[]、scoring{items[]}、keyTerms[]、risks[]、clarifications[]；每条结论带 evidence（section/page/quote）',
+          description: '结构化结果：以任务提示词中的结果契约为准——BBMG 工作流信封 {status,data,issues}；行业方案信封 {status,data:{summary,decision,next_steps[],risk_notes[],citations[]},issues[]}；招标解析结构 {status,summary,overview,qualifications[],scoring{items[]},keyTerms[],risks[],clarifications[]}（每条结论带 evidence）',
         },
       },
       output: jsonOutput(),
@@ -150,7 +151,7 @@ export function apply(ctx) {
     }))
   }
 
-  for (const tool of BID_DOMAIN_TOOLS) {
+  for (const tool of [...INLOE_TOOLS, ...HR_ONTOLOGY_TOOLS]) {
     if (!shouldRegister(tool.name)) continue
     ctx.tools.register(defineTool({
       name: tool.name,
@@ -160,7 +161,7 @@ export function apply(ctx) {
           type: 'object',
           required: true,
           additionalProperties: true,
-          description: `Java 招采工具参数对象：${tool.params}`,
+          description: `Java 内部工具参数对象：${tool.params}`,
         },
       },
       output: jsonOutput(),
@@ -172,6 +173,28 @@ export function apply(ctx) {
             `T3 写操作：${tool.title}（${tool.name}）执行前需业务确认`)
         }
         return invokeBidTool(tool.name, args?.params ?? {}, { signal: exec.signal })
+      },
+    }))
+  }
+
+  for (const tool of PROCUREMENT_ONTOLOGY_TOOLS) {
+    if (!shouldRegister(tool.name)) continue
+    ctx.tools.register(defineTool({
+      name: tool.name,
+      description: `[${tool.level}] ${tool.title}：${tool.description}`,
+      parameters: {
+        params: {
+          type: 'object',
+          required: true,
+          additionalProperties: true,
+          description: `本地只读本体工具参数对象：${tool.params}`,
+        },
+      },
+      output: jsonOutput(),
+      async execute(args, exec) {
+        chargeToolCall(exec)
+        assertTaskToolAllowed(tool.name)
+        return queryProcurementOntology(args?.params ?? {})
       },
     }))
   }

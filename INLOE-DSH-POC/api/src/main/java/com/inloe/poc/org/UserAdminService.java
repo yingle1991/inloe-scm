@@ -1,6 +1,7 @@
 package com.inloe.poc.org;
 
 import com.inloe.poc.auth.AuthRepository;
+import com.inloe.poc.bid.BidProjectRepository;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -14,17 +15,20 @@ import org.springframework.stereotype.Service;
 @Service
 public class UserAdminService {
 
-    public static final Set<String> ROLES = Set.of("ADMIN", "SUBMITTER", "APPROVER", "ANALYST");
+    public static final Set<String> ROLES = Set.of("ADMIN", "SUBMITTER", "APPROVER", "ANALYST", "SUPPLIER");
     private static final Set<String> STATUSES = Set.of("ACTIVE", "DISABLED");
 
     private final AuthRepository users;
     private final OrgRepository orgs;
     private final PasswordEncoder encoder;
+    private final BidProjectRepository projects;
 
-    public UserAdminService(AuthRepository users, OrgRepository orgs, PasswordEncoder encoder) {
+    public UserAdminService(AuthRepository users, OrgRepository orgs, PasswordEncoder encoder,
+            BidProjectRepository projects) {
         this.users = users;
         this.orgs = orgs;
         this.encoder = encoder;
+        this.projects = projects;
     }
 
     public record UserView(
@@ -40,11 +44,19 @@ public class UserAdminService {
             List<String> grants) {
     }
 
-    public record CreateRequest(String username, String password, String displayName, String role, String orgId) {
+    public record CreateRequest(String username, String password, String displayName, String role, String orgId,
+            String projectId) {
+        public CreateRequest(String username, String password, String displayName, String role, String orgId) {
+            this(username, password, displayName, role, orgId, null);
+        }
     }
 
     public record UpdateRequest(String displayName, String role, String orgId, String status,
-            String newPassword, List<String> grants) {
+            String newPassword, List<String> grants, String projectId) {
+        public UpdateRequest(String displayName, String role, String orgId, String status,
+                String newPassword, List<String> grants) {
+            this(displayName, role, orgId, status, newPassword, grants, null);
+        }
     }
 
     public List<UserView> list(String tenantId) {
@@ -72,8 +84,12 @@ public class UserAdminService {
         String role = role(request.role());
         String orgId = requireOrg(tenantId, request.orgId());
         String password = password(request.password());
+        String projectId = "SUPPLIER".equals(role) ? requireProject(tenantId, request.projectId()) : null;
         String userId = newId();
         users.insertUser(userId, username, encoder.encode(password), display, tenantId, orgId, role);
+        if (projectId != null) {
+            users.setProjectId(tenantId, userId, projectId);
+        }
         return userId;
     }
 
@@ -109,7 +125,11 @@ public class UserAdminService {
                 && (!"ACTIVE".equals(status) || !"ADMIN".equals(role))) {
             throw new OrgException("不能停用自己或取消自己的管理员角色");
         }
+        String projectId = "SUPPLIER".equals(role) ? requireProject(tenantId, request.projectId()) : null;
         users.updateUser(tenantId, userId, display, orgId, role, status);
+        if (projectId != null) {
+            users.setProjectId(tenantId, userId, projectId);
+        }
         if (request.newPassword() != null && !request.newPassword().isBlank()) {
             users.resetPassword(tenantId, userId, encoder.encode(password(request.newPassword())));
         }
@@ -118,6 +138,17 @@ public class UserAdminService {
             requireOrg(tenantId, grant);
         }
         orgs.replaceGrants(userId, grants, actorUserId);
+    }
+
+    private String requireProject(String tenantId, String projectId) {
+        String value = projectId == null ? "" : projectId.trim();
+        if (value.isEmpty()) {
+            throw new OrgException("投标工作台账号必须绑定投标项目");
+        }
+        projects.find(tenantId, value)
+                .filter(project -> "BIDDER".equalsIgnoreCase(project.bidderRole()))
+                .orElseThrow(() -> new OrgException("绑定项目不存在或不是投标项目"));
+        return value;
     }
 
     private String requireOrg(String tenantId, String orgId) {
@@ -129,7 +160,7 @@ public class UserAdminService {
     private static String role(String value) {
         String role = value == null ? "" : value.trim().toUpperCase();
         if (!ROLES.contains(role)) {
-            throw new OrgException("角色只能是 ADMIN / SUBMITTER / APPROVER / ANALYST");
+            throw new OrgException("角色只能是 ADMIN / SUBMITTER / APPROVER / ANALYST / SUPPLIER");
         }
         return role;
     }

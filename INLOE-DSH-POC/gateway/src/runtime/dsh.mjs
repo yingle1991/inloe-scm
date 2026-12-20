@@ -9,11 +9,17 @@
  * initialize 传 approvalRequests: true 才会把审批转给客户端；无 session/cancel。
  */
 import path from 'node:path';
+import { tmpdir } from 'node:os';
+import { rm } from 'node:fs/promises';
 import plugin from '../../../plugins/inloe-demo-plugin/src/index.mjs';
 import { LIMITS, readScopedBuffer, tryReadScopedJson } from '../../../plugins/inloe-demo-plugin/src/sandbox.mjs';
 import { PROMPT_VERSION, buildBidReviewPrompt } from '../prompts/bid-review.mjs';
 import { PROMPT_VERSION as BID_DOMAIN_PROMPT_VERSION, buildBidDomainReviewPrompt } from '../prompts/bid-domain-review.mjs';
 import { PROMPT_VERSION as BID_ASK_PROMPT_VERSION, buildBidAskPrompt } from '../prompts/bid-ask.mjs';
+import { isBbmgTaskType, bbmgPromptVersion, buildBbmgPrompt } from '../profiles/bbmg.mjs';
+import { isSolutionTaskType, solutionPromptVersion, buildSolutionPrompt } from '../profiles/solutions.mjs';
+import { mergeSolutionSkills, renderSolutionSkillDir, skillProfileFor } from '../profiles/solutionSkills.mjs';
+import { createSolutionSkillStore } from '../store/skillStore.mjs';
 import { bidRoleForAllowlist, mintBidToken } from '../bidToken.mjs';
 import { parseAnalysisJson } from '../results/tenderAnalysis.mjs';
 import { normalizeBidAskResult, parseBidAskAnswer } from '../results/bidAsk.mjs';
@@ -36,7 +42,8 @@ function intEnv(name, fallback) {
 
 // 模型服务商偶发 5xx/限流/链路抖动：DSH 提示可直接发 continue 续跑
 // 网络类（ECONNRESET/TLS 中断等）真实压测中出现过：上游连接在 TLS 握手前被重置，属可重试
-const TRANSIENT_MODEL_ERROR = /(temporarily unavailable|overloaded|rate.?limit|too many requests|\b(429|502|503|504)\b|ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|network socket disconnected|secure TLS connection|request timed out|connect timeout|UND_ERR_CONNECT_TIMEOUT)/i;
+// UND_ERR_SOCKET / other side closed：长思考流式读取中上游主动断开连接
+const TRANSIENT_MODEL_ERROR = /(temporarily unavailable|overloaded|rate.?limit|too many requests|\b(429|502|503|504)\b|ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|network socket disconnected|secure TLS connection|request timed out|connect timeout|UND_ERR_CONNECT_TIMEOUT|UND_ERR_SOCKET|other side closed)/i;
 // tool 参数 JSON 在流中途结束：长结果偶发缺尾部括号，补一次「重新完整提交」有较大概率成功
 const TRUNCATED_TOOL_OUTPUT = /(Unterminated|Unexpected end of (?:JSON|input)|at position \d+)/i;
 const TRUNCATED_RETRY_PROMPT = '上一次提交的结果 JSON 不完整（括号未闭合）。请直接重新调用 inloe_result_submit，一次性提交完整且合法的 JSON 结果对象；不要重复已完成的检索与分析步骤。';
@@ -74,6 +81,8 @@ export class DshRuntime {
     maxProcessesPerTenant,
     queueTimeoutMs,
     modelSettings,
+    skillStore,
+    skillRoot,
     dshProfile,
   } = {}) {
     this.name = 'dsh';
@@ -83,6 +92,9 @@ export class DshRuntime {
     this.dshProfile = dshProfile ?? 'sdk';
     // 前端配置的模型服务商；null 时完全沿用环境变量
     this.modelSettings = modelSettings ?? null;
+    // 行业方案技能维护存储；缺省为内存存储（仅内置默认技能）
+    this.skillStore = skillStore ?? createSolutionSkillStore({ mode: 'memory' });
+    this.skillRoot = skillRoot ?? process.env.INLOE_SKILL_ROOT ?? path.join(tmpdir(), 'inloe-skills');
     this.resultRoot = resultRoot ?? process.env.INLOE_RESULT_ROOT ?? path.resolve(process.cwd(), 'data/results');
     this.storageRoot = process.env.INLOE_STORAGE_ROOT ?? path.resolve(process.cwd(), 'data/files');
     // 实测：provider 必须是 deepseek-official；model 取内置目录 deepseek-flash / deepseek-v4-pro
@@ -132,25 +144,51 @@ export class DshRuntime {
     // 会话 id 由 INLOE 生成并复用：同一任务重试不会新建会话
     const sessionId = `sess_${taskId}`;
     const modelPlan = await this.#resolveModelPlan(ctx.task);
-    const toolEnv = this.#toolEnv(ctx.task);
 
     const lease = await this.pool.acquire({ taskId, tenantId, timeoutMs: this.#queueBudget(ctx.task) });
     let proc = null;
+    let activeSessionId = sessionId;
     let initialized = false;
     let succeeded = false;
+    let skillContext = null;
+    let usingFallback = false;
+    const untrack = (target) => {
+      for (const [sid, mapped] of this.processes) {
+        if (mapped === target) this.processes.delete(sid);
+      }
+    };
     try {
-      proc = new DshProcess({
-        dshBin: this.dshBin,
-        dshHome: this.dshHome,
-        cwd: this.cwd,
+      skillContext = await this.#prepareTaskSkills(ctx.task);
+      const toolEnv = this.#toolEnv(ctx.task, skillContext);
+      const envVars = { ...(modelPlan?.env ?? {}), ...toolEnv };
+      const fallback = modelPlan?.fallback?.provider && modelPlan?.fallback?.model
+        ? { provider: modelPlan.fallback.provider, model: modelPlan.fallback.model }
+        : null;
+      const fallbackAvailable = Boolean(
+        fallback
+        && (fallback.provider !== (modelPlan?.provider ?? this.provider)
+          || fallback.model !== (modelPlan?.model ?? this.model)),
+      );
+      const makeProcess = ({ provider, model }) => {
+        const next = new DshProcess({
+          dshBin: this.dshBin,
+          dshHome: this.dshHome,
+          cwd: this.cwd,
+          provider,
+          model,
+          startupTimeoutMs: this.startupTimeoutMs,
+          envVars,
+          watchdog: this.watchdog,
+          ctx,
+        });
+        this.pool.attach(taskId, next);
+        return next;
+      };
+
+      proc = makeProcess({
         provider: modelPlan?.provider ?? this.provider,
         model: modelPlan?.model ?? this.model,
-        startupTimeoutMs: this.startupTimeoutMs,
-        envVars: { ...(modelPlan?.env ?? {}), ...toolEnv },
-        watchdog: this.watchdog,
-        ctx,
       });
-      this.pool.attach(taskId, proc);
       this.processes.set(sessionId, proc);
 
       await proc.initialize();
@@ -158,12 +196,16 @@ export class DshRuntime {
       proc.beginSession(sessionId);
       await ctx.onSessionStart?.(sessionId, { pid: proc.pid });
 
-      await proc.prompt(await this.#buildPrompt(ctx.task), 30000);
+      const fullPrompt = await this.#buildPrompt(ctx.task, skillContext);
+      await proc.prompt(fullPrompt, 30000);
 
       // 等待本轮结束；期间事件由 session.event 通知实时推送。
       // 生产实测：模型服务偶发不可用时 DSH 会以 turn/end(error) 结束，可发 continue 续跑。
-      const maxRetries = intEnv('INLOE_DSH_MODEL_RETRIES', 2);
-      for (let retry = 0; ; retry += 1) {
+      let maxRetries = fallbackAvailable
+        ? intEnv('INLOE_DSH_PRIMARY_RETRIES', 1)
+        : intEnv('INLOE_DSH_MODEL_RETRIES', 2);
+      let retry = 0;
+      for (;;) {
         // 等待上限与任务截止时间对齐，避免本地等待先于任务超时误判
         const deadline = ctx.task.timeoutAt ? Date.parse(ctx.task.timeoutAt) : NaN;
         const waitMs = Number.isFinite(deadline) ? Math.max(1000, deadline - Date.now()) : 120000;
@@ -227,7 +269,97 @@ export class DshRuntime {
             break;
           }
         }
-        if (retry >= maxRetries || proc.aborted || (!truncated && !isTransientModelError(message))) {
+        const transient = !truncated && isTransientModelError(message);
+        if (proc.aborted || (!truncated && !transient)) {
+          const failure = classifyTurnError(message);
+          throw Object.assign(new Error(failure.message), { code: failure.code });
+        }
+        if (retry >= maxRetries) {
+          if (transient && fallbackAvailable && !usingFallback) {
+            const deadline = ctx.task.timeoutAt ? Date.parse(ctx.task.timeoutAt) : NaN;
+            const minRemaining = intEnv('INLOE_DSH_FALLBACK_MIN_REMAINING_MS', 5000);
+            if (Number.isFinite(deadline) && deadline - Date.now() < minRemaining) {
+              const failure = classifyTurnError(message);
+              throw Object.assign(new Error(failure.message), { code: failure.code });
+            }
+            const primaryProc = proc;
+            const errorSummary = message.length > 300 ? `${message.slice(0, 299)}…` : message;
+            await ctx.emit?.('AGENT_STEP_STARTED', {
+              step: 'fallback',
+              from: { provider: primaryProc.provider, model: primaryProc.model },
+              to: { provider: fallback.provider, model: fallback.model },
+              reason: '主模型上游异常，切换备用模型续跑',
+              error: errorSummary,
+              provider: fallback.provider,
+              model: fallback.model,
+            });
+            ctx.recordRetry?.('model-fallback');
+            try {
+              await primaryProc.shutdown({ request: false });
+            } catch {
+              /* 主进程可能已自行退出 */
+            }
+            untrack(primaryProc);
+            initialized = false;
+
+            // 备用模型必须新起子进程（DSH 无运行时切换模型接口），再恢复同一会话续跑
+            let backupProc = makeProcess(fallback);
+            let resumed = false;
+            try {
+              await backupProc.initialize();
+              try {
+                await backupProc.resumeSession(sessionId, 30000);
+                resumed = true;
+              } catch (resumeErr) {
+                await backupProc.shutdown({ request: false }).catch(() => {});
+                backupProc = null;
+                // 只有主进程未产生工具调用/审批/抢救结果时，才允许新会话完整重跑，避免重复副作用
+                if (primaryProc.toolCallCount > 0
+                  || primaryProc.approvalRequestCount > 0
+                  || primaryProc.salvagedResult) {
+                  throw Object.assign(
+                    new Error(`主模型异常且备用模型无法恢复会话，主模型已产生执行记录，不能安全重跑：${resumeErr.message}`),
+                    { code: 'GW_MODEL_FALLBACK_FAILED' },
+                  );
+                }
+                const freshSessionId = `${sessionId}_fallback`;
+                backupProc = makeProcess(fallback);
+                await backupProc.initialize();
+                backupProc.beginSession(freshSessionId);
+                activeSessionId = freshSessionId;
+                initialized = true;
+                this.processes.set(freshSessionId, backupProc);
+                await ctx.onSessionStart?.(freshSessionId, { pid: backupProc.pid });
+                await backupProc.prompt(fullPrompt, 30000);
+              }
+              if (resumed) {
+                activeSessionId = sessionId;
+                initialized = true;
+                this.processes.set(sessionId, backupProc);
+                await backupProc.prompt('continue', 30000);
+              }
+            } catch (switchErr) {
+              if (backupProc) {
+                await backupProc.shutdown({ request: false }).catch(() => {});
+                untrack(backupProc);
+              }
+              if (switchErr.code === 'GW_MODEL_FALLBACK_FAILED') throw switchErr;
+              const code = ['GW_TASK_TIMEOUT', 'GW_TASK_CANCELLED'].includes(switchErr.code)
+                ? switchErr.code
+                : 'GW_MODEL_FALLBACK_FAILED';
+              throw Object.assign(
+                new Error(`切换备用模型失败：${switchErr.message}（主模型原因：${errorSummary}）`),
+                { code },
+              );
+            }
+
+            proc = backupProc;
+            usingFallback = true;
+            retry = 0;
+            maxRetries = intEnv('INLOE_DSH_FALLBACK_RETRIES', 1);
+            proc.turnError = null;
+            continue;
+          }
           const failure = classifyTurnError(message);
           throw Object.assign(new Error(failure.message), { code: failure.code });
         }
@@ -247,6 +379,7 @@ export class DshRuntime {
         await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
         proc.nextTurnNote = truncated ? 'auto-retry-truncated' : 'auto-retry';
         await proc.prompt(truncated ? TRUNCATED_RETRY_PROMPT : 'continue', 30000);
+        retry += 1;
       }
 
       // 真实轮次中结果由 inloe_result_submit 工具落盘，网关在轮次结束后读回；
@@ -256,6 +389,9 @@ export class DshRuntime {
         const askAnswer = ctx.task.taskType === 'bid-ask' ? parseBidAskAnswer(proc.lastAssistantText) : null;
         if (askAnswer) {
           result = normalizeBidAskResult({ ...askAnswer, taskId }, { task: ctx.task });
+        } else if (isBbmgTaskType(ctx.task.taskType) || isSolutionTaskType(ctx.task.taskType)) {
+          // BBMG/行业方案兜底只接受模型直接输出的信封 JSON；结构不合法时由 setResult 校验拒绝
+          result = parseAnalysisJson(proc.lastAssistantText) ?? null;
         } else {
           result = parseAnalysisJson(proc.lastAssistantText) ?? {
             taskId,
@@ -277,25 +413,31 @@ export class DshRuntime {
           ? BID_DOMAIN_PROMPT_VERSION
           : ctx.task.taskType === 'bid-ask'
             ? BID_ASK_PROMPT_VERSION
-            : PROMPT_VERSION);
+            : isBbmgTaskType(ctx.task.taskType)
+              ? bbmgPromptVersion(ctx.task.taskType)
+              : isSolutionTaskType(ctx.task.taskType)
+                ? solutionPromptVersion(ctx.task.taskType)
+                : PROMPT_VERSION);
       // 工具提交的结果通常不带运行时元信息，由网关补齐，契约里 generatedBy/model 不依赖模型自觉
       const meta = result.generatedBy && typeof result.generatedBy === 'object' ? result.generatedBy : {};
       result.generatedBy = {
         ...meta,
         runtime: meta.runtime || 'dsh',
-        model: meta.model || proc.model,
-        provider: meta.provider || proc.provider,
+        // 备用模型产出的结果必须如实记录实际 provider/model
+        model: usingFallback ? proc.model : (meta.model || proc.model),
+        provider: usingFallback ? proc.provider : (meta.provider || proc.provider),
       };
       if (result.elapsedMs == null) result.elapsedMs = Date.now() - startedAt;
       await ctx.setResult(result);
       succeeded = true;
-      return { sessionId };
+      return { sessionId: activeSessionId };
     } catch (err) {
       // ERROR_RAISED 由 server.runTask 统一上报，避免同一失败重复发事件
       throw Object.assign(err, { code: err.code ?? 'GW_UPSTREAM_ERROR' });
     } finally {
       this.processes.delete(sessionId);
       if (proc) {
+        untrack(proc);
         try {
           await proc.shutdown({ request: initialized && !proc.aborted });
         } catch {
@@ -306,7 +448,7 @@ export class DshRuntime {
             await this.onProcessExit({
               taskId,
               tenantId,
-              sessionId,
+              sessionId: activeSessionId,
               ...proc.timings,
               reason: succeeded ? 'completed' : proc.timings.reason,
             });
@@ -316,6 +458,30 @@ export class DshRuntime {
         }
       }
       lease.release();
+      if (skillContext?.root) {
+        await rm(skillContext.root, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+  }
+
+  /**
+   * 行业方案 / 招采问数任务：按租户 merge 内置技能 + 维护覆盖层，渲染本任务专属 SKILL.md 目录。
+   * 目录通过 DSH_BUNDLED_SKILL_DIR 注入子进程，仅本任务可见，任务结束后清理。
+   */
+  async #prepareTaskSkills(task) {
+    const profile = skillProfileFor(task.taskType);
+    if (!profile) return null;
+    try {
+      const overrides = await this.skillStore.list(task.tenantId ?? 'default', profile.templateId);
+      const skills = mergeSolutionSkills(profile.skills, overrides);
+      const safeTaskId = String(task.taskId ?? `task_${Date.now()}`).replace(/[^A-Za-z0-9_.-]/g, '_');
+      const root = path.join(this.skillRoot, safeTaskId);
+      const active = await renderSolutionSkillDir({ root, skills });
+      return { root, skills, active };
+    } catch (err) {
+      throw Object.assign(new Error(`加载数字员工技能失败：${err.message}`), {
+        code: err.code ?? 'GW_SKILL_LOAD_FAILED',
+      });
     }
   }
 
@@ -347,13 +513,15 @@ export class DshRuntime {
     return plan;
   }
 
-  /** 工具白名单与内部令牌只注入本任务子进程；令牌不落库、不进日志。 */
-  #toolEnv(task) {
+  /** 工具白名单、技能目录与内部令牌只注入本任务子进程；令牌不落库、不进日志。 */
+  #toolEnv(task, skillContext = null) {
     const allowlist = Array.isArray(task.toolAllowlist) && task.toolAllowlist.length > 0
       ? task.toolAllowlist
       : null;
-    if (!allowlist) return {};
-    const env = { INLOE_TASK_ALLOWLIST: JSON.stringify(allowlist) };
+    const env = {};
+    if (skillContext?.root) env.DSH_BUNDLED_SKILL_DIR = skillContext.root;
+    if (!allowlist) return env;
+    env.INLOE_TASK_ALLOWLIST = JSON.stringify(allowlist);
     const role = bidRoleForAllowlist(allowlist);
     if (!role) return env;
     const secret = process.env.INLOE_INTERNAL_TOKEN_SECRET;
@@ -375,13 +543,50 @@ export class DshRuntime {
     return env;
   }
 
-  async #buildPrompt(task) {
+  async #buildPrompt(task, skillContext = null) {
+    if (isBbmgTaskType(task.taskType)) {
+      const fileId = task.input?.fileIds?.[0];
+      let payloadText = '';
+      if (fileId) {
+        const { buffer } = await readScopedBuffer(this.storageRoot, fileId, { maxBytes: LIMITS.maxDocumentBytes });
+        payloadText = buffer.toString('utf8');
+      } else if (typeof task.input?.requirements === 'string') {
+        payloadText = task.input.requirements;
+      } else if (task.input?.requirements) {
+        payloadText = JSON.stringify(task.input.requirements);
+      }
+      return buildBbmgPrompt({ task, payloadText });
+    }
+    if (isSolutionTaskType(task.taskType)) {
+      const parts = [];
+      const fileIds = Array.isArray(task.input?.fileIds) ? task.input.fileIds.slice(0, 5) : [];
+      for (const fileId of fileIds) {
+        try {
+          const { buffer } = await readScopedBuffer(this.storageRoot, fileId, { maxBytes: LIMITS.maxDocumentBytes });
+          const limit = Math.min(PROMPT_DOC_BYTES, 64 * 1024);
+          let docText = buffer.subarray(0, limit).toString('utf8');
+          if (buffer.length > limit) {
+            docText += `\n\n[附件 ${fileId} 共 ${buffer.length} 字节，受模型上下文限制仅注入前 ${limit} 字节]`;
+          }
+          parts.push(`【附件 ${fileId}】\n${docText}`);
+        } catch (err) {
+          process.stderr.write(`[gateway] 行业方案附件读取被沙箱拒绝 fileId=${fileId} code=${err.code ?? 'UNKNOWN'}\n`);
+        }
+      }
+      if (task.input?.requirements != null) {
+        parts.push(typeof task.input.requirements === 'string'
+          ? task.input.requirements
+          : JSON.stringify(task.input.requirements));
+      }
+      return buildSolutionPrompt({ task, payloadText: parts.join('\n\n'), skills: skillContext?.skills ?? null });
+    }
     if (task.taskType === 'bid-ask') {
       return buildBidAskPrompt({
         task,
         requirements: task.input?.requirements,
         documentId: task.input?.documentId ?? task.input?.documentIds?.[0],
         history: task.input?.history,
+        skills: skillContext?.skills ?? null,
       });
     }
     if (task.taskType === 'bid-domain-review') {

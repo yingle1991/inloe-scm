@@ -26,7 +26,7 @@ public class AuthRepository {
         List<PilotUserPrincipal> users = jdbc.query(
                 """
                 SELECT user_id, username, password_hash, display_name, tenant_id, project_id,
-                       org_id, role, status, locked_until
+                       org_id, role, status, locked_until, supplier_subject
                 FROM sys_user
                 WHERE username = ?
                 """,
@@ -167,6 +167,12 @@ public class AuthRepository {
                 displayName, orgId, role, status, tenantId, userId);
     }
 
+    public int setProjectId(String tenantId, String userId, String projectId) {
+        return jdbc.update(
+                "UPDATE sys_user SET project_id = ? WHERE tenant_id = ? AND user_id = ?",
+                projectId, tenantId, userId);
+    }
+
     public int resetPassword(String tenantId, String userId, String passwordHash) {
         return jdbc.update(
                 "UPDATE sys_user SET password_hash = ?, failed_attempts = 0, locked_until = NULL"
@@ -215,7 +221,8 @@ public class AuthRepository {
                 rs.getString("role"),
                 "ACTIVE".equalsIgnoreCase(rs.getString("status")),
                 lockedUntil == null ? null : lockedUntil.toInstant(),
-                rs.getString("org_id"));
+                rs.getString("org_id"),
+                rs.getString("supplier_subject"));
     }
 
     private static String newId() {

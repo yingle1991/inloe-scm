@@ -1,0 +1,34 @@
+[
+  {
+    "question": "这个课程适合零基础吗？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "报名后可以退费吗？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "课程有效期多久？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "帮我制定一个 30 天学习计划。",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "考试不过可以重学吗？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "这道题为什么选 B？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "直播课和录播课怎么选？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "每天只有 1 小时怎么学？",
+    "source_type": "template_recommended"
+  }
+]

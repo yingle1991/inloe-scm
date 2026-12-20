@@ -64,7 +64,8 @@ public class AnnotationController {
             @AuthenticationPrincipal PilotUserPrincipal user) {
         requireAdmin(user);
         Map<String, Object> created = store.create(user.tenantId(), user.userId(), request.name(),
-                request.scopeLevel(), request.description(), request.copyFromId());
+                request.scopeLevel(), request.description(), request.copyFromId(),
+                request.minAmount(), request.maxAmount());
         audit(user, "ANNOTATION_PROFILE_CREATED", created.get("profileId").toString(), Map.of(
                 "name", request.name(),
                 "scopeLevel", request.scopeLevel(),
@@ -87,7 +88,7 @@ public class AnnotationController {
             @AuthenticationPrincipal PilotUserPrincipal user) {
         requireAdmin(user);
         Map<String, Object> updated = store.updateMeta(user.tenantId(), profileId, request.name(),
-                request.description(), request.status());
+                request.description(), request.status(), request.minAmount(), request.maxAmount(), true);
         audit(user, "ANNOTATION_PROFILE_UPDATED", profileId, Map.of(
                 "name", request.name() == null ? "" : request.name(),
                 "status", request.status() == null ? "" : request.status()));
@@ -217,12 +218,44 @@ public class AnnotationController {
             @AuthenticationPrincipal PilotUserPrincipal user) {
         requireAdmin(user);
         Map<String, Object> created = store.createWithItems(user.tenantId(), user.userId(),
-                request.name(), request.scopeLevel(), request.content(), request.format());
+                request.name(), request.scopeLevel(), request.content(), request.format(),
+                request.minAmount(), request.maxAmount());
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> items = (List<Map<String, Object>>) created.get("items");
         audit(user, "ANNOTATION_IMPORTED", created.get("profileId").toString(), Map.of(
                 "format", request.format(), "count", items == null ? 0 : items.size()));
         return ResponseEntity.status(201).body(created);
+    }
+
+    @GetMapping("/project-bindings/{projectId}")
+    public Map<String, Object> projectBinding(
+            @PathVariable String projectId,
+            @AuthenticationPrincipal PilotUserPrincipal user) {
+        requireReader(user);
+        return store.getProjectBinding(user.tenantId(), projectId);
+    }
+
+    @PutMapping("/project-bindings/{projectId}")
+    public Map<String, Object> setProjectBinding(
+            @PathVariable String projectId,
+            @Valid @RequestBody AnnotationDtos.ProjectBindingRequest request,
+            @AuthenticationPrincipal PilotUserPrincipal user) {
+        requireAdmin(user);
+        Map<String, Object> binding = store.setProjectBinding(user.tenantId(), projectId,
+                request.profileId(), user.userId());
+        audit(user, "ANNOTATION_PROJECT_BINDING_SET", projectId,
+                Map.of("profileId", request.profileId()));
+        return binding;
+    }
+
+    @DeleteMapping("/project-bindings/{projectId}")
+    public Map<String, Object> clearProjectBinding(
+            @PathVariable String projectId,
+            @AuthenticationPrincipal PilotUserPrincipal user) {
+        requireAdmin(user);
+        Map<String, Object> binding = store.clearProjectBinding(user.tenantId(), projectId);
+        audit(user, "ANNOTATION_PROJECT_BINDING_CLEARED", projectId, Map.of());
+        return binding;
     }
 
     @GetMapping("/{profileId}/export")

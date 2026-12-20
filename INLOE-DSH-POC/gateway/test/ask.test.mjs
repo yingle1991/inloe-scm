@@ -18,10 +18,15 @@ import { request, socketPathFor, cleanupSocket, jsonHeaders } from './uds-client
 const TENANT = 'tenant_001';
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
-test('问数白名单：10 个只读工具，签 viewer 令牌，不能混入写工具', () => {
-  assert.equal(BID_ASK_ALLOWLIST.length, 10);
+test('问数白名单：17 个只读工具，签 viewer 令牌，不能混入写工具', () => {
+  assert.equal(BID_ASK_ALLOWLIST.length, 17);
   assert.ok(BID_ASK_ALLOWLIST.includes('inloe_bid_document_list'));
   assert.ok(BID_ASK_ALLOWLIST.includes('inloe_data_procurement_summary'));
+  assert.ok(BID_ASK_ALLOWLIST.includes('inloe_kb_list'));
+  assert.ok(BID_ASK_ALLOWLIST.includes('inloe_kb_query'));
+  assert.ok(BID_ASK_ALLOWLIST.includes('inloe_video_qa'));
+  assert.ok(BID_ASK_ALLOWLIST.includes('inloe_video_search'));
+  assert.ok(BID_ASK_ALLOWLIST.includes('inloe_ontology_query'));
   assert.ok(!BID_ASK_ALLOWLIST.includes('inloe_bid_export_plan'));
   assert.deepEqual(resolveToolAllowlist(null, 'bid-ask'), [...BID_ASK_ALLOWLIST]);
   assert.equal(bidRoleForAllowlist([...BID_ASK_ALLOWLIST]), 'viewer');
@@ -40,7 +45,7 @@ test('问数白名单：10 个只读工具，签 viewer 令牌，不能混入写
   );
 });
 
-test('问数提示词：列全 10 个工具并注入问题、历史与文档', () => {
+test('问数提示词：列全 17 个工具、Skills 并注入问题、历史与文档', () => {
   const prompt = buildBidAskPrompt({
     task: { taskId: 'task_ask', taskType: 'bid-ask', projectId: 'project_001' },
     requirements: '近一年中标金额最高的供应商是谁？',
@@ -54,6 +59,15 @@ test('问数提示词：列全 10 个工具并注入问题、历史与文档', (
   assert.ok(prompt.includes('近一年中标金额最高的供应商是谁？'));
   assert.ok(prompt.includes('先看本公司口径'));
   assert.ok(prompt.includes('trace_id'));
+  assert.ok(prompt.includes('inloe_kb_query'));
+  assert.ok(prompt.includes('knowledge'));
+  assert.ok(prompt.includes('可用技能'));
+  assert.ok(prompt.includes('调用 skill 工具加载'));
+  assert.ok(prompt.includes('qianfan-kb-rag'));
+  assert.ok(prompt.includes('procurement-data-warehouse'));
+  assert.ok(prompt.includes('bid-project-evidence'));
+  assert.ok(prompt.includes('video-knowledge-search'));
+  assert.ok(prompt.includes('procurement-ontology-query'));
   assert.ok(prompt.includes('bid-ask/1.0'));
   assert.equal(PROMPT_VERSION, 'bid-ask/v1');
 });
@@ -127,6 +141,7 @@ test('结果归一化：引用去重与截断，缺答案判失败', () => {
       { kind: 'clause', id: 'c_1', title: '重复', quote: 'dup' },
       { kind: 'unknown', id: 'x_1' },
       { kind: 'data', id: '', trace_id: 'trace_1', data_as_of: '2026-12-06' },
+      { kind: 'knowledge', id: '11111111-1111-1111-1111-111111111111', title: '制度切片', quote: '投标保证金…' },
     ],
     dataMeta: [{ trace_id: 'trace_1', data_as_of: '2026-12-06', mask_level: 'full', scope: 'company' }],
     usedTools: ['inloe_data_deal_query', 'inloe_data_deal_query', 42],
@@ -137,7 +152,7 @@ test('结果归一化：引用去重与截断，缺答案判失败', () => {
   assert.equal(result.schemaVersion, 'bid-ask/1.0');
   assert.equal(result.status, 'succeeded');
   assert.equal(result.answer.length, 4000);
-  assert.deepEqual(result.citations.map((item) => `${item.kind}:${item.id}`), ['clause:c_1', 'data:trace_1']);
+  assert.deepEqual(result.citations.map((item) => `${item.kind}:${item.id}`), ['clause:c_1', 'data:trace_1', 'knowledge:11111111-1111-1111-1111-111111111111']);
   assert.deepEqual(result.dataMeta, [{ trace_id: 'trace_1', data_as_of: '2026-12-06', mask_level: 'full', scope: 'company' }]);
   assert.deepEqual(result.usedTools, ['inloe_data_deal_query']);
   assert.deepEqual(result.limits, ['T+1 数据']);

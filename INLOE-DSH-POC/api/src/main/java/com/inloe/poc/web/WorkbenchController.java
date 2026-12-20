@@ -2,6 +2,14 @@ package com.inloe.poc.web;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.inloe.poc.auth.PilotUserPrincipal;
+import com.inloe.poc.bid.BidProjectRepository;
+import com.inloe.poc.bid.BidProjectSummary;
+import com.inloe.poc.bid.flow.BidEvalFlow;
+import com.inloe.poc.bid.flow.BidEvalFlowDefinition;
+import com.inloe.poc.bid.flow.BidEvalFlowDtos.SaveTemplateRequest;
+import com.inloe.poc.bid.flow.BidEvalFlowDtos.StepInput;
+import com.inloe.poc.bid.flow.BidEvalFlowException;
+import com.inloe.poc.bid.flow.BidEvalFlowService;
 import com.inloe.poc.data.DataCredentialException;
 import com.inloe.poc.data.DataCredentialStore;
 import com.inloe.poc.document.DocumentTextExtractor;
@@ -401,6 +409,158 @@ public class WorkbenchController {
             .audit-detail { margin: 0; max-height: 160px; }
             .audit-actor { display: inline-block; max-width: 180px; overflow: hidden; text-overflow: ellipsis;
               white-space: nowrap; vertical-align: bottom; color: var(--ink2); font-variant-numeric: tabular-nums; }
+            /* 流程模板画布（轻量可视化编排：固定五阶段 + 员工启停/超时 + 锁定人工确认关卡） */
+            .flow-template-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+            .flow-template-bar select { width: auto; min-width: 240px; padding: 6px 10px; font-size: 12.5px; }
+            .flow-template-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 0 10px; }
+            .flow-template-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.9fr) 130px;
+              gap: 10px 14px; margin-bottom: 12px; align-items: end; }
+            .flow-template-grid label { margin-bottom: 4px; }
+            .flow-template-grid input, .flow-template-grid textarea { font-size: 12.5px; }
+            .flow-canvas { display: flex; align-items: stretch; gap: 8px; overflow-x: auto; padding: 14px 12px;
+              border: 1px solid #E3EAF5; border-radius: 14px;
+              background-color: #F7FAFE;
+              background-image: radial-gradient(#D7E1F0 1px, transparent 1px); background-size: 14px 14px; }
+            .flow-stage { flex: 1 1 0; min-width: 176px; display: flex; flex-direction: column; gap: 8px;
+              background: rgba(255,255,255,.96); border: 1px solid #DCE5F2; border-radius: 14px; padding: 10px;
+              box-shadow: 0 4px 14px rgba(15,23,42,.05); }
+            .flow-stage-h { display: flex; align-items: baseline; gap: 6px; }
+            .flow-stage-no { flex: none; width: 20px; height: 20px; border-radius: 999px; background: var(--brand);
+              color: #fff; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center;
+              justify-content: center; }
+            .flow-stage-h b { font-size: 12.5px; color: #263652; }
+            .flow-stage-h .hint { font-size: 10.5px; }
+            .flow-emp { border: 1px solid #E3EAF5; border-radius: 10px; padding: 8px 8px 7px; background: #fff;
+              transition: opacity .16s ease, background-color .16s ease, border-color .16s ease; }
+            .flow-emp:has(input[type=checkbox]:not(:checked)) { opacity: .5; background: #F4F7FB;
+              border-style: dashed; }
+            .flow-emp-head { display: flex; align-items: flex-start; gap: 6px; margin: 0; font-size: 12px;
+              font-weight: 650; color: #263652; line-height: 1.35; cursor: pointer; }
+            .flow-emp-head input[type=checkbox] { margin: 1px 0 0; flex: none; accent-color: var(--brand); }
+            .flow-emp-head input[type=checkbox]:disabled { cursor: default; }
+            .flow-emp-meta { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 6px;
+              font-size: 10.5px; color: #73809A; }
+            .flow-emp-meta input[type=number] { width: 66px; padding: 3px 6px; font-size: 11.5px;
+              border: 1px solid #DCE5F2; border-radius: 6px; margin: 0; }
+            .flow-emp-fb { margin-top: 5px; font-size: 10.5px; color: #8A96AA; line-height: 1.45; }
+            .flow-badge { display: inline-flex; align-items: center; font-size: 10px; font-weight: 700;
+              border-radius: 999px; padding: 1px 7px; background: #EAF0FF; color: #2A55C9; }
+            .flow-badge.req { background: #E4F7F0; color: #15966B; }
+            .flow-badge.lock { background: #FFF4E6; color: #B26A00; }
+            .flow-gate { border: 1px dashed #D6A62B; background: #FFFBEB; border-radius: 10px; padding: 8px;
+              font-size: 11.5px; color: #7A5B00; line-height: 1.4; }
+            .flow-gate b { display: block; font-size: 12px; margin-bottom: 3px; }
+            .flow-local { border: 1px dashed #B9C6DC; background: #F7FAFE; border-radius: 10px; padding: 8px;
+              font-size: 11.5px; color: #54657F; line-height: 1.4; }
+            .flow-arrow { flex: 0 0 16px; align-self: center; text-align: center; color: #9FB0CC;
+              font-size: 16px; font-weight: 700; user-select: none; }
+            .flow-template-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+            .flow-template-actions .hint { margin: 0; }
+            /* 标书撰写：聊天式工作台 */
+            .writing-chat { max-width: 1040px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+            .writing-chat-head { display: flex; align-items: center; gap: 12px; padding: 14px 18px;
+              border: 1px solid #E7EDF8; border-radius: 18px; background: linear-gradient(120deg,#fff,#F6FAFF);
+              box-shadow: var(--shadow); }
+            .writing-chat-avatar { width: 42px; height: 42px; border-radius: 14px; flex: none;
+              background: linear-gradient(135deg,#3477FF,#1E5BED); color: #fff; display: flex;
+              align-items: center; justify-content: center; font-size: 13px; font-weight: 800;
+              letter-spacing: .5px; box-shadow: 0 8px 18px rgba(40,100,240,.2); }
+            .writing-chat-head .title { font-size: 14px; font-weight: 800; color: #182338; display: flex;
+              align-items: center; gap: 8px; flex-wrap: wrap; }
+            .writing-chat-head .status { display: inline-flex; align-items: center; gap: 5px; font-size: 11px;
+              font-weight: 500; color: #61708A; }
+            .writing-chat-head .status:before { content: ""; width: 7px; height: 7px; border-radius: 999px;
+              background: #18B37A; box-shadow: 0 0 0 3px rgba(24,179,122,.12); }
+            .writing-chat-head .head-sub { margin-top: 3px; font-size: 12px; color: #74829B; }
+            .writing-chat-head .head-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+            .writing-pick { position: relative; }
+            .writing-pick summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center;
+              gap: 6px; border: 1px solid #DCE5F2; background: #fff; border-radius: 999px; padding: 7px 12px;
+              font-size: 12px; font-weight: 700; color: #50617E; user-select: none; }
+            .writing-pick summary::-webkit-details-marker { display: none; }
+            .writing-pick summary:hover { border-color: #C9D7EC; color: var(--ink); }
+            .writing-pick-body { position: absolute; right: 0; top: calc(100% + 8px); width: min(340px, 82vw);
+              padding: 12px; border: 1px solid #E1E9F6; border-radius: 14px; background: #fff;
+              box-shadow: 0 14px 34px rgba(25,52,102,.16); z-index: 30; }
+            .writing-pick-body .filters { grid-template-columns: 1fr; margin: 0; }
+            .writing-pick-body .filter-actions .btn { width: 100%; }
+            .writing-chat-stream { display: flex; flex-direction: column; gap: 14px; padding: 18px 20px;
+              border: 1px solid #E7EDF8; border-radius: 20px; background: var(--card);
+              box-shadow: var(--shadow); min-height: 360px; }
+            .writing-msg { display: flex; align-items: flex-start; gap: 10px; max-width: 94%; }
+            .writing-msg.user { align-self: flex-end; flex-direction: row-reverse; max-width: 82%; }
+            .writing-msg .avatar { width: 30px; height: 30px; border-radius: 10px; flex: none;
+              background: #EAF0FF; color: #2A55C9; display: flex; align-items: center; justify-content: center;
+              font-size: 11px; font-weight: 800; }
+            .writing-msg .bubble { flex: 1; min-width: 0; padding: 12px 14px; border: 1px solid #E8EEF8;
+              border-radius: 6px 16px 16px 16px; background: #F8FAFE; color: #36435F; font-size: 13px;
+              line-height: 1.7; }
+            .writing-msg.user .bubble { background: #EAF2FF; border-color: #D7E5FF; color: #1B3F98;
+              border-radius: 16px 6px 16px 16px; }
+            .writing-msg .bubble p { margin: 0 0 8px; }
+            .writing-msg .bubble p:last-child { margin-bottom: 0; }
+            .writing-msg .bubble .banner { margin: 0; }
+            .writing-tool { display: flex; align-items: center; gap: 8px; margin: 7px 0; padding: 7px 10px;
+              border: 1px solid #E8EEF8; border-radius: 11px; background: #fff; font-size: 12px; color: #53617B; }
+            .writing-tool .ico { width: 18px; height: 18px; border-radius: 999px; flex: none; display: inline-flex;
+              align-items: center; justify-content: center; font-size: 10px; font-weight: 800; }
+            .writing-tool.done .ico { background: #E4F7F0; color: #15966B; }
+            .writing-tool.todo .ico { background: #FFF4E6; color: #B26A00; }
+            .writing-tool b { color: #263652; font-weight: 700; }
+            .writing-tool .st { margin-left: auto; font-size: 11px; color: #73809A; white-space: nowrap; }
+            .writing-stats { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+            .writing-stat { display: inline-flex; align-items: baseline; gap: 4px; padding: 5px 10px;
+              border: 1px solid #E1E9F6; border-radius: 999px; background: #fff; font-size: 11.5px; color: #687590; }
+            .writing-stat b { font-size: 13px; color: #22314E; font-variant-numeric: tabular-nums; }
+            .writing-quick { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 2px; }
+            .writing-quick .btn { border-radius: 999px; padding: 6px 12px; font-size: 12px; background: #fff; }
+            .writing-fold { margin: 0; }
+            .writing-fold > summary { cursor: pointer; font-size: 12.5px; font-weight: 700; color: #31425F;
+              padding: 2px 0; user-select: none; }
+            .writing-fold > summary:hover { color: var(--brand); }
+            .writing-fold > .card { margin-top: 10px; }
+            .writing-chat .card { border: 0; box-shadow: none; background: transparent; border-radius: 0; }
+            .writing-chat .card-h { padding: 0 0 8px; }
+            .writing-chat .card-h h2 { font-size: 14px; }
+            .writing-chat .card-b { padding: 0; }
+            .writing-chat .metric-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
+            .writing-chat .metric { padding: 10px 12px; border-radius: 12px; box-shadow: none;
+              border: 1px solid #E8EEF8; background: #fff; }
+            .writing-chat .card-b[style] { border-top-color: #E7EDF8 !important; }
+            .writing-quickbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 0 4px 8px; }
+            .writing-quickbar:empty { display: none; }
+            .writing-quickbar .btn { border-radius: 999px; padding: 6px 12px; font-size: 12px;
+              box-shadow: 0 4px 12px rgba(25,52,102,.08); }
+            .writing-composer-wrap { position: sticky; bottom: 12px; z-index: 20; }
+            .writing-composer { display: flex; align-items: flex-end; gap: 10px; padding: 10px 12px;
+              border: 1px solid #DCE6F5; border-radius: 18px; background: rgba(255,255,255,.97);
+              box-shadow: 0 10px 28px rgba(25,52,102,.13); backdrop-filter: blur(8px); }
+            .writing-composer textarea { flex: 1; min-height: 44px; max-height: 150px; resize: vertical;
+              border-radius: 13px; background: #F8FAFE; margin: 0; }
+            .writing-composer .btn { height: 44px; padding-left: 20px; padding-right: 20px; border-radius: 13px; }
+            .writing-composer-hint { margin: 6px 4px 0; font-size: 11.5px; color: #7B88A0; }
+            .writing-composer.is-disabled { background: #F7F9FC; }
+            .writing-composer.is-disabled textarea { background: #F1F4FA; color: #7B88A0; cursor: not-allowed; }
+            .writing-composer.is-disabled .btn { opacity: .45; box-shadow: none; cursor: not-allowed; }
+            @media (prefers-color-scheme: dark) {
+              .writing-chat-head, .writing-chat-stream { background: #fff; }
+            }
+            @media (max-width: 640px) {
+              .writing-chat-head { align-items: flex-start; flex-wrap: wrap; padding: 12px 14px; }
+              .writing-chat-head .head-right { margin-left: 0; width: 100%; justify-content: flex-end; }
+              .writing-chat-stream { padding: 14px 12px; border-radius: 16px; }
+              .writing-msg, .writing-msg.user { max-width: 100%; }
+              .writing-tool .st { white-space: normal; text-align: right; }
+              .writing-chat .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+              .writing-composer { padding: 8px; }
+              .writing-composer .btn { padding-left: 14px; padding-right: 14px; }
+            }
+            @media (max-width: 1080px) {
+              .flow-template-grid { grid-template-columns: 1fr; }
+              .flow-canvas { flex-direction: column; overflow-x: visible; }
+              .flow-stage { min-width: 0; }
+              .flow-arrow { transform: rotate(90deg); }
+            }
             @media (max-height: 780px) {
               .sb-bottom .cityline { display: none; }
             }
@@ -467,6 +627,8 @@ public class WorkbenchController {
     private final DataCredentialStore dataCredentials;
     private final OrgRepository orgs;
     private final UserAdminService userAdmin;
+    private final BidEvalFlowService bidFlows;
+    private final BidProjectRepository bidProjects;
 
     public WorkbenchController(
             TaskService tasks,
@@ -479,7 +641,9 @@ public class WorkbenchController {
             ModelProviderTester modelProviderTester,
             DataCredentialStore dataCredentials,
             OrgRepository orgs,
-            UserAdminService userAdmin) {
+            UserAdminService userAdmin,
+            BidEvalFlowService bidFlows,
+            BidProjectRepository bidProjects) {
         this.tasks = tasks;
         this.persistence = persistence;
         this.liveHub = liveHub;
@@ -491,6 +655,8 @@ public class WorkbenchController {
         this.dataCredentials = dataCredentials;
         this.orgs = orgs;
         this.userAdmin = userAdmin;
+        this.bidFlows = bidFlows;
+        this.bidProjects = bidProjects;
     }
 
     @GetMapping({"/", "/workbench/tasks"})
@@ -707,6 +873,331 @@ public class WorkbenchController {
     }
 
 
+    @GetMapping("/workbench/settings/flow-templates")
+    public ResponseEntity<String> flowTemplatesPage(
+            @RequestParam(value = "templateId", required = false) String templateId,
+            @AuthenticationPrincipal PilotUserPrincipal user, CsrfToken csrfToken, Model model) {
+        if (!"ADMIN".equals(user.role())) {
+            return html(errorPage("无权限", "流程模板仅管理员可维护。", user, csrfToken),
+                    HttpServletResponse.SC_FORBIDDEN);
+        }
+        List<Map<String, Object>> templates = new ArrayList<>();
+        String loadError = null;
+        try {
+            Map<String, Object> response = bidFlows.listTemplates(user);
+            templates = tplList(response == null ? null : response.get("templates"));
+        } catch (RuntimeException e) {
+            loadError = "流程模板加载失败：" + message(e);
+        }
+        String chosen = trimToNull(templateId);
+        boolean exists = false;
+        for (Map<String, Object> row : templates) {
+            if (chosen != null && chosen.equals(str(row.get("templateId")))) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists) {
+            chosen = templates.isEmpty() ? null : str(templates.get(0).get("templateId"));
+        }
+        Map<String, Object> selected = null;
+        if (chosen != null) {
+            try {
+                selected = bidFlows.getTemplate(user, chosen);
+            } catch (RuntimeException ignored) {
+                // 模板加载失败时回退列表项
+            }
+            if (selected == null) {
+                for (Map<String, Object> row : templates) {
+                    if (chosen.equals(str(row.get("templateId")))) {
+                        selected = row;
+                        break;
+                    }
+                }
+            }
+        }
+        String body = """
+                <div class="page-head">
+                  <div>
+                    <h1>流程模板</h1>
+                    <p class="sub">管理端维护评标流程模板：固定五阶段骨架，可启停数字员工、设置单步超时与评分项上限；人工确认评分表关卡锁定不可关闭。保存后供招标工作台发起评标流程选用，已创建流程使用创建时快照、不受模板后续修改影响。</p>
+                  </div>
+                  <div class="right"><a class="btn secondary" href="/workbench/bid/workflow">前往招标工作台</a></div>
+                </div>
+                __BANNERS__
+                __LOAD_ERROR__
+                __CANVAS__
+                __TEMPLATE_LIST__
+                """;
+        String html = page(shell(user, csrfToken, "flow-templates", "流程模板", body),
+                values(
+                        "__BANNERS__", banners(model),
+                        "__LOAD_ERROR__", loadError == null ? "" : errorBanner(loadError),
+                        "__CANVAS__", selected == null ? "<div class=\"empty\">暂无可用流程模板。</div>"
+                                : flowTemplateCanvas(templates, selected),
+                        "__TEMPLATE_LIST__", flowTemplateList(templates,
+                                selected == null ? null : str(selected.get("templateId")))));
+        html = html
+                .replace("__CSRF_PARAM__", esc(csrfToken.getParameterName()))
+                .replace("__CSRF_TOKEN__", esc(csrfToken.getToken()));
+        return html(html);
+    }
+
+    @PostMapping("/workbench/settings/flow-templates")
+    public String saveFlowTemplate(@RequestParam Map<String, String> form,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        String templateId = trimToNull(form.get("templateId"));
+        String back = templateId == null ? ""
+                : "?templateId=" + UriUtils.encodeQueryParam(templateId, StandardCharsets.UTF_8);
+        if (!"ADMIN".equals(user.role())) {
+            redirect.addFlashAttribute("error", "流程模板仅管理员可维护。");
+            return "redirect:/workbench/settings/flow-templates" + back;
+        }
+        try {
+            String name = trimToNull(form.get("name"));
+            String description = trimToNull(form.get("description"));
+            Integer maxItems = null;
+            String maxText = trimToNull(form.get("maxItems"));
+            if (maxText != null) {
+                try {
+                    maxItems = Integer.valueOf(maxText);
+                } catch (NumberFormatException e) {
+                    throw BidEvalFlowException.badRequest("FLOW_TEMPLATE_INVALID", "评分项上限须为 1-30 的整数");
+                }
+            }
+            List<StepInput> steps = new ArrayList<>();
+            for (Map<String, Object> emp : BidEvalFlowDefinition.employeeDefinitions()) {
+                String profile = str(emp.get("agentProfile"));
+                boolean required = Boolean.TRUE.equals(emp.get("required"));
+                boolean enabled = required || form.containsKey("enabled_" + profile);
+                Integer timeout = null;
+                String timeoutText = trimToNull(form.get("timeout_" + profile));
+                if (timeoutText != null) {
+                    try {
+                        timeout = Integer.valueOf(timeoutText);
+                    } catch (NumberFormatException e) {
+                        throw BidEvalFlowException.badRequest("FLOW_TEMPLATE_INVALID",
+                                "「" + str(emp.get("label")) + "」单步超时须为 5-1800 的整数");
+                    }
+                }
+                steps.add(new StepInput(profile, enabled, timeout));
+            }
+            Map<String, Object> saved = bidFlows.saveTemplate(user,
+                    new SaveTemplateRequest(templateId, name, description, maxItems, steps));
+            String savedId = saved == null ? null : str(saved.get("templateId"));
+            redirect.addFlashAttribute("notice", "流程模板已保存：" + (saved == null ? ""
+                    : str(saved.get("name"))) + (templateId == null ? "（新自定义模板）" : ""));
+            return "redirect:/workbench/settings/flow-templates?templateId="
+                    + UriUtils.encodeQueryParam(savedId == null ? "" : savedId, StandardCharsets.UTF_8);
+        } catch (RuntimeException e) {
+            redirect.addFlashAttribute("error", message(e));
+            return "redirect:/workbench/settings/flow-templates" + back;
+        }
+    }
+
+    private static String flowTemplateCanvas(List<Map<String, Object>> templates, Map<String, Object> tpl) {
+        String templateId = str(tpl.get("templateId"));
+        boolean builtIn = Boolean.TRUE.equals(tpl.get("builtIn")) || "default".equals(templateId);
+        String name = str(tpl.get("name"));
+        String description = str(tpl.get("description"));
+        int maxItems = tplNum(tpl.get("maxItems"));
+        if (maxItems <= 0) {
+            maxItems = 10;
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("<section class=\"card\" id=\"flow-template-canvas\"><div class=\"card-h\"><h2>流程模板画布</h2>")
+                .append("<span class=\"hint\">固定五阶段骨架：可启停数字员工、设置单步超时与评分项上限；人工确认评分表关卡锁定不可关闭。</span>")
+                .append("<div class=\"acts\"><span class=\"badge ").append(builtIn ? "muted" : "run").append("\">")
+                .append(builtIn ? "内置默认" : "自定义模板").append("</span></div></div><div class=\"card-b\">");
+
+        sb.append("<form class=\"flow-template-bar\" method=\"get\" action=\"/workbench/settings/flow-templates\">")
+                .append("<label for=\"flow-template-select\" style=\"margin:0;font-size:12px\">切换模板</label>")
+                .append("<select id=\"flow-template-select\" name=\"templateId\">");
+        for (Map<String, Object> row : templates) {
+            String id = str(row.get("templateId"));
+            boolean rowBuiltIn = Boolean.TRUE.equals(row.get("builtIn")) || "default".equals(id);
+            sb.append("<option value=\"").append(esc(id)).append("\"")
+                    .append(id.equals(templateId) ? " selected" : "").append(">")
+                    .append(esc(str(row.get("name"))))
+                    .append(rowBuiltIn ? "（内置）" : "")
+                    .append("</option>");
+        }
+        String updatedBy = trimToNull(str(tpl.get("updatedByName")));
+        String updatedAt = trimToNull(str(tpl.get("updatedAt")));
+        sb.append("</select><button class=\"btn secondary small\" type=\"submit\">切换模板</button>")
+                .append("<span class=\"hint\">模板 ID：").append(esc(templateId));
+        if (!builtIn && (updatedBy != null || updatedAt != null)) {
+            sb.append(" · 最近更新：").append(esc(updatedBy == null ? "—" : updatedBy)).append(" ")
+                    .append(esc(updatedAt == null ? "" : updatedAt));
+        }
+        sb.append("</span></form>");
+
+        sb.append("<form method=\"post\" action=\"/workbench/settings/flow-templates\" id=\"flow-template-form\">")
+                .append("<input type=\"hidden\" name=\"__CSRF_PARAM__\" value=\"__CSRF_TOKEN__\">")
+                .append("<input type=\"hidden\" name=\"templateId\" value=\"")
+                .append(esc(builtIn ? "" : templateId)).append("\">");
+        String editableName = builtIn ? name + "（副本）" : name;
+        sb.append("<div class=\"flow-template-grid\">")
+                .append("<div><label for=\"flow-tpl-name\">模板名称</label>")
+                .append("<input id=\"flow-tpl-name\" type=\"text\" name=\"name\" maxlength=\"120\" value=\"")
+                .append(esc(editableName)).append("\"></div>")
+                .append("<div><label for=\"flow-tpl-desc\">模板说明</label>")
+                .append("<input id=\"flow-tpl-desc\" type=\"text\" name=\"description\" maxlength=\"500\" value=\"")
+                .append(esc(description)).append("\"></div>")
+                .append("<div><label for=\"flow-tpl-max\">评分项上限</label>")
+                .append("<input id=\"flow-tpl-max\" type=\"number\" name=\"maxItems\" min=\"1\" max=\"30\" value=\"")
+                .append(maxItems).append("\"></div></div>");
+
+        Map<String, Map<String, Object>> stepByProfile = new LinkedHashMap<>();
+        for (Map<String, Object> step : tplList(tpl.get("steps"))) {
+            stepByProfile.put(str(step.get("agentProfile")), step);
+        }
+        Map<String, Object> humanGate = tplMap(tpl.get("humanGate"));
+        List<Map<String, Object>> stageDefs = tplList(BidEvalFlowDefinition.definition().get("stages"));
+        sb.append("<div class=\"flow-canvas\">");
+        int stageNo = 0;
+        for (Map<String, Object> stage : stageDefs) {
+            if (stageNo > 0) {
+                sb.append("<div class=\"flow-arrow\" aria-hidden=\"true\">→</div>");
+            }
+            stageNo++;
+            String stageKey = str(stage.get("key"));
+            sb.append("<div class=\"flow-stage\" data-stage=\"").append(esc(stageKey)).append("\">")
+                    .append("<div class=\"flow-stage-h\"><span class=\"flow-stage-no\">").append(stageNo).append("</span>")
+                    .append("<b>").append(esc(str(stage.get("label")))).append("</b></div>");
+            List<?> profiles = stage.get("employees") instanceof List<?> l ? l : List.of();
+            for (Object po : profiles) {
+                String profile = str(po);
+                Map<String, Object> step = stepByProfile.get(profile);
+                if (step == null) {
+                    continue;
+                }
+                boolean required = Boolean.TRUE.equals(step.get("required"));
+                boolean enabled = required || Boolean.TRUE.equals(step.get("enabled"));
+                int timeout = tplNum(step.get("timeoutSeconds"));
+                if (timeout <= 0) {
+                    timeout = 300;
+                }
+                int timeoutMin = tplNum(step.get("timeoutMin"));
+                int timeoutMax = tplNum(step.get("timeoutMax"));
+                sb.append("<div class=\"flow-emp\" data-profile=\"").append(esc(profile)).append("\">")
+                        .append("<label class=\"flow-emp-head\">");
+                if (required) {
+                    sb.append("<span class=\"flow-badge req\">必选</span>");
+                } else {
+                    sb.append("<input type=\"checkbox\" name=\"enabled_").append(esc(profile))
+                            .append("\" value=\"true\"").append(enabled ? " checked" : "").append(">");
+                }
+                sb.append("<span>").append(esc(str(step.get("label")))).append("</span></label>");
+                sb.append("<div class=\"flow-emp-meta\"><span>单步超时</span><input type=\"number\" name=\"timeout_")
+                        .append(esc(profile)).append("\" min=\"").append(timeoutMin > 0 ? timeoutMin : 5)
+                        .append("\" max=\"").append(timeoutMax > 0 ? timeoutMax : 1800)
+                        .append("\" value=\"").append(timeout).append("\">")
+                        .append("<span>秒</span>")
+                        .append(required ? "<span class=\"flow-badge req\">核心必选</span>" : "")
+                        .append("</div>");
+                sb.append("<div class=\"flow-emp-fb\">").append(esc(str(step.get("fallback")))).append("</div>")
+                        .append("</div>");
+            }
+            if (BidEvalFlowDefinition.STAGE_TENDER.equals(stageKey)) {
+                String gateNote = trimToNull(str(humanGate.get("note")));
+                Object gateStatus = humanGate.get("status");
+                sb.append("<div class=\"flow-gate locked\"><b><span class=\"flow-badge lock\">锁定</span> 人工确认评分表</b>")
+                        .append("状态：").append(esc(gateStatus == null ? BidEvalFlow.AWAITING_RUBRIC : str(gateStatus)))
+                        .append(" · 合规关卡不可关闭")
+                        .append(gateNote == null ? "" : "<div class=\"flow-emp-fb\">" + esc(gateNote) + "</div>")
+                        .append("</div>");
+            }
+            if (BidEvalFlowDefinition.STAGE_REPORT.equals(stageKey)) {
+                sb.append("<div class=\"flow-local\"><b>评标报告汇总</b><div class=\"flow-emp-fb\">本地聚合评分与待复核项，不调用数字员工</div></div>");
+            }
+            sb.append("</div>");
+        }
+        sb.append("</div>");
+        sb.append("<div class=\"flow-template-actions\">")
+                .append("<button class=\"btn primary\" type=\"submit\">")
+                .append(builtIn ? "保存为自定义模板" : "保存模板修改").append("</button>")
+                .append("<span class=\"hint\">").append(builtIn
+                        ? "内置默认模板不可直接修改；保存后生成新的自定义模板。"
+                        : "修改仅影响之后用该模板新建的流程，已创建流程使用创建时快照。")
+                .append("</span></div></form>")
+                .append("<p class=\"hint\">模板按租户保存，仅管理员可维护；停用数字员工时流程引擎使用本地兜底或转人工复核，核心员工“评分项逐项判分”不可停用。</p>")
+                .append("</div></section>");
+        return sb.toString();
+    }
+
+    private static String flowTemplateList(List<Map<String, Object>> templates, String selectedId) {
+        if (templates.isEmpty()) {
+            return "";
+        }
+        StringBuilder rows = new StringBuilder();
+        for (Map<String, Object> row : templates) {
+            String id = str(row.get("templateId"));
+            boolean builtIn = Boolean.TRUE.equals(row.get("builtIn")) || "default".equals(id);
+            List<Map<String, Object>> steps = tplList(row.get("steps"));
+            int enabled = 0;
+            for (Map<String, Object> step : steps) {
+                if (Boolean.TRUE.equals(step.get("enabled"))) {
+                    enabled++;
+                }
+            }
+            String updated = trimToNull(str(row.get("updatedAt")));
+            String updatedBy = trimToNull(str(row.get("updatedByName")));
+            String updatedText = updated == null ? "—"
+                    : (updatedBy == null ? "" : updatedBy + " · ") + updated;
+            rows.append("<tr><td><b>").append(esc(str(row.get("name")))).append("</b>")
+                    .append("<div class=\"hint\">").append(esc(id)).append("</div></td>")
+                    .append("<td><span class=\"badge ").append(builtIn ? "muted" : "run").append("\">")
+                    .append(builtIn ? "内置默认" : "自定义").append("</span></td>")
+                    .append("<td>").append(tplNum(row.get("maxItems"))).append("</td>")
+                    .append("<td>").append(enabled).append(" / ").append(steps.size()).append("</td>")
+                    .append("<td>").append(esc(updatedText)).append("</td>")
+                    .append("<td><a class=\"link-btn\" href=\"/workbench/settings/flow-templates?templateId=")
+                    .append(UriUtils.encodeQueryParam(id, StandardCharsets.UTF_8)).append("\">")
+                    .append(id.equals(selectedId) ? "当前查看" : (builtIn ? "查看 / 另存" : "编辑"))
+                    .append("</a></td></tr>");
+        }
+        return "<section class=\"card\"><div class=\"card-h\"><h2>模板清单</h2><span class=\"hint\">共 "
+                + templates.size() + " 个（内置模板固定置顶，自定义模板按更新时间倒序）</span></div>"
+                + "<div class=\"table-wrap\"><table><thead><tr><th>模板</th><th>类型</th><th>评分项上限</th>"
+                + "<th>启用员工</th><th>最近更新</th><th>操作</th></tr></thead><tbody>"
+                + rows + "</tbody></table></div></section>";
+    }
+
+    private static Map<String, Object> tplMap(Object value) {
+        if (value instanceof Map<?, ?> map) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                out.put(String.valueOf(entry.getKey()), entry.getValue());
+            }
+            return out;
+        }
+        return Map.of();
+    }
+
+    private static List<Map<String, Object>> tplList(Object value) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        if (value instanceof List<?> list) {
+            for (Object item : list) {
+                if (item instanceof Map<?, ?>) {
+                    out.add(tplMap(item));
+                }
+            }
+        }
+        return out;
+    }
+
+    private static int tplNum(Object value) {
+        if (value instanceof Number number) {
+            return number.intValue();
+        }
+        try {
+            return Integer.parseInt(str(value).trim());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
     @GetMapping("/workbench/settings/models")
     public ResponseEntity<String> modelSettingsPage(
             @RequestParam(value = "edit", required = false) String edit,
@@ -754,7 +1245,7 @@ public class WorkbenchController {
                 <div class="page-head">
                   <div>
                     <h1>模型设置</h1>
-                    <p class="sub">接入 OpenAI 兼容端点（硅基流动、火山方舟、公司网关、本地 vLLM 等）或官方直连；默认服务商对未单独指定模型的新任务生效，提交任务时也可覆盖。</p>
+                    <p class="sub">接入 OpenAI 兼容端点（硅基流动、火山方舟、公司网关、本地 vLLM 等）或官方直连；默认服务商对未单独指定模型的新任务生效，提交任务时也可覆盖。可另设一个备用服务商：主模型上游流式中断或不可用时自动切换续跑。</p>
                   </div>
                 </div>
                 __BANNERS__
@@ -1328,11 +1819,14 @@ public class WorkbenchController {
         }
         List<Org> list = List.of();
         List<UserAdminService.UserView> rows = List.of();
+        List<BidProjectSummary> projectList = List.of();
         String loadError = null;
         try {
             orgs.ensureRoot(user.tenantId());
             list = orgs.list(user.tenantId());
             rows = userAdmin.list(user.tenantId());
+            List<BidProjectSummary> loaded = bidProjects.listSummaries(user.tenantId(), 200);
+            projectList = loaded == null ? List.of() : loaded;
         } catch (RuntimeException e) {
             loadError = "用户加载失败：" + message(e);
         }
@@ -1382,6 +1876,10 @@ public class WorkbenchController {
                             <option value="ACTIVE" __USER_ACTIVE__>启用</option>
                             <option value="DISABLED" __USER_DISABLED__>停用</option>
                           </select>
+                        </div>
+                        <div>
+                          <label for="editProject">绑定投标项目 <span class="hint">供应商角色必填</span></label>
+                          <select id="editProject" name="projectId">__PROJECT_OPTIONS__</select>
                         </div>
                         <div>
                           <label for="editPassword">重置口令 <span class="hint">可选</span></label>
@@ -1446,6 +1944,10 @@ public class WorkbenchController {
                               placeholder="输入名称或编码筛选" aria-label="筛选所属组织">
                             <select id="newOrg" name="orgId" required>__NEW_ORG_OPTIONS__</select>
                           </div>
+                          <div>
+                            <label for="newProject">绑定投标项目 <span class="hint">供应商角色必填</span></label>
+                            <select id="newProject" name="projectId">__NEW_PROJECT_OPTIONS__</select>
+                          </div>
                         </div>
                         <div class="actions">
                           <button class="btn primary" type="submit">创建用户</button>
@@ -1481,6 +1983,8 @@ public class WorkbenchController {
                                 .replace("__EDIT_DISPLAY__", editing == null ? "" : esc(editing.displayName()))
                                 .replace("__ROLE_OPTIONS__", roleOptions(editing == null ? null : editing.role()))
                                 .replace("__ORG_OPTIONS__", orgOptions(list, defaultOrg))
+                                .replace("__PROJECT_OPTIONS__", projectOptions(projectList,
+                                        editing == null ? null : editing.projectId()))
                                 .replace("__GRANT_CHIPS__", grantChips(list,
                                         editing == null ? List.of() : editing.grants()))
                                 .replace("__GRANT_HIDDEN__", grantHiddenInputs(
@@ -1493,6 +1997,7 @@ public class WorkbenchController {
                         "__NEW_ROLE_OPTIONS__", roleOptions("SUBMITTER"),
                         "__NEW_ORG_OPTIONS__", orgOptions(list,
                                 list.isEmpty() ? null : list.get(0).orgId()),
+                        "__NEW_PROJECT_OPTIONS__", projectOptions(projectList, null),
                         "__USER_COUNT__", String.valueOf(rows.size()),
                         "__USER_ROWS__", userRows(rows, user, list)));
         html = html
@@ -1511,7 +2016,7 @@ public class WorkbenchController {
         try {
             String userId = userAdmin.create(user.tenantId(), new UserAdminService.CreateRequest(
                     form.get("username"), form.get("password"), form.get("displayName"),
-                    form.get("role"), form.get("orgId")));
+                    form.get("role"), form.get("orgId"), form.get("projectId")));
             audit(user, "USER_CREATED", userId, Map.of(
                     "username", String.valueOf(form.get("username")),
                     "role", String.valueOf(form.get("role")),
@@ -1534,7 +2039,7 @@ public class WorkbenchController {
         try {
             userAdmin.update(user.tenantId(), user.userId(), userId, new UserAdminService.UpdateRequest(
                     form.get("displayName"), form.get("role"), form.get("orgId"), form.get("status"),
-                    form.get("newPassword"), grants));
+                    form.get("newPassword"), grants, form.get("projectId")));
             audit(user, "USER_UPDATED", userId, Map.of(
                     "role", String.valueOf(form.get("role")),
                     "orgId", String.valueOf(form.get("orgId")),
@@ -1578,6 +2083,25 @@ public class WorkbenchController {
             modelProviders.setDefault(user.tenantId(), providerId);
             audit(user, "MODEL_PROVIDER_DEFAULT_CHANGED", providerId, Map.of());
             redirect.addFlashAttribute("notice", "已将 " + providerId + " 设为默认服务商");
+        } catch (ModelProviderException e) {
+            redirect.addFlashAttribute("error", e.getMessage());
+        }
+        return "redirect:/workbench/settings/models";
+    }
+
+    @PostMapping("/workbench/settings/models/{providerId}/fallback")
+    public String fallbackModelProvider(@PathVariable String providerId,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        if (!"ADMIN".equals(user.role())) {
+            redirect.addFlashAttribute("error", "模型设置仅管理员可维护。");
+            return "redirect:/workbench/tasks";
+        }
+        try {
+            Map<String, Object> view = modelProviders.setFallback(user.tenantId(), providerId);
+            boolean isFallback = Boolean.TRUE.equals(view.get("isFallback"));
+            audit(user, "MODEL_PROVIDER_FALLBACK_CHANGED", providerId, Map.of("isFallback", isFallback));
+            redirect.addFlashAttribute("notice",
+                    isFallback ? "已将 " + providerId + " 设为备用服务商" : "已取消 " + providerId + " 的备用设置");
         } catch (ModelProviderException e) {
             redirect.addFlashAttribute("error", e.getMessage());
         }
@@ -1641,8 +2165,10 @@ public class WorkbenchController {
                     : "<span class=\"hint\">未配置</span>";
             boolean enabled = Boolean.TRUE.equals(item.get("enabled"));
             boolean isDefault = Boolean.TRUE.equals(item.get("isDefault"));
+            boolean isFallback = Boolean.TRUE.equals(item.get("isFallback"));
             sb.append("<tr><td><b>").append(esc(str(item.get("displayName")))).append("</b>")
                     .append(isDefault ? " <span class=\"badge\">默认</span>" : "")
+                    .append(isFallback ? " <span class=\"badge\">备用</span>" : "")
                     .append("<br><span class=\"hint\">").append(esc(providerId)).append("</span></td>")
                     .append("<td>").append(protocol).append("<br>").append(endpoint).append("</td>")
                     .append("<td>").append(esc(str(item.get("defaultModel"))))
@@ -1659,6 +2185,9 @@ public class WorkbenchController {
                     .append(encodedId).append("\">编辑</a>")
                     .append(isDefault || !enabled ? "" : formButton(
                             "/workbench/settings/models/" + encodedId + "/default", "设为默认"))
+                    .append(!enabled ? "" : formButton(
+                            "/workbench/settings/models/" + encodedId + "/fallback",
+                            isFallback ? "取消备用" : "设为备用"))
                     .append(formButton("/workbench/settings/models/" + encodedId + "/test", "测试"))
                     .append(formButton("/workbench/settings/models/" + encodedId + "/delete", "删除"))
                     .append("</div></td></tr>");
@@ -1773,7 +2302,8 @@ public class WorkbenchController {
                     "web-" + UUID.randomUUID().toString().replace("-", "").substring(0, 20),
                     new ApiDtos.CreateTaskRequest.Input(List.of(String.valueOf(fileId)), trimToNull(requirements), null, null),
                     new ApiDtos.CreateTaskRequest.Context("project", approvalRequired != null,
-                            null, null, null, null, null, trimToNull(modelProviderId), trimToNull(model)));
+                            null, null, null, null, null, trimToNull(modelProviderId), trimToNull(model),
+                            null, null, null));
             Map<String, Object> response = tasks.create(request, user);
             redirect.addFlashAttribute("notice", "任务已提交：" + response.get("taskId"));
             return "redirect:/workbench/tasks/" + safeTaskId(String.valueOf(response.get("taskId")));
@@ -2337,6 +2867,18 @@ public class WorkbenchController {
         }
     }
 
+    private static String projectOptions(List<BidProjectSummary> list, String selected) {
+        StringBuilder sb = new StringBuilder("<option value=\"\">不绑定（供应商不可访问）</option>");
+        for (BidProjectSummary summary : list) {
+            String id = summary.project().projectId();
+            String name = summary.project().name() == null ? id : summary.project().name();
+            sb.append("<option value=\"").append(esc(id)).append("\"")
+                    .append(id.equals(selected) ? " selected" : "").append(">")
+                    .append(esc(name)).append("（").append(esc(id)).append("）</option>");
+        }
+        return sb.toString();
+    }
+
     private static String orgOptions(List<Org> list, String selected) {
         StringBuilder sb = new StringBuilder();
         for (Org org : list) {
@@ -2403,7 +2945,7 @@ public class WorkbenchController {
 
     private static String roleOptions(String selected) {
         StringBuilder sb = new StringBuilder();
-        for (String role : List.of("SUBMITTER", "APPROVER", "ANALYST", "ADMIN")) {
+        for (String role : List.of("SUBMITTER", "APPROVER", "ANALYST", "SUPPLIER", "ADMIN")) {
             sb.append("<option value=\"").append(role).append("\"")
                     .append(role.equals(selected) ? " selected" : "").append(">")
                     .append(esc(roleLabel(role))).append("（").append(role).append("）</option>");
@@ -2578,8 +3120,11 @@ public class WorkbenchController {
 
     private static String nav(PilotUserPrincipal user, String active) {
         StringBuilder sb = new StringBuilder();
-        sb.append(navItem("/workbench/tasks", "tasks", "任务看板", active));
-        sb.append(navItem("/workbench/bid", "bid", "招采工作台", active));
+        if (!"SUPPLIER".equals(user.role())) {
+            sb.append(navItem("/workbench/tasks", "tasks", "任务看板", active));
+        }
+        sb.append(navItem("/workbench/bid", "bid",
+                "SUPPLIER".equals(user.role()) ? "投标工作台" : "招标工作台", active));
         if ("APPROVER".equals(user.role()) || "ADMIN".equals(user.role())) {
             sb.append(navItem("/workbench/approvals", "approvals", "审批待办", active));
         }
@@ -2587,6 +3132,7 @@ public class WorkbenchController {
             sb.append(navItem("/workbench/audit", "audit", "审计日志", active));
             sb.append(navItem("/workbench/settings/users", "users", "用户管理", active));
             sb.append(navItem("/workbench/settings/orgs", "orgs", "组织机构", active));
+            sb.append(navItem("/workbench/settings/flow-templates", "flow-templates", "流程模板", active));
             sb.append(navItem("/workbench/settings/models", "models", "模型设置", active));
         }
         return sb.toString();
@@ -2610,6 +3156,10 @@ public class WorkbenchController {
                     + "<rect x=\"9\" y=\"3\" width=\"6\" height=\"4\" rx=\"1.2\"/>"
                     + "<path d=\"M9 14l2 2 4-4\"/>";
             case "audit" -> "<path d=\"M5 5h14M5 10h14M5 15h9M5 20h6\"/>";
+            case "flow-templates" -> "<rect x=\"3.5\" y=\"4\" width=\"6\" height=\"5\" rx=\"1.2\"/>"
+                    + "<rect x=\"14.5\" y=\"4\" width=\"6\" height=\"5\" rx=\"1.2\"/>"
+                    + "<rect x=\"9\" y=\"15\" width=\"6\" height=\"5\" rx=\"1.2\"/>"
+                    + "<path d=\"M6.5 9v2.5h11V9M12 11.5V15\"/>";
             case "models" -> "<rect x=\"4\" y=\"4\" width=\"16\" height=\"16\" rx=\"3\"/>"
                     + "<rect x=\"9\" y=\"9\" width=\"6\" height=\"6\" rx=\"1.2\"/>"
                     + "<path d=\"M9.5 2v2M14.5 2v2M9.5 20v2M14.5 20v2M2 9.5h2M2 14.5h2M20 9.5h2M20 14.5h2\"/>";
@@ -2634,7 +3184,7 @@ public class WorkbenchController {
                       <div class="logo">INL</div>
                       <div><b>INLOE</b><span>知识 · 连接 · 成长</span></div>
                     </div>
-                    <a class="new-task" href="/workbench/tasks#submit"><b>+</b>新建任务</a>
+                    __NEW_TASK__
                     <div class="sb-proj">
                       <div class="lbl">当前项目</div>
                       <div class="proj-btn">__PROJECT__</div>
@@ -2666,6 +3216,8 @@ public class WorkbenchController {
                 </div>
                 """;
         return html
+                .replace("__NEW_TASK__", "SUPPLIER".equals(user.role()) ? ""
+                        : "<a class=\"new-task\" href=\"/workbench/tasks#submit\"><b>+</b>新建任务</a>")
                 .replace("__NAV__", nav(user, active))
                 .replace("__PROJECT__", esc(projectLabel(user)))
                 .replace("__DISPLAY__", esc(user.displayName()))
@@ -3656,6 +4208,7 @@ public class WorkbenchController {
             case "SUBMITTER" -> "提交人";
             case "APPROVER" -> "审批人";
             case "ANALYST" -> "分析员";
+            case "SUPPLIER" -> "供应商";
             default -> role;
         };
     }

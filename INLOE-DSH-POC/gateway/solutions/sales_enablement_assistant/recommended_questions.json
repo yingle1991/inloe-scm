@@ -1,0 +1,34 @@
+[
+  {
+    "question": "客户嫌价格贵怎么回复？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "帮我写一段微信销售话术。",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "我们产品和竞品有什么区别？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "给制造业客户怎么介绍方案？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "帮我生成一份客户跟进纪要。",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "如何判断客户是否值得重点跟进？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "帮我写一份试点方案。",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "客户担心数据安全怎么回应？",
+    "source_type": "template_recommended"
+  }
+]

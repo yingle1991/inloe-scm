@@ -16,9 +16,22 @@ const q = (value) => JSON.stringify(String(value ?? ''));
 // 显式下发 max_tokens 让上游按 64K 输出，避免 tool 参数在中途被切断。
 const MODEL_MAX_TOKENS = positiveInt(process.env.INLOE_MODEL_MAX_TOKENS, 65536);
 
+// 长思考流式读空闲上限：DSH 默认 5 分钟，等满时任务往往已超时，来不及切备用模型。
+// 空闲达到上限会按 TIMEOUT 进入 DSH 重试/上报，网关再把剩余时间交给备用服务商。
+const MODEL_STREAM_IDLE_TIMEOUT_MS = positiveInt(process.env.INLOE_MODEL_STREAM_IDLE_TIMEOUT_MS, 90_000);
+const MODEL_HTTP_TIMEOUT_MS = positiveInt(process.env.INLOE_MODEL_HTTP_TIMEOUT_MS, 0);
+const MODEL_RETRY_MAX_RETRIES = nonNegativeInt(process.env.INLOE_MODEL_RETRY_MAX_RETRIES, 1);
+const MODEL_RETRY_INITIAL_DELAY_MS = positiveInt(process.env.INLOE_MODEL_RETRY_INITIAL_DELAY_MS, 500);
+const MODEL_RETRY_MAX_DELAY_MS = positiveInt(process.env.INLOE_MODEL_RETRY_MAX_DELAY_MS, 5000);
+
 function positiveInt(raw, fallback) {
   const value = Number(raw);
   return Number.isInteger(value) && value > 0 ? value : fallback;
+}
+
+function nonNegativeInt(raw, fallback) {
+  const value = Number(raw);
+  return Number.isInteger(value) && value >= 0 ? value : fallback;
 }
 
 export function renderModelPatch(providers) {
@@ -35,6 +48,15 @@ export function renderModelPatch(providers) {
     lines.push(`        apiKeyEnv: ${provider.apiKeyEnv}`);
     lines.push('        api: openai-completions');
     lines.push(`        baseURL: ${q(provider.baseUrl)}`);
+    lines.push(`        streamIdleTimeoutMs: ${MODEL_STREAM_IDLE_TIMEOUT_MS}`);
+    if (MODEL_HTTP_TIMEOUT_MS > 0) lines.push(`        timeoutMs: ${MODEL_HTTP_TIMEOUT_MS}`);
+    lines.push('        retryPolicy:');
+    lines.push('          mode: normal');
+    lines.push(`          maxRetries: ${MODEL_RETRY_MAX_RETRIES}`);
+    lines.push('          backoff:');
+    lines.push(`            initialDelayMs: ${MODEL_RETRY_INITIAL_DELAY_MS}`);
+    lines.push(`            maxDelayMs: ${MODEL_RETRY_MAX_DELAY_MS}`);
+    lines.push('            jitterRatio: 0.1');
     lines.push('        models:');
     for (const model of provider.models) {
       lines.push(`          - id: ${q(model)}`);

@@ -1,6 +1,6 @@
 /**
  * 招采域编排数字员工提示词（B5-1）。
- * 与 tender-analysis 的 bid-review 提示词分开版本化：本任务只允许调用白名单内的 Java 招采工具。
+ * 与 tender-analysis 的 bid-review 提示词分开版本化：本任务只允许调用白名单内的 Java 招采/知识库工具。
  */
 export const PROMPT_VERSION = 'bid-domain-review/v1'
 
@@ -40,6 +40,14 @@ export function buildBidDomainReviewPrompt({
     '- inloe_bid_finding_list：读取评判结论。',
     '- inloe_bid_export_plan：导出 Excel 分派清单。',
     '- inloe_bid_export_report：导出 Word 解读报告。',
+    '千帆知识库（RAG，只读，T1）：',
+    '- inloe_kb_list：列出可检索的千帆知识库与 ID。',
+    '- inloe_kb_query：按问题检索知识库切片（query 必填；knowledgebaseIds/type/top/skip 可选），用于查询制度规范与外部依据。',
+    '视频知识（多模态视频解析，只读，T1）：',
+    '- inloe_video_list：列出可见视频资产，用于查找会议/培训录像的 assetId。',
+    '- inloe_video_get：按 assetId 获取视频解析结论（摘要、决议、行动项、知识点）、带时间戳转写与关键帧。',
+    '- inloe_video_search：按关键词跨视频检索切片/转写/关键帧，返回视频时间点引用。',
+    '- inloe_video_qa：针对指定视频问答，融合千帆知识库并返回带时间点的引用证据。',
     '',
     '执行规则：',
     '1. 先确定目标文档。输入给了 documentId 就直接用；只给 fileId 时先 register（tender 类 kind=tender），再 parse；都不确定时先 document_list 查。',

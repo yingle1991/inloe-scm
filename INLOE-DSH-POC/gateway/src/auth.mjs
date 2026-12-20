@@ -6,8 +6,25 @@ import { GatewayError } from './errors.mjs';
 import {
   BID_ASK_ALLOWLIST,
   BID_REVIEW_ALLOWLIST,
+  HR_ALLOWLIST,
   LEGACY_TOOL_ALLOWLIST,
 } from '../../plugins/inloe-demo-plugin/src/bid-catalog.mjs';
+export { HR_ALLOWLIST };
+import {
+  BBMG_AGENT_PROFILES,
+  BBMG_TASK_PROFILES,
+  BBMG_TOOL_ALLOWLIST,
+  isBbmgProfile,
+  isBbmgTaskType,
+} from './profiles/bbmg.mjs';
+import {
+  SOLUTION_AGENT_PROFILES,
+  SOLUTION_TOOL_ALLOWLIST,
+  isSolutionProfile,
+  isSolutionTaskType,
+  listSolutionProfiles,
+} from './profiles/solutions.mjs';
+import { bidAskPublicProfile } from './profiles/bidAskProfile.mjs';
 
 export const PROJECT_ACL = new Map([
   ['tenant_001', new Set(['project_001', 'project_002'])],
@@ -23,6 +40,8 @@ export const AGENT_PROFILES = [
   'price-analysis',
   'bid-domain-review',
   'bid-ask',
+  ...BBMG_AGENT_PROFILES,
+  ...SOLUTION_AGENT_PROFILES,
 ];
 
 export const PROFILE_TOOL_ALLOWLIST = Object.freeze({
@@ -32,6 +51,11 @@ export const PROFILE_TOOL_ALLOWLIST = Object.freeze({
   'price-analysis': DEFAULT_TOOL_ALLOWLIST,
   'bid-domain-review': BID_REVIEW_ALLOWLIST,
   'bid-ask': BID_ASK_ALLOWLIST,
+  ...Object.fromEntries(BBMG_AGENT_PROFILES.map((profile) => [profile, [...BBMG_TOOL_ALLOWLIST]])),
+  ...Object.fromEntries(SOLUTION_AGENT_PROFILES.map((profile) => [profile,
+    profile === 'sol-hr-employee-service-assistant'
+      ? [...SOLUTION_TOOL_ALLOWLIST, ...HR_ALLOWLIST]
+      : [...SOLUTION_TOOL_ALLOWLIST]])),
 });
 
 export function assertTenant(callerTenant, bodyTenant) {
@@ -48,6 +72,42 @@ export function assertProject(tenantId, projectId) {
     throw new GatewayError('GW_PROJECT_FORBIDDEN', 403, `租户 ${tenantId} 无权访问项目 ${projectId}`);
   }
   return true;
+}
+
+/**
+ * 已注册数字员工能力目录（供内部调用方/插件复用，不重复维护一份能力清单）。
+ * BBMG 九个数字员工带 taskType / schemaVersion / promptVersion；标准员工带白名单。
+ */
+export function listAgentProfiles() {
+  const solutionByProfile = new Map(listSolutionProfiles().map((item) => [item.agentProfile, item]));
+  return AGENT_PROFILES.map((agentProfile) => {
+    const bbmg = BBMG_TASK_PROFILES[agentProfile];
+    const solution = solutionByProfile.get(agentProfile);
+    const ask = agentProfile === 'bid-ask' ? bidAskPublicProfile() : null;
+    const base = {
+      agentProfile,
+      family: bbmg ? 'bbmg' : solution ? 'solution' : 'standard',
+      toolAllowlist: [...(PROFILE_TOOL_ALLOWLIST[agentProfile] ?? [])],
+      taskType: bbmg || solution ? agentProfile : null,
+      label: bbmg?.label ?? solution?.label ?? ask?.label ?? null,
+    };
+    if (solution) {
+      const { agentProfile: _profile, ...details } = solution;
+      return { ...base, ...details };
+    }
+    if (ask) {
+      // 招采问数保留标准员工家族与工具白名单，仅补充模板/提示词版本与 Skills 元数据。
+      const { agentProfile: _profile, ...details } = ask;
+      return { ...base, ...details };
+    }
+    if (!bbmg) return base;
+    return {
+      ...base,
+      schemaVersion: bbmg.schemaVersion,
+      promptVersion: bbmg.promptVersion,
+      app: bbmg.app,
+    };
+  });
 }
 
 export function resolveToolAllowlist(requested, agentProfile = 'bid-analysis') {
@@ -85,6 +145,24 @@ export function assertTaskProfile(taskType, agentProfile) {
   if (taskType === 'bid-ask' && agentProfile !== 'bid-ask') {
     throw new GatewayError('GW_TASK_PROFILE_MISMATCH', 400,
       '任务类型 bid-ask 必须使用数字员工 bid-ask');
+  }
+  // BBMG 九个数字员工的 taskType 与 agentProfile 同名且必须成对，防止借其他员工拿工具/审批口径
+  if (isBbmgProfile(agentProfile) && taskType !== agentProfile) {
+    throw new GatewayError('GW_TASK_PROFILE_MISMATCH', 400,
+      `数字员工 ${agentProfile} 只能用于任务类型 ${agentProfile}`);
+  }
+  if (isBbmgTaskType(taskType) && agentProfile !== taskType) {
+    throw new GatewayError('GW_TASK_PROFILE_MISMATCH', 400,
+      `任务类型 ${taskType} 必须使用数字员工 ${taskType}`);
+  }
+  // 行业方案数字员工同样要求 taskType 与 agentProfile 同名成对
+  if (isSolutionProfile(agentProfile) && taskType !== agentProfile) {
+    throw new GatewayError('GW_TASK_PROFILE_MISMATCH', 400,
+      `数字员工 ${agentProfile} 只能用于任务类型 ${agentProfile}`);
+  }
+  if (isSolutionTaskType(taskType) && agentProfile !== taskType) {
+    throw new GatewayError('GW_TASK_PROFILE_MISMATCH', 400,
+      `任务类型 ${taskType} 必须使用数字员工 ${taskType}`);
   }
   return true;
 }

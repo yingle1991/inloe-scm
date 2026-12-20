@@ -1,0 +1,44 @@
+{
+  "workflow_id": "wf_finance_tax_compliance_assistant",
+  "name": "财税合规助手标准工作流",
+  "description": "用于演示财务 / 税务 / 报销合规场景的端到端处理过程。",
+  "steps": [
+    {
+      "order": 1,
+      "name": "提交报销或付款事项",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 2,
+      "name": "识别费用类型",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 3,
+      "name": "检查票据和审批材料",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 4,
+      "name": "匹配财务制度",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 5,
+      "name": "输出风险项和补充材料",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 6,
+      "name": "生成审核清单",
+      "type": "task",
+      "expected_output": "结构化结果"
+    }
+  ],
+  "handoff_policy": "遇到专业风险、高投诉、高金额、信息不足或知识库无依据时转人工。"
+}

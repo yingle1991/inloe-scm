@@ -1,7 +1,22 @@
 # 测试环境 API 镜像：直接使用已构建的 jar，避免容器内再跑 Maven
 # 构建上下文为 INLOE-DSH-POC/，前置条件：api/target/inloe-api-0.1.0-SNAPSHOT.jar 存在
+# 视频解析需要真实 ffmpeg/ffprobe：从 npm 镜像下载自包含静态二进制（免 apt 外网源）；
+# amd64 机器构建时追加 --build-arg FFMPEG_KIND=linux-x64 --build-arg FFPROBE_KIND=linux-x64
+ARG FFMPEG_KIND=linux-arm64
+ARG FFPROBE_KIND=linux-arm64
 FROM docker.m.daocloud.io/library/eclipse-temurin:17-jre
+ARG FFMPEG_KIND
+ARG FFPROBE_KIND
 WORKDIR /app
+ADD https://registry.npmmirror.com/@ffmpeg-installer/${FFMPEG_KIND}/-/${FFMPEG_KIND}-4.1.4.tgz /tmp/ffmpeg.tgz
+ADD https://registry.npmmirror.com/@ffprobe-installer/${FFPROBE_KIND}/-/${FFPROBE_KIND}-5.2.0.tgz /tmp/ffprobe.tgz
+RUN mkdir -p /tmp/ff /tmp/fp \
+ && tar -xzf /tmp/ffmpeg.tgz -C /tmp/ff \
+ && tar -xzf /tmp/ffprobe.tgz -C /tmp/fp \
+ && install -m 0755 /tmp/ff/package/ffmpeg /usr/local/bin/ffmpeg \
+ && install -m 0755 /tmp/fp/package/ffprobe /usr/local/bin/ffprobe \
+ && rm -rf /tmp/ffmpeg.tgz /tmp/ffprobe.tgz /tmp/ff /tmp/fp \
+ && ffmpeg -version | head -1 && ffprobe -version | head -1
 COPY api/target/inloe-api-0.1.0-SNAPSHOT.jar app.jar
 EXPOSE 8080
 ENTRYPOINT ["java", "-jar", "app.jar"]

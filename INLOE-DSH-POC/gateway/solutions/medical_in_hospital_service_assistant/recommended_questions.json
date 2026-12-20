@@ -1,0 +1,34 @@
+[
+  {
+    "question": "初诊患者怎么挂号？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "住院需要准备哪些材料？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "检验报告多久出来？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "医保报销需要哪些资料？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "体检前一天需要注意什么？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "门诊退费怎么办理？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "异地医保怎么提前准备？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "报告异常是什么意思？",
+    "source_type": "template_recommended"
+  }
+]

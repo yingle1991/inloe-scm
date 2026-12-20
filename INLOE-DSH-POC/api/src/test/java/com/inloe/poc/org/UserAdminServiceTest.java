@@ -11,6 +11,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.inloe.poc.auth.AuthRepository;
+import com.inloe.poc.bid.BidProject;
+import com.inloe.poc.bid.BidProjectRepository;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -23,6 +25,7 @@ class UserAdminServiceTest {
     private AuthRepository users;
     private OrgRepository orgs;
     private PasswordEncoder encoder;
+    private BidProjectRepository projects;
     private UserAdminService service;
 
     @BeforeEach
@@ -30,9 +33,13 @@ class UserAdminServiceTest {
         users = mock(AuthRepository.class);
         orgs = mock(OrgRepository.class);
         encoder = mock(PasswordEncoder.class);
-        service = new UserAdminService(users, orgs, encoder);
+        projects = mock(BidProjectRepository.class);
+        service = new UserAdminService(users, orgs, encoder, projects);
         when(orgs.find("tenant_001", "org_a")).thenReturn(Optional.of(org("org_a")));
         when(encoder.encode("longpassword1")).thenReturn("ENC");
+        when(projects.find("tenant_001", "prj_1")).thenReturn(Optional.of(new BidProject(
+                "prj_1", "tenant_001", "投标项目", "C-1", "招标人", "BIDDER", null, "tender", null,
+                LocalDateTime.of(2026, 12, 1, 9, 0), "org_a")));
     }
 
     @Test
@@ -76,6 +83,35 @@ class UserAdminServiceTest {
                 new UserAdminService.CreateRequest("tester", "longpassword1", "张三", "ANALYST", "org_x")))
                 .isInstanceOf(OrgException.class)
                 .hasMessageContaining("组织不存在");
+    }
+
+    @Test
+    void createSupplierRequiresBoundBidProject() {
+        when(users.usernameExists("tester")).thenReturn(false);
+
+        assertThatThrownBy(() -> service.create("tenant_001",
+                new UserAdminService.CreateRequest("tester", "longpassword1", "供应商", "SUPPLIER", "org_a",
+                        null)))
+                .isInstanceOf(OrgException.class)
+                .hasMessageContaining("必须绑定投标项目");
+        verify(users, never()).insertUser(any(), any(), any(), any(), any(), any(), any());
+
+        String userId = service.create("tenant_001",
+                new UserAdminService.CreateRequest("tester", "longpassword1", "供应商", "SUPPLIER", "org_a",
+                        "prj_1"));
+        verify(users).setProjectId("tenant_001", userId, "prj_1");
+    }
+
+    @Test
+    void updateSupplierBindsProject() {
+        when(users.listUsers("tenant_001"))
+                .thenReturn(List.of(row("usr_1", "org_a", "SUPPLIER", "ACTIVE")));
+
+        service.update("tenant_001", "usr_admin", "usr_1",
+                new UserAdminService.UpdateRequest("供应商", "SUPPLIER", "org_a", "ACTIVE", null, List.of(),
+                        "prj_1"));
+
+        verify(users).setProjectId("tenant_001", "usr_1", "prj_1");
     }
 
     @Test

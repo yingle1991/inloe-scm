@@ -176,6 +176,111 @@ class DataMcpClientTest {
                 });
     }
 
+    @Test
+    void sendsOrgScopeHeadersAndUsesOrgCredential() {
+        AtomicReference<String> seenUrl = new AtomicReference<>();
+        AtomicReference<String> seenToken = new AtomicReference<>();
+        AtomicReference<Map<String, String>> seenHeaders = new AtomicReference<>();
+        DataCredentialResolver resolver = new DataCredentialResolver() {
+            @Override
+            public java.util.Optional<DataCredential> find(String tenantId) {
+                return java.util.Optional.empty();
+            }
+
+            @Override
+            public java.util.Optional<DataCredential> findOrg(String orgId) {
+                return "org_1".equals(orgId)
+                        ? java.util.Optional.of(new DataCredential("tenant_1", "唐山市盾石信息技术有限公司",
+                                "C001", "tok-org", "http://org/mcp", true))
+                        : java.util.Optional.empty();
+            }
+        };
+        DataMcpClient client = client("http://gw/mcp", "tok-global", resolver, new DataMcpClient.Transport() {
+            @Override
+            public DataMcpClient.Raw post(String url, String token, String body) {
+                throw new AssertionError("应走带组织范围请求头的 4 参通道");
+            }
+
+            @Override
+            public DataMcpClient.Raw post(String url, String token, Map<String, String> headers, String body) {
+                seenUrl.set(url);
+                seenToken.set(token);
+                seenHeaders.set(headers);
+                return new DataMcpClient.Raw(200, rpcOk("{\"meta\":{},\"rows\":[]}"));
+            }
+        });
+
+        client.callTool("tenant_1", "org_1", "quote_query", Map.of());
+
+        assertThat(seenUrl.get()).isEqualTo("http://org/mcp");
+        assertThat(seenToken.get()).isEqualTo("tok-org");
+        assertThat(seenHeaders.get())
+                .containsEntry("X-Inloe-Org-Id", "org_1")
+                .containsEntry("X-Inloe-Tenant-Id", "tenant_1")
+                .containsEntry("X-Inloe-Company-Code", "C001")
+                .containsEntry("X-Inloe-Company-Name", java.net.URLEncoder.encode(
+                        "唐山市盾石信息技术有限公司", java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void sendsTenantScopeHeadersWithoutOrg() {
+        AtomicReference<Map<String, String>> seenHeaders = new AtomicReference<>();
+        AtomicReference<String> seenToken = new AtomicReference<>();
+        DataCredentialResolver resolver = tenant -> java.util.Optional.of(
+                new DataCredential("tenant_b", "乙公司", "C002", "tok-b", "http://zc-b/mcp", true));
+        DataMcpClient client = client("http://gw/mcp", "tok-global", resolver, new DataMcpClient.Transport() {
+            @Override
+            public DataMcpClient.Raw post(String url, String token, String body) {
+                throw new AssertionError("应走带租户范围请求头的 4 参通道");
+            }
+
+            @Override
+            public DataMcpClient.Raw post(String url, String token, Map<String, String> headers, String body) {
+                seenToken.set(token);
+                seenHeaders.set(headers);
+                return new DataMcpClient.Raw(200, rpcOk("{\"meta\":{},\"rows\":[]}"));
+            }
+        });
+
+        client.callTool("tenant_b", "supplier_search", Map.of());
+
+        assertThat(seenToken.get()).isEqualTo("tok-b");
+        assertThat(seenHeaders.get())
+                .containsEntry("X-Inloe-Tenant-Id", "tenant_b")
+                .containsEntry("X-Inloe-Company-Code", "C002")
+                .containsEntry("X-Inloe-Company-Name", java.net.URLEncoder.encode(
+                        "乙公司", java.nio.charset.StandardCharsets.UTF_8))
+                .doesNotContainKey("X-Inloe-Org-Id");
+    }
+
+    @Test
+    void rejectsOrgCredentialTenantMismatch() {
+        DataCredentialResolver resolver = new DataCredentialResolver() {
+            @Override
+            public java.util.Optional<DataCredential> find(String tenantId) {
+                return java.util.Optional.empty();
+            }
+
+            @Override
+            public java.util.Optional<DataCredential> findOrg(String orgId) {
+                return java.util.Optional.of(new DataCredential("tenant_other", "丙公司",
+                        null, "tok-org", "http://org/mcp", true));
+            }
+        };
+        DataMcpClient client = client("http://gw/mcp", "tok-global", resolver, (u, t, b) -> {
+            throw new AssertionError("租户不匹配不应发起请求");
+        });
+
+        assertThatThrownBy(() -> client.callTool("tenant_1", "org_1", "supplier_search", Map.of()))
+                .isInstanceOf(BidToolException.class)
+                .satisfies(e -> {
+                    BidToolException ex = (BidToolException) e;
+                    assertThat(ex.code()).isEqualTo(DataMcpClient.FORBIDDEN);
+                    assertThat(ex.status()).isEqualTo(403);
+                    assertThat(ex.getMessage()).contains("租户不匹配");
+                });
+    }
+
     private static Throwable catchToolException(DataMcpClient client) {
         try {
             client.callTool("deal_query", Map.of());

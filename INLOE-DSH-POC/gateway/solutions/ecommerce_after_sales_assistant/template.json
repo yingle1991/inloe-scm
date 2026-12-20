@@ -1,0 +1,30 @@
+{
+  "template_id": "ecommerce_after_sales_assistant",
+  "name": "电商售后客服助手",
+  "industry": "电商 / 客服 / 售后",
+  "difficulty": "低",
+  "recommended_for": [
+    "电商商家",
+    "客服团队",
+    "售后团队"
+  ],
+  "includes": [
+    "知识库",
+    "智能体",
+    "Skills",
+    "推荐问题",
+    "演示脚本",
+    "工作流"
+  ],
+  "demo_questions": [
+    "商品支持七天无理由退货吗？",
+    "收到商品破损怎么办？",
+    "物流显示签收但客户没收到怎么办？",
+    "客户投诉态度很差怎么回复？",
+    "怎么申请换货？",
+    "售后维修需要多久？"
+  ],
+  "install_minutes": 3,
+  "version": "1.0.0",
+  "data_policy": "内部业务样例，仅用于功能验证与联调。"
+}

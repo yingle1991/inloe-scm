@@ -1,0 +1,44 @@
+{
+  "workflow_id": "wf_hr_employee_service_assistant",
+  "name": "HR 员工服务与人才数据助手标准工作流",
+  "description": "覆盖员工制度流程问答，以及基于 EvoOntology HR 语义层的只读人才数据问答（画像、岗位推荐、后备梯队、数据口径查询）。",
+  "steps": [
+    {
+      "order": 1,
+      "name": "识别问题类型：制度流程或 HR 人才数据",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 2,
+      "name": "制度流程问题：检索知识库并整理依据、流程、材料清单与审批节点",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 3,
+      "name": "人才数据问题：调用 HR 本体语义解析（未命中先语义浏览），取得术语、表列映射、关系、约束与证据",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 4,
+      "name": "按映射与约束选择只读工具：人才画像/岗位推荐/人才储备或 HR 数据库表结构/只读 SQL 查询",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 5,
+      "name": "核验数据缺口、重名歧义、快照口径与脱敏边界，必要时说明不可计算或无数据",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 6,
+      "name": "生成结构化结论并提交信封，citations 标注知识库标题、本体术语/映射/约束/证据编号与数据工具来源",
+      "type": "task",
+      "expected_output": "结构化结果"
+    }
+  ],
+  "handoff_policy": "遇到专业风险、高投诉、高金额、信息不足、知识库无依据、HR 数据或桥接服务不可用、权限不足、重名无法确认、涉及正式人事决策或个人敏感信息时转人工；严禁写操作、绕过本体映射臆测表结构或整表导出敏感数据。"
+}

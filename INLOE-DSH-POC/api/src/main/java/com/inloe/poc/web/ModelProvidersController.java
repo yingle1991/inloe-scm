@@ -82,6 +82,16 @@ public class ModelProvidersController {
         return view;
     }
 
+    @PostMapping("/{providerId}/fallback")
+    public Map<String, Object> toggleFallback(@PathVariable String providerId,
+            @AuthenticationPrincipal PilotUserPrincipal user) {
+        requireAdmin(user);
+        Map<String, Object> view = store.setFallback(user.tenantId(), providerId);
+        audit(user, "MODEL_PROVIDER_FALLBACK_CHANGED", providerId,
+                Map.of("isFallback", Boolean.TRUE.equals(view.get("isFallback"))));
+        return view;
+    }
+
     @PostMapping("/test")
     public Map<String, Object> test(@Valid @RequestBody ModelProviderDtos.TestRequest request,
             @AuthenticationPrincipal PilotUserPrincipal user) {

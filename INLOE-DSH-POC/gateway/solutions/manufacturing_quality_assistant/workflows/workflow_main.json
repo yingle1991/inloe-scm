@@ -1,0 +1,50 @@
+{
+  "workflow_id": "wf_manufacturing_quality_assistant",
+  "name": "制造质量管理助手标准工作流",
+  "description": "用于演示制造 / 质量管理 / 生产运营场景的端到端处理过程。",
+  "steps": [
+    {
+      "order": 1,
+      "name": "输入异常现象和批次",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 2,
+      "name": "判断异常等级",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 3,
+      "name": "隔离影响范围",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 4,
+      "name": "执行根因分析",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 5,
+      "name": "生成 8D 报告",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 6,
+      "name": "输出纠正预防措施",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 7,
+      "name": "跟踪验证结果",
+      "type": "task",
+      "expected_output": "结构化结果"
+    }
+  ],
+  "handoff_policy": "遇到专业风险、高投诉、高金额、信息不足或知识库无依据时转人工。"
+}

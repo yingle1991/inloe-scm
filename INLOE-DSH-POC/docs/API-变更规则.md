@@ -89,6 +89,7 @@
 
 | 日期 | 版本 | 变更 | 评审 |
 | --- | --- | --- | --- |
+| 2026-12-19 | 1.5.0 | 兼容新增：千帆知识库对接 `GET /api/knowledge-bases` 与 `POST /api/knowledge-bases/query`，错误码 `QIANFAN_KB_*` 6 个，新增 `business-knowledge` 标签与组件响应 `GatewayTimeout`(504) | 待评审 |
 | 2026-12-07 | 1.3.0 | 兼容新增：招采工具内部通道（工具清单与调用）、问数会话 5 条路由、导出产物下载；工具 schema 为 `bid-tools/v1` | 待评审 |
 | 2026-12-07 | 1.2.0 | 兼容新增：`TenderAnalysis.quality`（证据核验/去重统计）、`TenderEvidence.verified/match`；`schemaVersion` 仍为 `tender-analysis/v1.1` | 待评审 |
 | 2026-12-05 | 1.0.0 | 契约冻结：21 条 operation、九态/九事件、错误码清单、`tender-analysis/v1`；新增 `openapi:check` 回归与源码路由扫描 | 待评审 |

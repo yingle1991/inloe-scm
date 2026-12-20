@@ -1,0 +1,260 @@
+[
+  {
+    "template_id": "legal_contract_assistant",
+    "name": "企业法律合同审查助手",
+    "industry": "法律 / 合同 / 合规",
+    "difficulty": "中",
+    "recommended_for": [
+      "企业法务",
+      "中小企业",
+      "律师团队",
+      "销售合同管理人员"
+    ],
+    "includes": [
+      "知识库",
+      "智能体",
+      "Skills",
+      "工作流",
+      "推荐问题",
+      "演示脚本"
+    ],
+    "demo_questions": [
+      "帮我审查这份采购合同有哪些风险。",
+      "这个违约责任条款对我方是否不利？",
+      "劳动合同必须包含哪些内容？"
+    ],
+    "install_minutes": 3
+  },
+  {
+    "template_id": "hr_employee_service_assistant",
+    "name": "HR 员工服务助手",
+    "industry": "人力资源 / 行政 / 员工服务",
+    "difficulty": "低",
+    "recommended_for": [
+      "企业 HR",
+      "行政团队",
+      "人事共享服务中心"
+    ],
+    "includes": [
+      "知识库",
+      "智能体",
+      "Skills",
+      "工作流",
+      "推荐问题",
+      "演示脚本"
+    ],
+    "demo_questions": [
+      "年假怎么计算？",
+      "请假流程怎么走？",
+      "报销需要哪些票据？"
+    ],
+    "install_minutes": 3
+  },
+  {
+    "template_id": "ecommerce_after_sales_assistant",
+    "name": "电商售后客服助手",
+    "industry": "电商 / 客服 / 售后",
+    "difficulty": "低",
+    "recommended_for": [
+      "电商商家",
+      "客服团队",
+      "售后团队"
+    ],
+    "includes": [
+      "知识库",
+      "智能体",
+      "Skills",
+      "工作流",
+      "推荐问题",
+      "演示脚本"
+    ],
+    "demo_questions": [
+      "商品支持七天无理由退货吗？",
+      "收到商品破损怎么办？",
+      "物流显示签收但客户没收到怎么办？"
+    ],
+    "install_minutes": 3
+  },
+  {
+    "template_id": "sales_enablement_assistant",
+    "name": "销售作战助手",
+    "industry": "销售 / ToB 增长 / 渠道",
+    "difficulty": "低",
+    "recommended_for": [
+      "销售团队",
+      "销售主管",
+      "ToB 企业",
+      "渠道团队"
+    ],
+    "includes": [
+      "知识库",
+      "智能体",
+      "Skills",
+      "工作流",
+      "推荐问题",
+      "演示脚本"
+    ],
+    "demo_questions": [
+      "客户嫌价格贵怎么回复？",
+      "帮我写一段微信销售话术。",
+      "我们产品和竞品有什么区别？"
+    ],
+    "install_minutes": 3
+  },
+  {
+    "template_id": "finance_tax_compliance_assistant",
+    "name": "财税合规助手",
+    "industry": "财务 / 税务 / 报销合规",
+    "difficulty": "中",
+    "recommended_for": [
+      "财务",
+      "会计",
+      "企业老板",
+      "行政报销人员"
+    ],
+    "includes": [
+      "知识库",
+      "智能体",
+      "Skills",
+      "工作流",
+      "推荐问题",
+      "演示脚本"
+    ],
+    "demo_questions": [
+      "普票和专票有什么区别？",
+      "哪些费用可以报销？",
+      "发票抬头开错了怎么办？"
+    ],
+    "install_minutes": 3
+  },
+  {
+    "template_id": "medical_in_hospital_service_assistant",
+    "name": "医疗院内服务助手",
+    "industry": "医疗 / 院内服务 / 导诊",
+    "difficulty": "中",
+    "recommended_for": [
+      "医院",
+      "体检中心",
+      "科室运营",
+      "导诊服务台"
+    ],
+    "includes": [
+      "知识库",
+      "智能体",
+      "Skills",
+      "工作流",
+      "推荐问题",
+      "演示脚本"
+    ],
+    "demo_questions": [
+      "初诊患者怎么挂号？",
+      "住院需要准备哪些材料？",
+      "检验报告多久出来？"
+    ],
+    "install_minutes": 3
+  },
+  {
+    "template_id": "park_government_service_assistant",
+    "name": "政企园区办事助手",
+    "industry": "园区 / 企业服务 / 政企办事",
+    "difficulty": "中",
+    "recommended_for": [
+      "产业园",
+      "企业服务中心",
+      "招商运营团队",
+      "企业服务公司"
+    ],
+    "includes": [
+      "知识库",
+      "智能体",
+      "Skills",
+      "工作流",
+      "推荐问题",
+      "演示脚本"
+    ],
+    "demo_questions": [
+      "企业入驻园区需要哪些材料？",
+      "申请补贴需要满足什么条件？",
+      "人才公寓怎么申请？"
+    ],
+    "install_minutes": 3
+  },
+  {
+    "template_id": "education_course_consultant_assistant",
+    "name": "教育培训课程顾问助手",
+    "industry": "教育 / 培训 / 课程咨询",
+    "difficulty": "低",
+    "recommended_for": [
+      "培训机构",
+      "在线教育",
+      "学校",
+      "课程销售团队"
+    ],
+    "includes": [
+      "知识库",
+      "智能体",
+      "Skills",
+      "工作流",
+      "推荐问题",
+      "演示脚本"
+    ],
+    "demo_questions": [
+      "这个课程适合零基础吗？",
+      "报名后可以退费吗？",
+      "课程有效期多久？"
+    ],
+    "install_minutes": 3
+  },
+  {
+    "template_id": "property_service_assistant",
+    "name": "物业服务助手",
+    "industry": "物业 / 园区服务 / 地产客服",
+    "difficulty": "低",
+    "recommended_for": [
+      "物业公司",
+      "园区物业",
+      "地产客服",
+      "社区运营团队"
+    ],
+    "includes": [
+      "知识库",
+      "智能体",
+      "Skills",
+      "工作流",
+      "推荐问题",
+      "演示脚本"
+    ],
+    "demo_questions": [
+      "水管漏水怎么报修？",
+      "装修需要办理什么手续？",
+      "停车位怎么申请？"
+    ],
+    "install_minutes": 3
+  },
+  {
+    "template_id": "manufacturing_quality_assistant",
+    "name": "制造质量管理助手",
+    "industry": "制造 / 质量管理 / 生产运营",
+    "difficulty": "中",
+    "recommended_for": [
+      "制造企业",
+      "质量部门",
+      "生产管理",
+      "工厂运营"
+    ],
+    "includes": [
+      "知识库",
+      "智能体",
+      "Skills",
+      "工作流",
+      "推荐问题",
+      "演示脚本"
+    ],
+    "demo_questions": [
+      "出现批量不良应该怎么处理？",
+      "8D 报告怎么写？",
+      "首件检验需要检查哪些内容？"
+    ],
+    "install_minutes": 3
+  }
+]

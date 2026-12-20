@@ -7,8 +7,32 @@ package com.inloe.poc.storage;
 public final class ObjectKeys {
 
     public static final String INCOMING_SEGMENT = "_incoming";
+    public static final String SUPPLIER_SEGMENT = "_supplier";
 
     private ObjectKeys() {}
+
+    /** 供应商内部资料键：{tenantId}/_supplier/materials/{materialId}，不暴露主体名。 */
+    public static String supplierKey(String tenantId, String materialId) {
+        requireSegment("tenantId", tenantId);
+        requireSegment("materialId", materialId);
+        return String.join("/", tenantId, SUPPLIER_SEGMENT, "materials", materialId);
+    }
+
+    /** 校验 key 属于该租户的供应商资料域。 */
+    public static String requireSupplierScoped(String tenantId, String key) {
+        requireSegment("tenantId", tenantId);
+        if (key == null || key.isBlank()) {
+            throw new ObjectStorageException("OBJECT_KEY_INVALID", "对象键为空");
+        }
+        if (key.startsWith("/") || key.contains("..") || key.contains("//") || key.contains("\\")) {
+            throw new ObjectStorageException("OBJECT_KEY_INVALID", "对象键非法：" + key);
+        }
+        String prefix = tenantId + "/" + SUPPLIER_SEGMENT + "/";
+        if (!key.startsWith(prefix) || key.length() == prefix.length()) {
+            throw new ObjectStorageException("SCOPE_DENIED", "对象键不在当前租户供应商资料范围：" + key);
+        }
+        return key;
+    }
 
     public static String taskKey(String tenantId, String projectId, String taskId, String fileId) {
         requireSegment("tenantId", tenantId);

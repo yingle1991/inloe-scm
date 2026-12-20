@@ -1,0 +1,31 @@
+{
+  "template_id": "education_course_consultant_assistant",
+  "name": "教育培训课程顾问助手",
+  "industry": "教育 / 培训 / 课程咨询",
+  "difficulty": "低",
+  "recommended_for": [
+    "培训机构",
+    "在线教育",
+    "学校",
+    "课程销售团队"
+  ],
+  "includes": [
+    "知识库",
+    "智能体",
+    "Skills",
+    "推荐问题",
+    "演示脚本",
+    "工作流"
+  ],
+  "demo_questions": [
+    "这个课程适合零基础吗？",
+    "报名后可以退费吗？",
+    "课程有效期多久？",
+    "帮我制定一个 30 天学习计划。",
+    "考试不过可以重学吗？",
+    "这道题为什么选 B？"
+  ],
+  "install_minutes": 3,
+  "version": "1.0.0",
+  "data_policy": "内部业务样例，仅用于功能验证与联调。"
+}

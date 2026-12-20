@@ -84,7 +84,7 @@ public class OrgRepository {
             return List.of();
         }
         return jdbc.query(
-                "SELECT org_id FROM sys_org WHERE tenant_id = ? AND path LIKE ?",
+                "SELECT org_id FROM sys_org WHERE tenant_id = ? AND path LIKE ? ESCAPE '!'",
                 (rs, rowNum) -> rs.getString(1), tenantId, escapeLike(org.path()) + "%");
     }
 
@@ -144,7 +144,7 @@ public class OrgRepository {
             int depthDelta = parent.depth() + 1 - org.depth();
             jdbc.update(
                     "UPDATE sys_org SET path = CONCAT(?, SUBSTRING(path, ?)), depth = depth + ?"
-                            + " WHERE tenant_id = ? AND path LIKE ?",
+                            + " WHERE tenant_id = ? AND path LIKE ? ESCAPE '!'",
                     newPrefix, oldPrefix.length() + 1, depthDelta, tenantId, escapeLike(oldPrefix) + "%");
             jdbc.update("UPDATE sys_org SET parent_id = ? WHERE tenant_id = ? AND org_id = ?",
                     newParentId, tenantId, org.orgId());
@@ -154,7 +154,7 @@ public class OrgRepository {
             int depthDelta = 1 - org.depth();
             jdbc.update(
                     "UPDATE sys_org SET path = CONCAT(?, SUBSTRING(path, ?)), depth = depth + ?"
-                            + " WHERE tenant_id = ? AND path LIKE ?",
+                            + " WHERE tenant_id = ? AND path LIKE ? ESCAPE '!'",
                     newPrefix, oldPrefix.length() + 1, depthDelta, tenantId, escapeLike(oldPrefix) + "%");
             jdbc.update("UPDATE sys_org SET parent_id = NULL WHERE tenant_id = ? AND org_id = ?",
                     tenantId, org.orgId());

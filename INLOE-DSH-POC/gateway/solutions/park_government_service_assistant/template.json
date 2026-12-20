@@ -1,0 +1,31 @@
+{
+  "template_id": "park_government_service_assistant",
+  "name": "政企园区办事助手",
+  "industry": "园区 / 企业服务 / 政企办事",
+  "difficulty": "中",
+  "recommended_for": [
+    "产业园",
+    "企业服务中心",
+    "招商运营团队",
+    "企业服务公司"
+  ],
+  "includes": [
+    "知识库",
+    "智能体",
+    "Skills",
+    "推荐问题",
+    "演示脚本",
+    "工作流"
+  ],
+  "demo_questions": [
+    "企业入驻园区需要哪些材料？",
+    "申请补贴需要满足什么条件？",
+    "人才公寓怎么申请？",
+    "项目申报要准备哪些资料？",
+    "企业变更备案怎么办？",
+    "办理流程需要多久？"
+  ],
+  "install_minutes": 3,
+  "version": "1.0.0",
+  "data_policy": "内部业务样例，仅用于功能验证与联调。"
+}

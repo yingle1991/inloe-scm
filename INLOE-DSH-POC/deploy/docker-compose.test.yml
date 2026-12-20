@@ -44,6 +44,13 @@ services:
       - ../db/migrations/20261214_data_credential.sql:/docker-entrypoint-initdb.d/14-data-credential.sql:ro
       - ../db/migrations/20261215_bid_project_fields.sql:/docker-entrypoint-initdb.d/15-bid-project-fields.sql:ro
       - ../db/migrations/20261216_bid_migration_map.sql:/docker-entrypoint-initdb.d/16-bid-migration-map.sql:ro
+      - ../db/migrations/20261219_bid_eval_flow.sql:/docker-entrypoint-initdb.d/17-bid-eval-flow.sql:ro
+      - ../db/migrations/20261220_bid_eval_flow_template.sql:/docker-entrypoint-initdb.d/18-bid-eval-flow-template.sql:ro
+      - ../db/migrations/20261221_bid_finding_precheck.sql:/docker-entrypoint-initdb.d/19-bid-finding-precheck.sql:ro
+      - ../db/migrations/20261222_bid_writing.sql:/docker-entrypoint-initdb.d/20-bid-writing.sql:ro
+      - ../db/migrations/20261223_bid_supplier_materials.sql:/docker-entrypoint-initdb.d/21-bid-supplier-materials.sql:ro
+      - ../db/migrations/20261224_video_knowledge.sql:/docker-entrypoint-initdb.d/22-video-knowledge.sql:ro
+      - ../db/migrations/20261225_video_kb_chunk_map.sql:/docker-entrypoint-initdb.d/23-video-kb-chunk-map.sql:ro
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-p${MYSQL_ROOT_PASSWORD:-inloe_poc}"]
       interval: 10s
@@ -205,6 +212,29 @@ services:
       INLOE_OBJECT_STORAGE_BUCKET: inloe-staging
       INLOE_OBJECT_STORAGE_ACCESS_KEY: ${INLOE_TEST_MINIO_USER:-inloe_minio}
       INLOE_OBJECT_STORAGE_SECRET_KEY: ${INLOE_TEST_MINIO_PASSWORD:-inloe_minio_dev}
+      INLOE_QIANFAN_KB_BASE_URL: ${INLOE_QIANFAN_KB_BASE_URL:-}
+      INLOE_QIANFAN_ACCESS_KEY: ${INLOE_QIANFAN_ACCESS_KEY:-}
+      INLOE_QIANFAN_SECRET_KEY: ${INLOE_QIANFAN_SECRET_KEY:-}
+      INLOE_QIANFAN_PROJECT_ID: ${INLOE_QIANFAN_PROJECT_ID:-}
+      INLOE_QIANFAN_RERANK_MODEL: ${INLOE_QIANFAN_RERANK_MODEL:-}
+      INLOE_QIANFAN_KNOWLEDGEBASE_IDS: ${INLOE_QIANFAN_KNOWLEDGEBASE_IDS:-}
+      INLOE_QIANFAN_KB_TIMEOUT_SECONDS: ${INLOE_QIANFAN_KB_TIMEOUT_SECONDS:-20}
+      INLOE_VIDEO_ENABLED: ${INLOE_VIDEO_ENABLED:-true}
+      INLOE_VIDEO_PROVIDER_MODE: ${INLOE_VIDEO_PROVIDER_MODE:-auto}
+      INLOE_VIDEO_FFMPEG_PATH: ${INLOE_VIDEO_FFMPEG_PATH:-ffmpeg}
+      INLOE_VIDEO_FFPROBE_PATH: ${INLOE_VIDEO_FFPROBE_PATH:-ffprobe}
+      # 默认指向宿主机视频能力服务（tools/video-provider：faster-whisper ASR + 千帆 xiaoe OCR，Vision 兜底）；
+      # 生产/联调可改为已部署的 ASR/OCR/VLM HTTP 端点，或置空回退到旁路字幕/自动降级
+      INLOE_VIDEO_ASR_URL: ${INLOE_VIDEO_ASR_URL:-http://host.docker.internal:18100/asr}
+      INLOE_VIDEO_OCR_URL: ${INLOE_VIDEO_OCR_URL:-http://host.docker.internal:18100/ocr}
+      INLOE_VIDEO_PROVIDER_TOKEN: ${INLOE_VIDEO_PROVIDER_TOKEN:-}
+      INLOE_VIDEO_LLM_ENABLED: ${INLOE_VIDEO_LLM_ENABLED:-true}
+      INLOE_VIDEO_KEYFRAME_INTERVAL_SECONDS: ${INLOE_VIDEO_KEYFRAME_INTERVAL_SECONDS:-30}
+      INLOE_VIDEO_MAX_KEYFRAMES: ${INLOE_VIDEO_MAX_KEYFRAMES:-60}
+      INLOE_VIDEO_MAX_VIDEO_BYTES: ${INLOE_VIDEO_MAX_VIDEO_BYTES:-536870912}
+      INLOE_VIDEO_KB_PUSH_URL: ${INLOE_VIDEO_KB_PUSH_URL:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "${INLOE_TEST_API_PORT:-8081}:8080"
     depends_on:

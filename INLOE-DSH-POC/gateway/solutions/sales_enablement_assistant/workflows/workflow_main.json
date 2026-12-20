@@ -1,0 +1,44 @@
+{
+  "workflow_id": "wf_sales_enablement_assistant",
+  "name": "销售作战助手标准工作流",
+  "description": "用于演示销售 / ToB 增长 / 渠道场景的端到端处理过程。",
+  "steps": [
+    {
+      "order": 1,
+      "name": "输入客户行业和需求",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 2,
+      "name": "匹配产品卖点",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 3,
+      "name": "判断客户痛点",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 4,
+      "name": "生成话术",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 5,
+      "name": "输出跟进策略",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 6,
+      "name": "生成拜访纪要",
+      "type": "task",
+      "expected_output": "结构化结果"
+    }
+  ],
+  "handoff_policy": "遇到专业风险、高投诉、高金额、信息不足或知识库无依据时转人工。"
+}

@@ -49,6 +49,42 @@ public class ObjectStorageService {
         client.delete(key);
     }
 
+    public void putSupplier(String tenantId, String key, byte[] content, String contentType) {
+        ObjectKeys.requireSupplierScoped(tenantId, key);
+        client.put(key, content, contentType);
+    }
+
+    public ObjectStorageClient.ObjectStat headSupplier(String tenantId, String key) {
+        ObjectKeys.requireSupplierScoped(tenantId, key);
+        return client.head(key);
+    }
+
+    public void deleteSupplier(String tenantId, String key) {
+        ObjectKeys.requireSupplierScoped(tenantId, key);
+        client.delete(key);
+    }
+
+    public byte[] readSupplierAll(String tenantId, String key, long maxBytes) {
+        ObjectKeys.requireSupplierScoped(tenantId, key);
+        try (InputStream in = client.open(key)) {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buffer = new byte[64 * 1024];
+            long total = 0;
+            int read;
+            while ((read = in.read(buffer)) >= 0) {
+                total += read;
+                if (total > maxBytes) {
+                    throw new ObjectStorageException(
+                            ObjectStorageException.OBJECT_TOO_LARGE, "对象超过读取上限 " + maxBytes);
+                }
+                out.write(buffer, 0, read);
+            }
+            return out.toByteArray();
+        } catch (IOException e) {
+            throw new ObjectStorageException("OBJECT_IO_ERROR", "读取对象失败：" + e.getMessage(), e);
+        }
+    }
+
     /** 读取对象全量字节，超过 maxBytes 直接失败；供业务侧转文本用。 */
     public byte[] readAll(String tenantId, String projectId, String key, long maxBytes) {
         ObjectKeys.requireScoped(tenantId, projectId, key);
@@ -71,14 +107,29 @@ public class ObjectStorageService {
         }
     }
 
+    /** 打开对象流（服务端内网读取，供视频解析等大文件链路使用）；调用方负责关闭。 */
+    public InputStream open(String tenantId, String projectId, String key) {
+        ObjectKeys.requireScoped(tenantId, projectId, key);
+        return client.open(key);
+    }
+
     public ObjectStorageClient.ObjectStat verifyUpload(
             String tenantId, String projectId, String key,
             long expectedSize, String expectedSha256, String expectedContentType) {
+        return verifyUpload(tenantId, projectId, key, expectedSize, expectedSha256,
+                expectedContentType, props.maxObjectBytes());
+    }
+
+    /** 按调用方上限校验上传对象（视频等大文件不受全局文本上限约束，但不超过 maxBytes）。 */
+    public ObjectStorageClient.ObjectStat verifyUpload(
+            String tenantId, String projectId, String key,
+            long expectedSize, String expectedSha256, String expectedContentType, long maxBytes) {
         ObjectKeys.requireScoped(tenantId, projectId, key);
-        if (expectedSize <= 0 || expectedSize > props.maxObjectBytes()) {
+        long limit = maxBytes > 0 ? maxBytes : props.maxObjectBytes();
+        if (expectedSize <= 0 || expectedSize > limit) {
             throw new ObjectStorageException(
                     ObjectStorageException.OBJECT_TOO_LARGE,
-                    "文件大小超出范围：" + expectedSize + "，上限 " + props.maxObjectBytes());
+                    "文件大小超出范围：" + expectedSize + "，上限 " + limit);
         }
         ObjectStorageClient.ObjectStat stat = client.head(key);
         if (stat.size() != expectedSize) {
@@ -94,7 +145,7 @@ public class ObjectStorageService {
                     ObjectStorageException.OBJECT_CONTENT_TYPE_MISMATCH,
                     "Content-Type 不一致：实际 " + stat.contentType() + "，期望 " + expectedContentType);
         }
-        String actual = sha256Of(key);
+        String actual = sha256Of(key, limit);
         if (!actual.equalsIgnoreCase(expectedSha256)) {
             client.delete(key);
             throw new ObjectStorageException(
@@ -103,7 +154,7 @@ public class ObjectStorageService {
         return stat;
     }
 
-    private String sha256Of(String key) {
+    private String sha256Of(String key, long maxBytes) {
         try (InputStream in = client.open(key)) {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] buffer = new byte[64 * 1024];
@@ -111,9 +162,9 @@ public class ObjectStorageService {
             int read;
             while ((read = in.read(buffer)) >= 0) {
                 total += read;
-                if (total > props.maxObjectBytes()) {
+                if (total > maxBytes) {
                     throw new ObjectStorageException(
-                            ObjectStorageException.OBJECT_TOO_LARGE, "对象超过校验上限 " + props.maxObjectBytes());
+                            ObjectStorageException.OBJECT_TOO_LARGE, "对象超过校验上限 " + maxBytes);
                 }
                 digest.update(buffer, 0, read);
             }

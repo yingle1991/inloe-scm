@@ -1,0 +1,35 @@
+# nginx 反向代理模板：TLS 终结 + 内网网段白名单（方案 §3/§6）
+#
+# 拓扑：MCP 客户端 --(HTTPS 443)--> nginx --(HTTP 127.0.0.1:8710)--> zc-gateway --> Doris
+# 说明：
+#   - 网关自身不做 TLS，TLS 统一在 nginx 终结（证书走单位内 CA）；
+#   - allow 列表按甲方网段改（此处为示例）；
+#   - 令牌校验仍在网关应用层（nginx 只做网络层过滤，双层）。
+
+server {
+    listen 443 ssl;
+    server_name zc-gateway.example.internal;
+
+    ssl_certificate     /etc/nginx/ssl/zc-gateway.crt;
+    ssl_certificate_key /etc/nginx/ssl/zc-gateway.key;
+
+    # 网络层白名单（示例：应用区网段）
+    allow 10.0.0.0/8;
+    allow 172.16.0.0/12;
+    deny  all;
+
+    location /mcp {
+        proxy_pass http://127.0.0.1:8710;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;   # 网关当前取 socket 对端 IP；经此反代后审计记为 127.0.0.1，如需真实客户端 IP 需网关侧支持 X-Real-IP（后续增强项）
+        proxy_buffering off;
+        proxy_read_timeout 120s;
+    }
+
+    location /health {
+        proxy_pass http://127.0.0.1:8710;
+        allow 127.0.0.1;
+        deny  all;
+    }
+}

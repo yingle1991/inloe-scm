@@ -1,0 +1,16 @@
+{
+  "_comment": "模板：真实令牌文件为 config/tokens.json（chmod 600、不入库）。请用 `python -m zc_gateway.cli token mint --role <角色> --name <用途> ...` 生成，切勿手工填明文。",
+  "tokens": [
+    {
+      "token_id": "zt-xxxxxxxx",
+      "name": "harness-prod",
+      "role": "ai_agent",
+      "user_id": "u1001",
+      "user_name": "示例用户",
+      "dept": "数字科技",
+      "sha256": "<令牌明文对应的 sha256（十六进制），文件中不出现明文>",
+      "created_at": "2026-10-16T00:00:00",
+      "enabled": true
+    }
+  ]
+}

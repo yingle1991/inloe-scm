@@ -1,0 +1,46 @@
+# zc-mcp-gateway 远程模式 systemd 模板（部署在应用区服务器，方案 §3）
+#
+# 本服务位于 monorepo 的 services/zc-mcp-gateway，可按部署方式整目录或子目录发布。
+#
+# 部署步骤：
+#   1) 代码发布到 /opt/inloe/services/zc-mcp-gateway（本模板路径，可改）；
+#   2) 建独立用户：useradd -r -s /sbin/nologin zc-gateway
+#   3) 环境文件 /etc/zc-gateway.env（600，属主 zc-gateway），内容示例：
+#        ZC_DB_HOST=172.19.11.12
+#        ZC_DB_PORT=9030
+#        ZC_DB_USER=ai_user
+#        ZC_DB_PASSWORD=<从密钥管理注入，禁止明文进仓库>
+#        ZC_DB_NAME=jd_data
+#        # 策略文件（默认 <项目>/config/policy.json，由 policy.example.json 按环境生成）
+#        # ZC_POLICY_FILE=/etc/zc-gateway/policy.json
+#        # 令牌库路径（默认 <项目>/config/tokens.json）
+#        # ZC_TOKENS_FILE=/etc/zc-gateway/tokens.json
+#   4) cp deploy/zc-gateway.service /etc/systemd/system/ && systemctl daemon-reload
+#   5) systemctl enable --now zc-gateway
+#
+# 注意：--host 0.0.0.0 仅在 nginx/内网策略就位后使用；默认建议 127.0.0.1 + 反代。
+
+[Unit]
+Description=zc-mcp-gateway (招采数据 MCP 网关, Streamable HTTP)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=zc-gateway
+Group=zc-gateway
+WorkingDirectory=/opt/inloe/services/zc-mcp-gateway
+EnvironmentFile=/etc/zc-gateway.env
+ExecStart=/usr/bin/python3 -m zc_gateway.cli serve --host 0.0.0.0 --port 8710
+Restart=on-failure
+RestartSec=3
+
+# 安全加固
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/inloe/services/zc-mcp-gateway/logs /etc/zc-gateway
+
+[Install]
+WantedBy=multi-user.target

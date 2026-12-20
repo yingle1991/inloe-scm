@@ -1,0 +1,119 @@
+{
+  "_comment": "脱敏策略模板：复制为 config/policy.json 后按环境调整角色、配额、公司范围与账号映射（真实配置文件不入库）",
+  "version": "0.1",
+  "allowed_databases": [
+    "jd_data"
+  ],
+  "sensitive_columns": {
+    "tax_total": "amount",
+    "deal_tax_total": "amount",
+    "total_amount": "amount",
+    "tax_amount": "amount",
+    "tax_total_amount": "amount",
+    "detail_tax_total": "amount",
+    "detail_total_amount": "amount",
+    "price": "amount",
+    "tax_price": "amount",
+    "member_real_name": "person",
+    "supplier_code": "code",
+    "company_code": "code",
+    "mdm_code": "code",
+    "reg_address": "address"
+  },
+  "audit": {
+    "enabled": true,
+    "log_dir": "logs",
+    "retention_days": 180
+  },
+  "procurement_scope": {
+    "desc": "招采看板数据范围：platform=全平台；company=仅本公司（采购单位口径）。platform_roles/platform_users 命中者为管理员看全平台，其余一律锁定本公司。",
+    "platform_roles": [
+      "auditor"
+    ],
+    "platform_users": [],
+    "company_default": "示例采购单位有限公司",
+    "company_by_user": {}
+  },
+  "apps": {
+    "inloe": {
+      "desc": "Inloe（DSH 登录控制插件）角色→权限映射：admin=可管理设置，viewer=只读使用，[]=拒绝登录",
+      "roles": {
+        "analyst": [
+          "admin"
+        ],
+        "auditor": [
+          "admin"
+        ],
+        "ai_agent": [
+          "viewer"
+        ],
+        "business_user": [
+          "viewer"
+        ],
+        "guest": []
+      }
+    }
+  },
+  "roles": {
+    "analyst": {
+      "desc": "数科团队分析师：核心招采数据工具，全量明细",
+      "mask_level": "full",
+      "tools": [
+        "supplier_search",
+        "supplier_profile",
+        "deal_query",
+        "quote_query",
+        "procurement_summary"
+      ],
+      "max_rows_per_query": 2000,
+      "daily_row_quota": 100000,
+      "daily_query_quota": 300
+    },
+    "ai_agent": {
+      "desc": "AI 智能体服务账号：核心招采数据工具，金额区间化",
+      "mask_level": "band",
+      "tools": [
+        "supplier_search",
+        "supplier_profile",
+        "deal_query",
+        "quote_query",
+        "procurement_summary"
+      ],
+      "max_rows_per_query": 1000,
+      "daily_row_quota": 30000,
+      "daily_query_quota": 200
+    },
+    "business_user": {
+      "desc": "业务用户（Phase 1 与 ai_agent 同档；Phase 2 引入板块行级隔离）",
+      "mask_level": "band",
+      "tools": [
+        "supplier_search",
+        "supplier_profile",
+        "deal_query",
+        "quote_query",
+        "procurement_summary"
+      ],
+      "max_rows_per_query": 1000,
+      "daily_row_quota": 30000,
+      "daily_query_quota": 200
+    },
+    "auditor": {
+      "desc": "审计/纪检专项：全量明细 + 强审计",
+      "mask_level": "full",
+      "tools": [
+        "*"
+      ],
+      "max_rows_per_query": 10000,
+      "daily_row_quota": 500000,
+      "daily_query_quota": 500
+    },
+    "guest": {
+      "desc": "外部/厂商：仅脱敏视图可见（v_zc_*_safe 视图未创建前不开放任何工具）",
+      "mask_level": "hide",
+      "tools": [],
+      "max_rows_per_query": 200,
+      "daily_row_quota": 5000,
+      "daily_query_quota": 50
+    }
+  }
+}

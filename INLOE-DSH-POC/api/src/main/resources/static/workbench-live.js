@@ -8,11 +8,69 @@
   var reloading = false;
   var failures = 0;
   var renderedEventId = null;
+  var scrollKey = 'inloe:task-scroll:' + taskId;
+
+  function captureScroll() {
+    var viewport = document.querySelector('.viewport');
+    return {
+      viewportTop: viewport ? viewport.scrollTop : 0,
+      windowTop: window.scrollY || document.documentElement.scrollTop || 0
+    };
+  }
+
+  function saveScroll() {
+    try {
+      sessionStorage.setItem(scrollKey, JSON.stringify(captureScroll()));
+    } catch (e) {
+      // 浏览器禁用 sessionStorage 时忽略，退化为默认刷新行为
+    }
+  }
+
+  function restoreScroll() {
+    var saved = null;
+    try {
+      saved = JSON.parse(sessionStorage.getItem(scrollKey) || 'null');
+      if (saved) sessionStorage.removeItem(scrollKey);
+    } catch (e) {
+      saved = null;
+    }
+    if (!saved) return;
+    if (window.history && 'scrollRestoration' in window.history) {
+      window.history.scrollRestoration = 'manual';
+    }
+    function apply() {
+      var viewport = document.querySelector('.viewport');
+      if (viewport && typeof saved.viewportTop === 'number') {
+        viewport.scrollTop = saved.viewportTop;
+      }
+      if (typeof saved.windowTop === 'number') {
+        window.scrollTo(0, saved.windowTop);
+      }
+    }
+    apply();
+    window.requestAnimationFrame(apply);
+    window.setTimeout(apply, 60);
+  }
+
+  var scrollTimer = null;
+  function scheduleSaveScroll() {
+    if (scrollTimer) return;
+    scrollTimer = window.setTimeout(function () {
+      scrollTimer = null;
+      saveScroll();
+    }, 80);
+  }
+
+  restoreScroll();
+  document.addEventListener('scroll', scheduleSaveScroll, true);
+  window.addEventListener('pagehide', saveScroll);
+
   var source = new EventSource('/workbench/tasks/' + encodeURIComponent(taskId) + '/stream');
 
   function reload() {
     if (reloading) return;
     reloading = true;
+    saveScroll();
     source.close();
     window.location.reload();
   }
@@ -141,8 +199,9 @@
     } catch (e) {
       return;
     }
+    if (reloading) return;
     if (data.state && data.state !== state) return reload();
-    if (data.resultAvailable && !document.querySelector('.analysis')) return reload();
+    if (data.resultAvailable && !document.querySelector('[data-result-ready="true"]')) return reload();
     var tools = document.getElementById('live-tools');
     var lastEvent = document.getElementById('live-last-event');
     var activity = document.getElementById('live-activity');

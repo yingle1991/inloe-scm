@@ -2038,7 +2038,7 @@
         ],
         "operationId": "listGatewayProfiles",
         "summary": "数字员工能力目录（内部）",
-        "description": "返回网关已注册的全部数字员工及其工具白名单：标准 6 个（其中 bid-ask 招采问数附 templateId/promptVersion/skills，工具含数仓、千帆知识库、视频与招采本体）、BBMG 标书审查 9 个（family=bbmg）、行业方案 11 个（family=solution，附 templateId/industry/role/demoQuestions/skills，绑定单一千帆知识库的方案另附 knowledgeBase 且工具白名单额外放行 inloe_kb_query（经营分析方案还需 inloe_ledger_query 优先下钻自有只读履约台账，inloe_db_query 仅作可选兜底））。BBMG/行业方案/招采问数数字员工均附带 schemaVersion、promptVersion。供业务服务与 Inloe 插件复用能力目录，不在调用方重复维护清单。",
+        "description": "返回网关已注册的全部数字员工及其工具白名单与任务域（domain）：标准 6 个（domain=procurement，其中 bid-ask 招采问数附 templateId/promptVersion/skills，工具含数仓、千帆知识库、视频与招采本体）、BBMG 标书审查 9 个（family=bbmg，domain=procurement）、行业方案 11 个（family=solution，domain=general，附 templateId/industry/role/demoQuestions/skills，绑定单一千帆知识库的方案另附 knowledgeBase 且工具白名单额外放行 inloe_kb_query（经营分析方案还需 inloe_ledger_query 优先下钻自有只读履约台账，inloe_db_query 仅作可选兜底））。procurement 任务绑定招采项目并校验 PROJECT_ACL；general 任务不绑定招采项目、不解析招采清单。BBMG/行业方案/招采问数数字员工均附带 schemaVersion、promptVersion。供业务服务与 Inloe 插件复用能力目录，不在调用方重复维护清单。",
         "security": [
           {
             "tenantHeader": []
@@ -2067,6 +2067,7 @@
                         "required": [
                           "agentProfile",
                           "family",
+                          "domain",
                           "toolAllowlist"
                         ],
                         "properties": {
@@ -2080,6 +2081,14 @@
                               "bbmg",
                               "solution"
                             ]
+                          },
+                          "domain": {
+                            "type": "string",
+                            "enum": [
+                              "procurement",
+                              "general"
+                            ],
+                            "description": "任务域：procurement 需绑定招采项目；general（全部行业方案 sol-*）为通用任务，不绑定招采项目"
                           },
                           "toolAllowlist": {
                             "type": "array",
@@ -2190,6 +2199,7 @@
                     {
                       "agentProfile": "bbmg-bid-outline",
                       "family": "bbmg",
+                      "domain": "procurement",
                       "toolAllowlist": [
                         "inloe_result_submit"
                       ],
@@ -2202,6 +2212,7 @@
                     {
                       "agentProfile": "sol-legal-contract-assistant",
                       "family": "solution",
+                      "domain": "general",
                       "toolAllowlist": [
                         "inloe_result_submit"
                       ],
@@ -4170,6 +4181,55 @@
         }
       ]
     },
+    "/api/ask/context": {
+      "get": {
+        "tags": [
+          "business-ask"
+        ],
+        "operationId": "getAskContext",
+        "summary": "智能助手页面上下文",
+        "description": "按页面键白名单与登录账号角色返回页面标题、范围说明、推荐问题与角色可用能力标签；未知页面键回退默认上下文。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 32,
+              "pattern": "[a-z0-9-]*"
+            },
+            "description": "页面键，例如 bid/hr/materials/tasks/approvals/audit/flow-templates/models/orgs/users"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "页面上下文、推荐问题与能力标签",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AskAssistantContext"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
     "/api/ask/conversations": {
       "get": {
         "tags": [
@@ -5353,7 +5413,7 @@
         ],
         "operationId": "listDigitalEmployees",
         "summary": "查看数字员工能力目录",
-        "description": "需登录；按当前用户租户透传网关 /internal/agent/profiles，返回标准（含招采问数 bid-ask 的 skills）、BBMG 标书审查与行业方案数字员工（含 agentProfile/family/toolAllowlist/label/taskType 等）。网关不可达或响应缺少 profiles 时返回 502（GW_UNREACHABLE / GW_BAD_RESPONSE）。",
+        "description": "需登录；按当前用户租户透传网关 /internal/agent/profiles，返回标准（含招采问数 bid-ask 的 skills）、BBMG 标书审查与行业方案数字员工（含 agentProfile/family/domain/toolAllowlist/label/taskType 等；domain=general 的行业方案为通用任务，不绑定招采项目）。网关不可达或响应缺少 profiles 时返回 502（GW_UNREACHABLE / GW_BAD_RESPONSE）。",
         "security": [
           {
             "cookieAuth": []
@@ -9626,7 +9686,6 @@
         "type": "object",
         "required": [
           "tenantId",
-          "projectId",
           "taskType",
           "agentProfile"
         ],
@@ -9637,7 +9696,8 @@
           },
           "projectId": {
             "type": "string",
-            "example": "project_001"
+            "example": "project_001",
+            "description": "招采域（标准/BBMG）必填，按租户 PROJECT_ACL 校验；通用域（行业方案 sol-*）可省略或传入任意值，服务端统一归一为内部哨兵 general，不绑定招采项目"
           },
           "taskType": {
             "type": "string",
@@ -9674,7 +9734,7 @@
               "sol-property-service-assistant",
               "sol-sales-enablement-assistant"
             ],
-            "description": "数字员工档案；BBMG 九个与行业方案十一个数字员工的 taskType 与 agentProfile 同名成对；工具白名单默认仅 inloe_result_submit，HR 方案额外放行 8 个只读 HR 工具，绑定单一千帆知识库的经营分析方案额外放行 inloe_kb_query、inloe_ledger_query 与可选 inloe_db_query（运行时由 INLOE_KB_SCOPE_IDS 与令牌 kbScopeIds 强制唯一知识库范围，禁止 inloe_kb_list 与其他知识库；inloe_ledger_query 仅在知识库汇总不足时查询自有只读履约台账，inloe_db_query 仅在自有台账返回 LEDGER_UNAVAILABLE、无结果或超出结构化字段范围时兜底，未配置应用凭据返回 QIANFAN_DB_UNAVAILABLE）"
+            "description": "数字员工档案；BBMG 九个与行业方案十一个数字员工的 taskType 与 agentProfile 同名成对；标准/BBMG 属于招采域（projectId 必填且校验 PROJECT_ACL），行业方案 sol-* 属于通用域（不绑定招采项目，projectId 可省略并由服务端归一为 general，不解析招采清单）；工具白名单默认仅 inloe_result_submit，HR 方案额外放行 8 个只读 HR 工具，绑定单一千帆知识库的经营分析方案额外放行 inloe_kb_query、inloe_ledger_query 与可选 inloe_db_query（运行时由 INLOE_KB_SCOPE_IDS 与令牌 kbScopeIds 强制唯一知识库范围，禁止 inloe_kb_list 与其他知识库；inloe_ledger_query 仅在知识库汇总不足时查询自有只读履约台账，inloe_db_query 仅在自有台账返回 LEDGER_UNAVAILABLE、无结果或超出结构化字段范围时兜底，未配置应用凭据返回 QIANFAN_DB_UNAVAILABLE）"
           },
           "clientRequestId": {
             "type": "string",
@@ -9692,11 +9752,10 @@
         "type": "object",
         "required": [
           "tenantId",
-          "projectId",
           "taskType",
           "agentProfile"
         ],
-        "description": "Java 对外建任务请求，与网关契约一致",
+        "description": "Java 对外建任务请求，与网关契约一致；招采域 projectId 必填，通用域（sol-*）可省略并归一为 general",
         "properties": {
           "tenantId": {
             "type": "string",
@@ -9704,7 +9763,8 @@
           },
           "projectId": {
             "type": "string",
-            "example": "project_001"
+            "example": "project_001",
+            "description": "招采域（标准/BBMG）必填；通用域（行业方案 sol-*）可省略，服务端统一归一为 general，不绑定招采项目"
           },
           "taskType": {
             "type": "string",
@@ -12153,7 +12213,8 @@
           "conversationId",
           "title",
           "createdAt",
-          "messageCount"
+          "messageCount",
+          "capabilities"
         ],
         "properties": {
           "conversationId": {
@@ -12174,6 +12235,13 @@
           },
           "messageCount": {
             "type": "integer"
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "由该会话已完成助手消息的 usedTools 与 citations.kind 派生的能力标签"
           }
         }
       },
@@ -12343,6 +12411,12 @@
             "type": "string",
             "maxLength": 64,
             "description": "幂等键；重复请求返回既有任务"
+          },
+          "page": {
+            "type": "string",
+            "maxLength": 32,
+            "pattern": "[a-z0-9-]*",
+            "description": "发起提问时所在页面键，仅接受服务端白名单值；未知值按无页面上下文处理"
           }
         }
       },
@@ -14483,6 +14557,44 @@
           },
           "skillId": {
             "type": "string"
+          }
+        }
+      },
+      "AskAssistantContext": {
+        "type": "object",
+        "required": [
+          "page",
+          "label",
+          "scope",
+          "suggestions",
+          "capabilities"
+        ],
+        "properties": {
+          "page": {
+            "type": "string",
+            "description": "服务端白名单页面键；默认上下文为空字符串"
+          },
+          "label": {
+            "type": "string",
+            "description": "服务端页面展示名"
+          },
+          "scope": {
+            "type": "string",
+            "description": "服务端生成的页面范围说明"
+          },
+          "suggestions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "按页面与角色裁剪的推荐问题"
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "当前角色可用能力标签"
           }
         }
       }

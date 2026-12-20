@@ -15,7 +15,7 @@ import plugin from '../../../plugins/inloe-demo-plugin/src/index.mjs';
 import { LIMITS, readScopedBuffer, tryReadScopedJson } from '../../../plugins/inloe-demo-plugin/src/sandbox.mjs';
 import { PROMPT_VERSION, buildBidReviewPrompt } from '../prompts/bid-review.mjs';
 import { PROMPT_VERSION as BID_DOMAIN_PROMPT_VERSION, buildBidDomainReviewPrompt } from '../prompts/bid-domain-review.mjs';
-import { PROMPT_VERSION as BID_ASK_PROMPT_VERSION, buildBidAskPrompt } from '../prompts/bid-ask.mjs';
+import { PROMPT_VERSION as BID_ASK_PROMPT_VERSION, buildBidAskPrompt, isSkillAllowedForTools } from '../prompts/bid-ask.mjs';
 import { isBbmgTaskType, bbmgPromptVersion, buildBbmgPrompt } from '../profiles/bbmg.mjs';
 import {
   isSolutionTaskType,
@@ -478,7 +478,13 @@ export class DshRuntime {
     if (!profile) return null;
     try {
       const overrides = await this.skillStore.list(task.tenantId ?? 'default', profile.templateId);
-      const skills = mergeSolutionSkills(profile.skills, overrides);
+      let skills = mergeSolutionSkills(profile.skills, overrides);
+      const allowlist = Array.isArray(task.toolAllowlist) && task.toolAllowlist.length > 0
+        ? task.toolAllowlist
+        : null;
+      if (task.taskType === 'bid-ask' && allowlist) {
+        skills = skills.filter((skill) => isSkillAllowedForTools(skill, allowlist));
+      }
       const safeTaskId = String(task.taskId ?? `task_${Date.now()}`).replace(/[^A-Za-z0-9_.-]/g, '_');
       const root = path.join(this.skillRoot, safeTaskId);
       const active = await renderSolutionSkillDir({ root, skills });
@@ -543,6 +549,7 @@ export class DshRuntime {
       orgId: task.orgId ?? undefined,
       projectId: task.projectId,
       taskId: task.taskId,
+      userId: task.createdBy ?? undefined,
       role,
       secret,
       kbScopeIds: kbScopeIds ?? undefined,
@@ -594,6 +601,7 @@ export class DshRuntime {
         requirements: task.input?.requirements,
         documentId: task.input?.documentId ?? task.input?.documentIds?.[0],
         history: task.input?.history,
+        pageContext: task.input?.pageContext ?? null,
         skills: skillContext?.skills ?? null,
       });
     }

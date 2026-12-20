@@ -25,7 +25,7 @@ class BidToolDispatcherTest {
 
     private final BidTool echo = new StubTool(new BidToolSpec("echo_tool", "回声", BidToolLevel.T1, "回显参数",
             List.of(BidToolParam.string("text", true, "文本"))), ctx ->
-            Map.of("echo", "ok", "tenant", ctx.tenantId()));
+            Map.of("echo", "ok", "tenant", ctx.tenantId(), "userId", ctx.userId() == null ? "" : ctx.userId()));
 
     private final BidTool export = new StubTool(new BidToolSpec("export_tool", "导出", BidToolLevel.T4, "导出产物",
             List.of()), ctx -> Map.of("done", true));
@@ -42,9 +42,20 @@ class BidToolDispatcherTest {
 
         assertThat(response).containsEntry("tool", "echo_tool")
                 .containsEntry("schemaVersion", "bid-tools/v1");
-        assertThat(response.get("result")).isEqualTo(Map.of("echo", "ok", "tenant", "tenant_001"));
+        assertThat(response.get("result")).isEqualTo(Map.of("echo", "ok", "tenant", "tenant_001", "userId", ""));
         verify(persistence).recordAudit(eq("tenant_001"), eq("task_001"), eq("AGENT"),
                 eq("BID_TOOL_INVOKED"), eq("echo_tool"), anyMap());
+    }
+
+    @Test
+    void passesOptionalUserIdToToolContext() {
+        String token = tokens.mint("tenant_001", null, "project_001", "task_ask", "viewer",
+                "usr_supplier", null, Duration.ofMinutes(5));
+
+        Map<String, Object> response = dispatcher.invoke("Bearer " + token, "echo_tool", Map.of("text", "hello"));
+
+        assertThat(response.get("result")).isEqualTo(
+                Map.of("echo", "ok", "tenant", "tenant_001", "userId", "usr_supplier"));
     }
 
     @Test

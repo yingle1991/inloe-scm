@@ -30,6 +30,12 @@ public class AskController {
         this.askService = askService;
     }
 
+    @GetMapping("/context")
+    public AskDtos.AskContextView context(@AuthenticationPrincipal PilotUserPrincipal user,
+            @RequestParam(name = "page", required = false) String page) {
+        return askService.context(user, page);
+    }
+
     @GetMapping("/conversations")
     public List<AskDtos.ConversationView> list(@AuthenticationPrincipal PilotUserPrincipal user,
             @RequestParam(name = "limit", defaultValue = "20") int limit) {
@@ -53,7 +59,8 @@ public class AskController {
             @PathVariable String conversationId,
             @Valid @RequestBody AskDtos.AskQuestion body) {
         return ResponseEntity.status(HttpStatus.ACCEPTED)
-                .body(askService.ask(user, conversationId, body.question(), body.clientRequestId()));
+                .body(askService.ask(user, conversationId, body.question(), body.clientRequestId(),
+                        body.page()));
     }
 
     @DeleteMapping("/conversations/{conversationId}")

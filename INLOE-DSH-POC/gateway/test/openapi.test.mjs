@@ -103,6 +103,7 @@ const EXPECTED_OPERATIONS = [
   'post /api/bid-eval-flows/{flowId}/rubric/confirm',
   'post /api/bid-eval-flows/{flowId}/cancel',
   'get /api/bid-eval-flows/{flowId}/report',
+  'get /api/ask/context',
   'get /api/ask/conversations',
   'post /api/ask/conversations',
   'get /api/ask/conversations/{conversationId}',

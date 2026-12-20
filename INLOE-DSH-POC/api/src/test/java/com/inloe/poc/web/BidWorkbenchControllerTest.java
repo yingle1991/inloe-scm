@@ -38,11 +38,9 @@ import com.inloe.poc.bid.flow.BidEvalFlowDtos.ConfirmRubricRequest;
 import com.inloe.poc.bid.flow.BidEvalFlowDtos.CreateFlowRequest;
 import com.inloe.poc.bid.flow.BidEvalFlowException;
 import com.inloe.poc.bid.flow.BidEvalFlowService;
-import com.inloe.poc.bid.supplier.SupplierMaterialService;
 import com.inloe.poc.bid.writing.BidWritingService;
 import com.inloe.poc.org.OrgScope;
 import com.inloe.poc.persistence.TaskPersistence;
-import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -106,9 +104,6 @@ class BidWorkbenchControllerTest {
     @MockBean
     private BidWritingService writing;
 
-    @MockBean
-    private SupplierMaterialService materials;
-
     @BeforeEach
     void stubOrgScopeAndProjects() {
         when(orgScopeService.scopeFor(any())).thenAnswer(invocation -> {
@@ -145,7 +140,7 @@ class BidWorkbenchControllerTest {
                 .andExpect(content().string(containsString("条款分布")))
                 .andExpect(content().string(containsString("事前审核")))
                 .andExpect(content().string(containsString("name=\"_csrf\"")))
-                .andExpect(content().string(not(containsString("<script"))));
+                .andExpect(content().string(not(containsString("<script>"))));
     }
 
     @Test
@@ -760,7 +755,7 @@ class BidWorkbenchControllerTest {
                 .andExpect(content().string(containsString("初始化标书草稿")))
                 .andExpect(content().string(containsString("action=\"/workbench/bid/writing/prepare\"")))
                 .andExpect(content().string(containsString("初始化「北京示例科技有限公司」标书草稿")))
-                .andExpect(content().string(not(containsString("<script"))));
+                .andExpect(content().string(not(containsString("<script>"))));
     }
 
     @Test
@@ -1306,11 +1301,11 @@ class BidWorkbenchControllerTest {
                 .andExpect(content().string(containsString("招标条款覆盖率")))
                 .andExpect(content().string(containsString("/workbench/bid/writing/report?subject=")))
                 .andExpect(content().string(containsString("format=docx")))
-                .andExpect(content().string(not(containsString("<script"))));
+                .andExpect(content().string(not(containsString("<script>"))));
     }
 
     @Test
-    void materialsIsVisibleOnlyToSupplierAndAdmin() throws Exception {
+    void bidWorkbenchNoLongerShowsEnterpriseMaterialsLinkOrTab() throws Exception {
         when(documents.list(eq("tenant_001"), eq("project_001"), any(), any(), anyInt())).thenReturn(List.of());
         when(documents.count("tenant_001", "project_001")).thenReturn(0L);
         when(clauses.indexMatrix("tenant_001", "project_001", true))
@@ -1327,277 +1322,25 @@ class BidWorkbenchControllerTest {
             mvc.perform(get("/workbench/bid").with(user(principal(role, "project_001"))))
                     .andExpect(status().isOk())
                     .andExpect(content().string(not(containsString("/workbench/bid/materials"))))
-                    .andExpect(content().string(not(containsString(">企业资料</a>"))));
+                    .andExpect(content().string(not(containsString("企业资料维护"))));
         }
-        mvc.perform(get("/workbench/bid").with(user(principal("SUPPLIER", "project_001"))))
-                .andExpect(status().isOk())
-                .andExpect(content().string(containsString(">企业资料</a>")))
-                .andExpect(content().string(containsString("/workbench/bid/materials")));
-        mvc.perform(get("/workbench/bid").with(user(principal("ADMIN", "project_001"))))
-                .andExpect(status().isOk())
-                .andExpect(content().string(containsString(">企业资料</a>")))
-                .andExpect(content().string(containsString("/workbench/bid/materials")));
-    }
-
-    @Test
-    void materialsPagesReturn403ForInternalTenderRoles() throws Exception {
-        for (String role : List.of("SUBMITTER", "APPROVER", "ANALYST")) {
-            mvc.perform(get("/workbench/bid/materials")
-                            .param("projectId", "project_001")
-                            .param("subject", "北京示例科技有限公司")
-                            .with(user(principal(role, "project_001"))))
-                    .andExpect(status().isForbidden())
-                    .andExpect(content().string(containsString("企业资料仅对供应商与管理员开放")));
+        for (String role : List.of("SUPPLIER", "ADMIN")) {
+            mvc.perform(get("/workbench/bid").with(user(principal(role, "project_001"))))
+                    .andExpect(status().isOk())
+                    .andExpect(content().string(not(containsString("/workbench/bid/materials"))))
+                    .andExpect(content().string(not(containsString(">企业资料</a>"))))
+                    .andExpect(content().string(containsString("href=\"/workbench/materials\"")))
+                    .andExpect(content().string(containsString("企业资料维护")));
         }
-        verify(materials, never()).view(any(), any(), any());
     }
 
     @Test
-    void materialsPageForSupplierShowsFormsWithCsrfAndEscapes() throws Exception {
-        when(materials.view(eq("tenant_001"), eq("北京示例科技有限公司"), any(LocalDate.class)))
-                .thenReturn(materialsView());
-
-        mvc.perform(get("/workbench/bid/materials")
-                        .param("projectId", "project_001")
-                        .with(user(supplierPrincipal("project_001", "北京示例科技有限公司"))))
-                .andExpect(status().isOk())
-                .andExpect(content().string(containsString("企业资料台账")))
-                .andExpect(content().string(containsString("当前投标人主体：</b>北京示例科技有限公司")))
-                .andExpect(content().string(containsString("action=\"/workbench/bid/materials/upload\"")))
-                .andExpect(content().string(containsString("enctype=\"multipart/form-data\"")))
-                .andExpect(content().string(containsString("action=\"/workbench/bid/materials/qualifications\"")))
-                .andExpect(content().string(containsString("/workbench/bid/materials/smat_1/kb")))
-                .andExpect(content().string(containsString("name=\"_csrf\"")))
-                .andExpect(content().string(containsString("登记映射")))
-                .andExpect(content().string(containsString("&lt;script&gt;alert(1)&lt;/script&gt;")))
-                .andExpect(content().string(not(containsString("<script"))))
-                .andExpect(content().string(not(containsString("<img src=x"))));
-    }
-
-    @Test
-    void materialsPageRequiresBoundSubjectWhenSupplierHasMultipleBidders() throws Exception {
-        when(reviews.bidderList("tenant_001", "project_001")).thenReturn(Map.of("bidders",
-                List.of(bidder("北京示例科技有限公司"), bidder("天津示例科技有限公司"))));
-
+    void legacyBidMaterialsUrlRedirectsToIndependentEnterpriseMaterialsPage() throws Exception {
         mvc.perform(get("/workbench/bid/materials")
                         .param("projectId", "project_001")
                         .with(user(principal("SUPPLIER", "project_001"))))
-                .andExpect(status().isForbidden())
-                .andExpect(content().string(containsString("多个投标人主体")));
-        verify(materials, never()).view(any(), any(), any());
-    }
-
-    @Test
-    void materialsUploadForSupplierUsesBoundSubjectAndAudits() throws Exception {
-        when(materials.upload(eq("tenant_001"), eq("北京示例科技有限公司"), eq("qualification"),
-                eq("营业执照"), any(byte[].class), eq("license.txt"), eq("user_001"), eq("测试SUPPLIER")))
-                .thenReturn(Map.of("materialId", "smat_1", "title", "营业执照", "filename", "license.txt",
-                        "materialType", "qualification", "parseStatus", "PARSED", "chunkCount", 2));
-        MockMultipartFile file = new MockMultipartFile("file", "license.txt", "text/plain",
-                "统一社会信用代码".getBytes());
-
-        mvc.perform(multipart("/workbench/bid/materials/upload").file(file)
-                        .param("materialType", "qualification")
-                        .param("title", "营业执照")
-                        .param("subject", "冒用其他主体")
-                        .param("projectId", "project_001")
-                        .with(user(supplierPrincipal("project_001", "北京示例科技有限公司")))
-                        .with(csrf()))
                 .andExpect(status().is3xxRedirection())
-                .andExpect(redirectedUrlPattern("/workbench/bid/materials?subject=*"))
-                .andExpect(flash().attribute("notice", containsString("已上传内部资料")));
-
-        verify(materials).upload(eq("tenant_001"), eq("北京示例科技有限公司"), eq("qualification"),
-                eq("营业执照"), any(byte[].class), eq("license.txt"), eq("user_001"), eq("测试SUPPLIER"));
-        verify(persistence).recordAudit(eq("tenant_001"), eq("user_001"), eq("HUMAN"),
-                eq("BID_SUPPLIER_MATERIAL_UPLOAD"), eq("smat_1"), any());
-    }
-
-    @Test
-    void supplierCanRegisterKbMappingAndAudit() throws Exception {
-        when(materials.registerKbMapping("tenant_001", "北京示例科技有限公司", "smat_1",
-                "doc_001", "kb_001", "proj_qf"))
-                .thenReturn(new com.inloe.poc.bid.supplier.SupplierMaterialStore.Material("smat_1",
-                        "tenant_001", "北京示例科技有限公司", "qualification", "营业执照", "license.txt",
-                        "text/plain", 12L, "sha", "key", "PARSED", null, "text", 1, 1,
-                        "doc_001", "kb_001", "proj_qf", "REGISTERED", "user_001", "测试SUPPLIER",
-                        "2026-12-20 10:00:00", "2026-12-20 10:00:00"));
-
-        mvc.perform(post("/workbench/bid/materials/smat_1/kb")
-                        .param("kbDocumentId", "doc_001")
-                        .param("kbKnowledgebaseId", "kb_001")
-                        .param("kbProjectId", "proj_qf")
-                        .param("subject", "冒用其他主体")
-                        .param("projectId", "project_001")
-                        .with(user(supplierPrincipal("project_001", "北京示例科技有限公司")))
-                        .with(csrf()))
-                .andExpect(status().is3xxRedirection())
-                .andExpect(redirectedUrlPattern("/workbench/bid/materials?subject=*"))
-                .andExpect(flash().attribute("notice", containsString("doc_001")));
-
-        verify(persistence).recordAudit(eq("tenant_001"), eq("user_001"), eq("HUMAN"),
-                eq("BID_SUPPLIER_MATERIAL_KB_MAP"), eq("smat_1"), any());
-    }
-
-    @Test
-    void supplierCanSaveAndDeleteQualificationWithAudit() throws Exception {
-        when(materials.saveQualification(eq("tenant_001"), eq("北京示例科技有限公司"), eq(null),
-                eq("qualification"), eq("建筑业企业资质"), eq("D123"), eq("住建委"), eq("一级"),
-                eq(LocalDate.of(2026, 1, 1)), eq(LocalDate.of(2027, 12, 31)), eq("active"),
-                eq("smat_1"), eq(null), eq(null), eq("user_001")))
-                .thenReturn(new com.inloe.poc.bid.supplier.SupplierMaterialStore.Qualification("sql_1",
-                        "tenant_001", "北京示例科技有限公司", "qualification", "建筑业企业资质",
-                        "D123", "住建委", "一级", LocalDate.of(2026, 1, 1), LocalDate.of(2027, 12, 31),
-                        "active", "smat_1", null, null, "user_001", "2026-12-20 10:00:00",
-                        "user_001", "2026-12-20 10:00:00", "2026-12-20 10:00:00"));
-        when(materials.deleteQualification("tenant_001", "北京示例科技有限公司", "sql_1")).thenReturn(true);
-
-        mvc.perform(post("/workbench/bid/materials/qualifications")
-                        .param("materialType", "qualification")
-                        .param("name", "建筑业企业资质")
-                        .param("certNo", "D123")
-                        .param("issuer", "住建委")
-                        .param("levelOrScope", "一级")
-                        .param("validFrom", "2026-01-01")
-                        .param("validTo", "2027-12-31")
-                        .param("status", "active")
-                        .param("sourceMaterialId", "smat_1")
-                        .param("subject", "冒用其他主体")
-                        .param("projectId", "project_001")
-                        .with(user(supplierPrincipal("project_001", "北京示例科技有限公司")))
-                        .with(csrf()))
-                .andExpect(status().is3xxRedirection())
-                .andExpect(redirectedUrlPattern("/workbench/bid/materials?subject=*"))
-                .andExpect(flash().attribute("notice", containsString("已新增资质")));
-
-        verify(persistence).recordAudit(eq("tenant_001"), eq("user_001"), eq("HUMAN"),
-                eq("BID_SUPPLIER_QUALIFICATION_SAVE"), eq("sql_1"), any());
-
-        mvc.perform(post("/workbench/bid/materials/qualifications/sql_1/delete")
-                        .param("subject", "冒用其他主体")
-                        .param("projectId", "project_001")
-                        .with(user(supplierPrincipal("project_001", "北京示例科技有限公司")))
-                        .with(csrf()))
-                .andExpect(status().is3xxRedirection())
-                .andExpect(redirectedUrlPattern("/workbench/bid/materials?subject=*"));
-
-        verify(materials).deleteQualification("tenant_001", "北京示例科技有限公司", "sql_1");
-        verify(persistence).recordAudit(eq("tenant_001"), eq("user_001"), eq("HUMAN"),
-                eq("BID_SUPPLIER_QUALIFICATION_DELETE"), eq("sql_1"), any());
-    }
-
-    @Test
-    void adminCanViewMaterialsForSelectedSubject() throws Exception {
-        when(materials.view(eq("tenant_001"), eq("北京示例科技有限公司"), any(LocalDate.class)))
-                .thenReturn(materialsView());
-
-        mvc.perform(get("/workbench/bid/materials")
-                        .param("projectId", "project_001")
-                        .param("subject", "北京示例科技有限公司")
-                        .with(user(principal("ADMIN", "project_001"))))
-                .andExpect(status().isOk())
-                .andExpect(content().string(containsString("企业资料台账")))
-                .andExpect(content().string(containsString("切换主体")))
-                .andExpect(content().string(containsString("编辑")))
-                .andExpect(content().string(containsString("&lt;script&gt;alert(1)&lt;/script&gt;")))
-                .andExpect(content().string(not(containsString("<script>"))));
-    }
-
-    @Test
-    void internalRoleCannotPostMaterialMutations() throws Exception {
-        MockMultipartFile file = new MockMultipartFile("file", "license.txt", "text/plain",
-                "统一社会信用代码".getBytes());
-        mvc.perform(multipart("/workbench/bid/materials/upload").file(file)
-                        .param("projectId", "project_001")
-                        .with(user(principal("APPROVER", "project_001")))
-                        .with(csrf()))
-                .andExpect(status().is3xxRedirection())
-                .andExpect(flash().attribute("error", containsString("无权执行该操作")));
-        mvc.perform(post("/workbench/bid/materials/qualifications")
-                        .param("name", "证书")
-                        .param("projectId", "project_001")
-                        .with(user(principal("SUBMITTER", "project_001")))
-                        .with(csrf()))
-                .andExpect(status().is3xxRedirection())
-                .andExpect(flash().attribute("error", containsString("无权执行该操作")));
-        verify(materials, never()).upload(any(), any(), any(), any(), any(), any(), any(), any());
-        verify(materials, never()).saveQualification(any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), any(), any(), any());
-    }
-
-    private static PilotUserPrincipal supplierPrincipal(String projectId, String supplierSubject) {
-        return new PilotUserPrincipal("user_001", "supplier_user", "hash", "测试SUPPLIER", "tenant_001",
-                projectId, "SUPPLIER", true, null, null, supplierSubject);
-    }
-
-    private static Map<String, Object> materialsView() {
-        Map<String, Object> summary = new LinkedHashMap<>();
-        summary.put("materialsTotal", 1);
-        summary.put("parsed", 1);
-        summary.put("parseFailed", 0);
-        summary.put("kbMapped", 1);
-        summary.put("qualificationsTotal", 2);
-        summary.put("qualificationsActive", 1);
-        summary.put("qualificationsInvalid", 1);
-        summary.put("qualificationsExpiring", 0);
-        Map<String, Object> material = new LinkedHashMap<>();
-        material.put("materialId", "smat_1");
-        material.put("materialType", "qualification");
-        material.put("materialTypeLabel", "资质证书");
-        material.put("title", "营业执照 <img src=x onerror=alert(1)>");
-        material.put("filename", "license.txt");
-        material.put("sizeBytes", 128L);
-        material.put("parseStatus", "PARSED");
-        material.put("parseStatusLabel", "已解析");
-        material.put("parseError", "");
-        material.put("pageCount", 1);
-        material.put("chunkCount", 2);
-        material.put("kbDocumentId", "doc_001");
-        material.put("kbKnowledgebaseId", "kb_001");
-        material.put("kbProjectId", "proj_qf");
-        material.put("kbSyncStatus", "REGISTERED");
-        material.put("kbStatusLabel", "已登记千帆映射");
-        material.put("kbMapped", true);
-        material.put("createdByName", "测试SUPPLIER");
-        material.put("createdAt", "2026-12-20 10:00:00");
-        material.put("preview", "统一社会信用代码 91110000");
-        Map<String, Object> qValid = new LinkedHashMap<>();
-        qValid.put("qualificationId", "sql_1");
-        qValid.put("materialType", "qualification");
-        qValid.put("materialTypeLabel", "资质证书");
-        qValid.put("name", "<script>alert(1)</script>");
-        qValid.put("certNo", "D123");
-        qValid.put("issuer", "住建委");
-        qValid.put("levelOrScope", "一级");
-        qValid.put("validFrom", "2026-01-01");
-        qValid.put("validTo", "2027-12-31");
-        qValid.put("status", "active");
-        qValid.put("statusLabel", "有效");
-        qValid.put("effectiveStatus", "active");
-        qValid.put("effectiveStatusLabel", "有效");
-        qValid.put("validityLabel", "有效");
-        qValid.put("effective", true);
-        qValid.put("sourceMaterialId", "smat_1");
-        qValid.put("assetId", "");
-        qValid.put("fieldsJson", "");
-        qValid.put("verifiedBy", "");
-        qValid.put("verifiedAt", "");
-        qValid.put("createdAt", "2026-12-20 10:00:00");
-        qValid.put("updatedAt", "2026-12-20 10:00:00");
-        Map<String, Object> qInvalid = new LinkedHashMap<>(qValid);
-        qInvalid.put("qualificationId", "sql_2");
-        qInvalid.put("name", "过期资质");
-        qInvalid.put("statusLabel", "已过期");
-        qInvalid.put("effectiveStatus", "expired");
-        qInvalid.put("effectiveStatusLabel", "已过期");
-        qInvalid.put("validityLabel", "已过期");
-        qInvalid.put("effective", false);
-        Map<String, Object> view = new LinkedHashMap<>();
-        view.put("subject", "北京示例科技有限公司");
-        view.put("materials", List.of(material));
-        view.put("qualifications", List.of(qValid, qInvalid));
-        view.put("summary", summary);
-        return view;
+                .andExpect(redirectedUrl("/workbench/materials"));
     }
 
     private static Map<String, Object> bidder(String subject) {

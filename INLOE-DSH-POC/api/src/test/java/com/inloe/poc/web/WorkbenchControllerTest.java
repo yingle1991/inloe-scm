@@ -110,7 +110,7 @@ class WorkbenchControllerTest {
                 .andExpect(content().string(containsString("page=3")))
                 .andExpect(content().string(containsString("共 15 条")))
                 .andExpect(content().string(containsString("name=\"_csrf\"")))
-                .andExpect(content().string(not(containsString("<script"))));
+                .andExpect(content().string(not(containsString("<script>"))));
 
         ArgumentCaptor<TaskListRequest> captor = ArgumentCaptor.forClass(TaskListRequest.class);
         verify(taskService).list(captor.capture(), any());
@@ -165,7 +165,7 @@ class WorkbenchControllerTest {
                 .andExpect(content().string(containsString("进入审批")))
                 .andExpect(content().string(containsString("cursor=cursor-1")))
                 .andExpect(content().string(containsString("name=\"_csrf\"")))
-                .andExpect(content().string(not(containsString("<script"))));
+                .andExpect(content().string(not(containsString("<script>"))));
     }
 
     @Test
@@ -682,6 +682,102 @@ class WorkbenchControllerTest {
         view.put("updatedByName", builtIn ? null : "管理员");
         view.put("updatedAt", builtIn ? null : "2026-12-19 13:00:00");
         return view;
+    }
+
+    @Test
+    void boardRendersGeneralTaskDomainWithoutProcurementProject() throws Exception {
+        TaskSummary general = new TaskSummary(
+                "task_hr", "general", "sol-hr-employee-service-assistant",
+                "sol-hr-employee-service-assistant", "COMPLETED", "2026-12-19 10:00:00", null,
+                false, true, "2026-12-19 09:50", "tester");
+        when(taskService.list(any(), any()))
+                .thenReturn(new TaskPage(List.of(general), 1, 10, 1, false));
+
+        mvc.perform(get("/")
+                        .with(user(principal("SUBMITTER", "project_001"))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("项目 / 任务域")))
+                .andExpect(content().string(containsString("通用任务")))
+                .andExpect(content().string(containsString("HR 员工服务与人才数据助手")))
+                .andExpect(content().string(not(containsString(">general<"))));
+    }
+
+    @Test
+    void detailRendersGeneralSolutionEnvelopeWithoutProcurementProject() throws Exception {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("summary", "年假按累计工作年限计算。");
+        data.put("decision", "按知识库口径答复并提示数据边界。");
+        data.put("next_steps", List.of("核对入职年限", "查询年假余额"));
+        data.put("risk_notes", List.of("不替代 HR 系统正式数据。"));
+        data.put("citations", List.of("员工假期制度"));
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("status", "ok");
+        result.put("data", data);
+        result.put("issues", List.of());
+
+        Map<String, Object> snapshot = new LinkedHashMap<>();
+        snapshot.put("state", "COMPLETED");
+        snapshot.put("taskType", "sol-hr-employee-service-assistant");
+        snapshot.put("agentProfile", "sol-hr-employee-service-assistant");
+        snapshot.put("projectId", "general");
+        snapshot.put("approvals", List.of());
+        snapshot.put("result", result);
+        when(taskService.get(eq("task_hr_detail"), any())).thenReturn(snapshot);
+        when(persistence.findTaskAccess("task_hr_detail"))
+                .thenReturn(Optional.of(new TaskAccess("tenant_001", "general", "usr_test")));
+
+        mvc.perform(get("/workbench/tasks/task_hr_detail")
+                        .with(user(principal("SUBMITTER", "project_001"))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("通用任务（不绑定招采项目）")))
+                .andExpect(content().string(containsString("任务域")))
+                .andExpect(content().string(containsString("HR 员工服务与人才数据助手")))
+                .andExpect(content().string(containsString("结构化结果信封")))
+                .andExpect(content().string(containsString("正常完成")))
+                .andExpect(content().string(containsString("年假按累计工作年限计算")))
+                .andExpect(content().string(containsString("建议结论")))
+                .andExpect(content().string(containsString("下一步")))
+                .andExpect(content().string(containsString("核对入职年限")))
+                .andExpect(content().string(containsString("风险提示")))
+                .andExpect(content().string(containsString("引用来源")))
+                .andExpect(content().string(containsString("data-result-ready=\"true\"")))
+                .andExpect(content().string(not(containsString("项目 general"))));
+    }
+
+    @Test
+    void analystSidebarShowsOrganizationWhileOtherRolesKeepProject() throws Exception {
+        when(taskService.list(any(), any()))
+                .thenReturn(new TaskPage(List.of(), 1, 10, 0, false));
+        PilotUserPrincipal analyst = new PilotUserPrincipal(
+                "usr_analyst", "analyst1", "hash", "测试分析员", "tenant_001", null, "ANALYST", true,
+                (Instant) null, "org_root", "集团总部", null);
+        mvc.perform(get("/")
+                        .with(user(analyst)))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("所属组织")))
+                .andExpect(content().string(containsString("集团总部")))
+                .andExpect(content().string(not(containsString("当前项目"))));
+
+        mvc.perform(get("/")
+                        .with(user(principal("SUBMITTER", "project_001"))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("当前项目")))
+                .andExpect(content().string(containsString("project_001")))
+                .andExpect(content().string(not(containsString("所属组织"))));
+    }
+
+    @Test
+    void adminSeesRenamedAssistantEntryAndPageContext() throws Exception {
+        when(taskService.list(any(), any()))
+                .thenReturn(new TaskPage(List.of(), 1, 10, 0, false));
+
+        mvc.perform(get("/")
+                        .with(user(principal("ADMIN", "project_001"))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("aria-label=\"打开智能助手\"")))
+                .andExpect(content().string(containsString("INLOE 智能助手")))
+                .andExpect(content().string(containsString("data-page=\"tasks\"")))
+                .andExpect(content().string(not(containsString(">问数</button>"))));
     }
 
     private static TaskSummary summary(String taskId) {

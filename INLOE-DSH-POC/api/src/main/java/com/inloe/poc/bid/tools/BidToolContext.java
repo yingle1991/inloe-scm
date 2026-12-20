@@ -7,17 +7,22 @@ import java.util.List;
  * kbScopeIds 非空表示任务绑定指定知识库（仅允许访问这些知识库）。
  */
 public record BidToolContext(String tenantId, String orgId, String projectId, String taskId, String role,
-        List<String> kbScopeIds) {
+        List<String> kbScopeIds, String userId) {
 
     public BidToolContext {
         kbScopeIds = kbScopeIds == null ? List.of() : List.copyOf(kbScopeIds);
     }
 
+    public BidToolContext(String tenantId, String orgId, String projectId, String taskId, String role,
+            List<String> kbScopeIds) {
+        this(tenantId, orgId, projectId, taskId, role, kbScopeIds, null);
+    }
+
     public BidToolContext(String tenantId, String orgId, String projectId, String taskId, String role) {
-        this(tenantId, orgId, projectId, taskId, role, List.of());
+        this(tenantId, orgId, projectId, taskId, role, List.of(), null);
     }
 
     public BidToolContext(String tenantId, String projectId, String taskId, String role) {
-        this(tenantId, null, projectId, taskId, role, List.of());
+        this(tenantId, null, projectId, taskId, role, List.of(), null);
     }
 }

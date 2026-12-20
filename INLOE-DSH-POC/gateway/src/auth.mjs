@@ -31,6 +31,13 @@ export const PROJECT_ACL = new Map([
   ['tenant_002', new Set(['project_101'])],
 ]);
 
+/** 任务域：standard/bbmg 属于招采域并绑定项目；sol-* 行业方案属于通用域，不绑定招采项目。 */
+export const TASK_DOMAINS = Object.freeze({
+  PROCUREMENT: 'procurement',
+  GENERAL: 'general',
+});
+export const GENERAL_PROJECT_ID = 'general';
+
 export const DEFAULT_TOOL_ALLOWLIST = [...LEGACY_TOOL_ALLOWLIST];
 
 export const AGENT_PROFILES = [
@@ -74,6 +81,24 @@ export function assertProject(tenantId, projectId) {
   return true;
 }
 
+export function profileDomain(agentProfile) {
+  return isSolutionProfile(agentProfile) ? TASK_DOMAINS.GENERAL : TASK_DOMAINS.PROCUREMENT;
+}
+
+export function isGeneralProfile(agentProfile) {
+  return profileDomain(agentProfile) === TASK_DOMAINS.GENERAL;
+}
+
+/**
+ * 通用域任务不校验招采项目 ACL，并统一落到内部哨兵项目 `general`；
+ * 招采域任务仍严格校验 tenantId/projectId 的 PROJECT_ACL。
+ */
+export function resolveTaskProject(tenantId, projectId, agentProfile) {
+  if (isGeneralProfile(agentProfile)) return GENERAL_PROJECT_ID;
+  assertProject(tenantId, projectId);
+  return projectId;
+}
+
 /**
  * 已注册数字员工能力目录（供内部调用方/插件复用，不重复维护一份能力清单）。
  * BBMG 九个数字员工带 taskType / schemaVersion / promptVersion；标准员工带白名单。
@@ -87,6 +112,7 @@ export function listAgentProfiles() {
     const base = {
       agentProfile,
       family: bbmg ? 'bbmg' : solution ? 'solution' : 'standard',
+      domain: profileDomain(agentProfile),
       toolAllowlist: [...(PROFILE_TOOL_ALLOWLIST[agentProfile] ?? [])],
       taskType: bbmg || solution ? agentProfile : null,
       label: bbmg?.label ?? solution?.label ?? ask?.label ?? null,

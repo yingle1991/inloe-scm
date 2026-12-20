@@ -6,6 +6,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -31,7 +32,7 @@ public class AskConversationRepository {
 
     private static final String MESSAGE_COLUMNS = """
             message_id, conversation_id, role, content, status, task_id, client_request_id,
-            citations, data_meta, used_tools, limits_json, error_code, created_at
+            citations, data_meta, used_tools, limits_json, actions_json, error_code, created_at
             """;
 
     private final JdbcTemplate jdbc;
@@ -61,6 +62,9 @@ public class AskConversationRepository {
         }
     }
 
+    public record CapabilityTrace(List<String> usedTools, List<String> citationKinds) {
+    }
+
     public record Message(
             String messageId,
             String conversationId,
@@ -73,8 +77,17 @@ public class AskConversationRepository {
             List<Map<String, Object>> dataMeta,
             List<String> usedTools,
             List<String> limits,
+            List<Map<String, Object>> actions,
             String errorCode,
             Instant createdAt) {
+
+        public Message(String messageId, String conversationId, String role, String content,
+                String status, String taskId, String clientRequestId,
+                List<Map<String, Object>> citations, List<Map<String, Object>> dataMeta,
+                List<String> usedTools, List<String> limits, String errorCode, Instant createdAt) {
+            this(messageId, conversationId, role, content, status, taskId, clientRequestId,
+                    citations, dataMeta, usedTools, limits, List.of(), errorCode, createdAt);
+        }
     }
 
     public void insertConversation(String conversationId, String tenantId, String projectId,
@@ -116,6 +129,31 @@ public class AskConversationRepository {
                 (rs, rowNum) -> mapConversation(rs), tenantId, userId, limit);
     }
 
+    /** 一次查询汇总当前用户全部活跃会话的已用工具与引用类型，用于派生跨会话能力标签。 */
+    public Map<String, List<CapabilityTrace>> conversationCapabilities(String tenantId, String userId) {
+        Map<String, List<CapabilityTrace>> traces = new LinkedHashMap<>();
+        jdbc.query("""
+                SELECT m.conversation_id, m.used_tools, m.citations
+                  FROM ask_message m
+                  JOIN ask_conversation c ON c.conversation_id = m.conversation_id
+                 WHERE c.tenant_id = ? AND c.user_id = ? AND c.status = 'ACTIVE'
+                   AND m.role = 'assistant' AND m.status = 'DONE'
+                 ORDER BY m.created_at ASC
+                """, rs -> {
+            List<String> tools = readStrings(rs.getString("used_tools"));
+            List<String> kinds = new ArrayList<>();
+            for (Map<String, Object> citation : readMaps(rs.getString("citations"))) {
+                Object kind = citation.get("kind");
+                if (kind != null && !String.valueOf(kind).isBlank()) {
+                    kinds.add(String.valueOf(kind));
+                }
+            }
+            traces.computeIfAbsent(rs.getString("conversation_id"), key -> new ArrayList<>())
+                    .add(new CapabilityTrace(tools, kinds));
+        }, tenantId, userId);
+        return traces;
+    }
+
     public int softDelete(String tenantId, String userId, String conversationId) {
         return jdbc.update(
                 "UPDATE ask_conversation SET status = 'DELETED'"
@@ -137,13 +175,14 @@ public class AskConversationRepository {
         jdbc.update("""
                 INSERT INTO ask_message
                   (message_id, conversation_id, tenant_id, user_id, role, content, status, task_id,
-                   client_request_id, citations, data_meta, used_tools, limits_json, error_code, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   client_request_id, citations, data_meta, used_tools, limits_json, actions_json,
+                   error_code, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 message.messageId(), message.conversationId(), tenantId, userId, message.role(),
                 message.content(), message.status(), message.taskId(), clientRequestId,
                 json(message.citations()), json(message.dataMeta()), json(message.usedTools()),
-                json(message.limits()), message.errorCode(),
+                json(message.limits()), json(message.actions()), message.errorCode(),
                 Timestamp.from(message.createdAt()), Timestamp.from(message.createdAt()));
     }
 
@@ -198,14 +237,22 @@ public class AskConversationRepository {
     /** 只允许 RUNNING → 终态一次；返回 0 表示已被其他轮询收口。 */
     public int completeAssistant(String messageId, String content, String status,
             List<Map<String, Object>> citations, List<Map<String, Object>> dataMeta,
-            List<String> usedTools, List<String> limits, String errorCode) {
+            List<String> usedTools, List<String> limits, List<Map<String, Object>> actions,
+            String errorCode) {
         return jdbc.update("""
                 UPDATE ask_message
                    SET content = ?, status = ?, citations = ?, data_meta = ?, used_tools = ?,
-                       limits_json = ?, error_code = ?
+                       limits_json = ?, actions_json = ?, error_code = ?
                  WHERE message_id = ? AND status = 'RUNNING'
                 """, content, status, json(citations), json(dataMeta), json(usedTools),
-                json(limits), errorCode, messageId);
+                json(limits), json(actions), errorCode, messageId);
+    }
+
+    public int completeAssistant(String messageId, String content, String status,
+            List<Map<String, Object>> citations, List<Map<String, Object>> dataMeta,
+            List<String> usedTools, List<String> limits, String errorCode) {
+        return completeAssistant(messageId, content, status, citations, dataMeta, usedTools,
+                limits, List.of(), errorCode);
     }
 
     public int failAssistant(String messageId, String errorCode, List<String> limits) {
@@ -242,6 +289,7 @@ public class AskConversationRepository {
                 readMaps(rs.getString("data_meta")),
                 readStrings(rs.getString("used_tools")),
                 readStrings(rs.getString("limits_json")),
+                readMaps(rs.getString("actions_json")),
                 rs.getString("error_code"),
                 instant(rs.getTimestamp("created_at")));
     }

@@ -230,4 +230,5 @@ kubectl -n inloe exec deploy/minio -- sh -c '
    curl -s http://127.0.0.1:18730/health
    curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18731/admin/
    ```
-   数据口 `/mcp` 需要 `Authorization: Bearer <data-mcp-token>`；从 `inloe-api` Pod 内可直接验证 `http://zc-mcp-gateway:8710/health` 与 MCP `tools/list` 返回 5 个工具。
+   - 管理控制台：`inloe-web` nginx 已把 `/admin/` 同源反代到 `zc-mcp-gateway:8711`，POC 环境打开 `http://127.0.0.1:18082/admin/` 即可访问（登录密码来自 `zc-mcp-gateway-secrets/admin.json`，修改用 `python -m zc_gateway.cli adminpass set`）；也可保留独立端口 `18731` 访问。
+   - 数据口 `/mcp` 需要 `Authorization: Bearer <data-mcp-token>`；从 `inloe-api` Pod 内可直接验证 `http://zc-mcp-gateway:8710/health` 与 MCP `tools/list` 返回 5 个工具。

@@ -58,6 +58,12 @@ public class TaskController {
                 .body(Map.of("error", Map.of("code", "BAD_REQUEST", "message", e.getMessage())));
     }
 
+    @ExceptionHandler(TaskDomains.InvalidTaskRequestException.class)
+    public ResponseEntity<Map<String, Object>> invalidTask(TaskDomains.InvalidTaskRequestException e) {
+        return ResponseEntity.badRequest()
+                .body(Map.of("error", Map.of("code", "BAD_REQUEST", "message", e.getMessage())));
+    }
+
     @ExceptionHandler(TaskNotFoundException.class)
     public ResponseEntity<Map<String, Object>> notFound(TaskNotFoundException e) {
         return ResponseEntity.status(404)

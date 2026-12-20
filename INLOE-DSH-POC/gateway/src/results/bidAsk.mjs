@@ -3,6 +3,8 @@
  * 模型只输出一个 JSON 对象；容忍代码围栏与前后缀文本，超长/未知字段一律收敛，
  * 保证网关落库的 bid-ask 结果有稳定形状供 Java 会话层渲染。
  */
+import { normalizeBidAskActions } from './bidAskActions.mjs'
+
 export const SCHEMA_VERSION = 'bid-ask/1.0'
 
 const CITATION_KINDS = new Set(['clause', 'finding', 'document', 'data', 'knowledge'])
@@ -109,6 +111,7 @@ export function normalizeBidAskResult(raw, { task } = {}) {
     dataMeta,
     usedTools,
     limits,
+    actions: normalizeBidAskActions(src.actions),
   }
   if (!answer && limits.length === 0) {
     limits.push('模型未返回可读答案，请重试或换个问法')

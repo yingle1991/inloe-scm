@@ -35,7 +35,7 @@ test('知识库工具目录：2 个 T1 只读，纳入问数与域编排白名�
     assert.ok(BID_ASK_ALLOWLIST.includes(name));
     assert.ok(BID_REVIEW_ALLOWLIST.includes(name));
   }
-  assert.equal(BID_ASK_ALLOWLIST.length, 17);
+  assert.equal(BID_ASK_ALLOWLIST.length, 27);
   assert.equal(BID_REVIEW_ALLOWLIST.length, 18);
   assert.deepEqual([...LEDGER_ALLOWLIST], ['inloe_ledger_query']);
   assert.equal(INLOE_TOOL_LEVELS.inloe_ledger_query, 'T1');

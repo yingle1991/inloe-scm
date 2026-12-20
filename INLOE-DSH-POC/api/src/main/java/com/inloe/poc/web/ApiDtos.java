@@ -21,7 +21,7 @@ public final class ApiDtos {
 
     public record CreateTaskRequest(
             @NotBlank @Size(max = 26) String tenantId,
-            @NotBlank @Size(max = 26) String projectId,
+            @Size(max = 26) String projectId,
             @NotBlank @Size(max = 48) String taskType,
             @NotBlank @Size(max = 64) String agentProfile,
             @NotBlank @Size(max = 64) String clientRequestId,
@@ -32,12 +32,24 @@ public final class ApiDtos {
                 @Size(max = 64) List<String> fileIds,
                 @Size(max = 20000) String requirements,
                 @Size(max = 64) String documentId,
-                @Size(max = 16) List<@Valid HistoryTurn> history) {
+                @Size(max = 16) List<@Valid HistoryTurn> history,
+                @Valid PageContext pageContext) {
+
+            public Input(List<String> fileIds, String requirements, String documentId,
+                    List<HistoryTurn> history) {
+                this(fileIds, requirements, documentId, history, null);
+            }
 
             /** 问数多轮上下文：只作模型参考，服务端已裁剪长度与轮数。 */
             public record HistoryTurn(
                     @NotBlank @Pattern(regexp = "user|assistant") String role,
                     @NotBlank @Size(max = 4000) String content) {
+            }
+
+            /** 当前页面上下文：key/label 只取服务端页面白名单，客户端文本不进入提示词。 */
+            public record PageContext(
+                    @Size(max = 32) String key,
+                    @Size(max = 32) String label) {
             }
         }
 

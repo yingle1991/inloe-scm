@@ -25,13 +25,28 @@ public class AuthRepository {
     public Optional<PilotUserPrincipal> findByUsername(String username) {
         List<PilotUserPrincipal> users = jdbc.query(
                 """
-                SELECT user_id, username, password_hash, display_name, tenant_id, project_id,
-                       org_id, role, status, locked_until, supplier_subject
-                FROM sys_user
-                WHERE username = ?
+                SELECT u.user_id, u.username, u.password_hash, u.display_name, u.tenant_id, u.project_id,
+                       u.org_id, o.name AS org_name, u.role, u.status, u.locked_until, u.supplier_subject
+                FROM sys_user u
+                LEFT JOIN sys_org o ON o.org_id = u.org_id
+                WHERE u.username = ?
                 """,
                 (rs, rowNum) -> mapUser(rs),
                 username);
+        return users.stream().findFirst();
+    }
+
+    public Optional<PilotUserPrincipal> findById(String tenantId, String userId) {
+        List<PilotUserPrincipal> users = jdbc.query(
+                """
+                SELECT u.user_id, u.username, u.password_hash, u.display_name, u.tenant_id, u.project_id,
+                       u.org_id, o.name AS org_name, u.role, u.status, u.locked_until, u.supplier_subject
+                FROM sys_user u
+                LEFT JOIN sys_org o ON o.org_id = u.org_id
+                WHERE u.tenant_id = ? AND u.user_id = ?
+                """,
+                (rs, rowNum) -> mapUser(rs),
+                tenantId, userId);
         return users.stream().findFirst();
     }
 
@@ -222,6 +237,7 @@ public class AuthRepository {
                 "ACTIVE".equalsIgnoreCase(rs.getString("status")),
                 lockedUntil == null ? null : lockedUntil.toInstant(),
                 rs.getString("org_id"),
+                rs.getString("org_name"),
                 rs.getString("supplier_subject"));
     }
 

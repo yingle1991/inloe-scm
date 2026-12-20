@@ -74,7 +74,7 @@ test('Skill 包导出/导入、版本历史与恢复、使用观测', async (t) 
   assert.equal(exported.json.version, '1.0');
   assert.equal(exported.json.agentProfile, 'bid-ask');
   assert.equal(exported.json.templateId, 'bid-ask');
-  assert.equal(exported.json.skills.length, 5);
+  assert.equal(exported.json.skills.length, 8);
   assert.ok(exported.json.skills[0].instructions.includes('inloe_kb_query'));
   assert.equal(exported.json.skills[0].builtin, true);
 
@@ -150,7 +150,7 @@ test('Skill 包导出/导入、版本历史与恢复、使用观测', async (t) 
   assert.equal(restored.json.restoredFrom, updateVersionId);
   assert.equal(restored.json.version.action, 'restore');
   assert.equal(restored.json.version.sourceVersionId, updateVersionId);
-  assert.equal(restored.json.skills.length, 5);
+  assert.equal(restored.json.skills.length, 8);
   assert.equal(
     restored.json.skills.find((skill) => skill.skillId === 'qianfan-kb-rag').name,
     '千帆知识库检索（版本一）',
@@ -179,8 +179,8 @@ test('Skill 包导出/导入、版本历史与恢复、使用观测', async (t) 
   });
   assert.equal(dryRun.status, 200, dryRun.text);
   assert.equal(dryRun.json.dryRun, true);
-  assert.deepEqual(dryRun.json.summary, { total: 6, created: 1, updated: 1, unchanged: 4 });
-  assert.equal(dryRun.json.skills.length, 5, 'dryRun 不应写入');
+  assert.deepEqual(dryRun.json.summary, { total: 9, created: 1, updated: 1, unchanged: 7 });
+  assert.equal(dryRun.json.skills.length, 8, 'dryRun 不应写入');
   assert.equal(dryRun.json.version, null);
 
   const imported = await request({
@@ -193,7 +193,7 @@ test('Skill 包导出/导入、版本历史与恢复、使用观测', async (t) 
   assert.equal(imported.status, 200, imported.text);
   assert.equal(imported.json.summary.created, 1);
   assert.equal(imported.json.summary.updated, 1);
-  assert.equal(imported.json.skills.length, 6);
+  assert.equal(imported.json.skills.length, 9);
   assert.equal(imported.json.version.action, 'import');
   assert.equal(
     imported.json.skills.find((skill) => skill.skillId === 'qianfan-kb-rag').name,

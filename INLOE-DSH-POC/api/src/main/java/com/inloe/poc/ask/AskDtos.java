@@ -1,6 +1,7 @@
 package com.inloe.poc.ask;
 
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.util.List;
 import java.util.Map;
@@ -18,7 +19,8 @@ public final class AskDtos {
 
     public record AskQuestion(
             @NotBlank @Size(max = 2000) String question,
-            @Size(max = 64) String clientRequestId) {
+            @Size(max = 64) String clientRequestId,
+            @Size(max = 32) @Pattern(regexp = "[a-z0-9-]*") String page) {
     }
 
     public record ConversationView(
@@ -26,7 +28,22 @@ public final class AskDtos {
             String title,
             String lastMessageAt,
             String createdAt,
-            int messageCount) {
+            int messageCount,
+            List<String> capabilities) {
+
+        public ConversationView(String conversationId, String title, String lastMessageAt,
+                String createdAt, int messageCount) {
+            this(conversationId, title, lastMessageAt, createdAt, messageCount, List.of());
+        }
+    }
+
+    /** 智能助手当前页面上下文与按角色裁剪的推荐问题/能力标签。 */
+    public record AskContextView(
+            String page,
+            String label,
+            String scope,
+            List<String> suggestions,
+            List<String> capabilities) {
     }
 
     public record MessageView(
@@ -39,6 +56,7 @@ public final class AskDtos {
             List<Map<String, Object>> dataMeta,
             List<String> usedTools,
             List<String> limits,
+            List<Map<String, Object>> actions,
             String errorCode,
             String createdAt) {
     }

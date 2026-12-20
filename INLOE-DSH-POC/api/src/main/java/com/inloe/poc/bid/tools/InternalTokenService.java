@@ -62,6 +62,11 @@ public class InternalTokenService {
 
     public String mint(String tenantId, String orgId, String projectId, String taskId, String role,
             List<String> kbScopeIds, Duration ttl) {
+        return mint(tenantId, orgId, projectId, taskId, role, null, kbScopeIds, ttl);
+    }
+
+    public String mint(String tenantId, String orgId, String projectId, String taskId, String role,
+            String userId, List<String> kbScopeIds, Duration ttl) {
         if (tenantId == null || tenantId.isBlank()) {
             throw new IllegalArgumentException("tenantId 不能为空");
         }
@@ -74,6 +79,9 @@ public class InternalTokenService {
             payload.put("projectId", projectId);
         }
         payload.put("taskId", taskId == null ? "" : taskId);
+        if (userId != null && !userId.isBlank()) {
+            payload.put("userId", userId);
+        }
         payload.put("role", role == null ? "viewer" : role);
         List<String> scope = normalizeScope(kbScopeIds);
         if (!scope.isEmpty()) {
@@ -137,7 +145,8 @@ public class InternalTokenService {
                 payload.path("taskId").asText(""),
                 payload.path("role").asText("viewer"),
                 exp,
-                kbScopeIds);
+                kbScopeIds,
+                payload.path("userId").isMissingNode() ? null : payload.path("userId").asText(null));
     }
 
     private static List<String> normalizeScope(List<String> raw) {
@@ -164,15 +173,20 @@ public class InternalTokenService {
     }
 
     public record Claims(String tenantId, String orgId, String projectId, String taskId, String role,
-            long exp, List<String> kbScopeIds) {
+            long exp, List<String> kbScopeIds, String userId) {
 
         public Claims {
             kbScopeIds = kbScopeIds == null ? List.of() : List.copyOf(kbScopeIds);
         }
 
         public Claims(String tenantId, String orgId, String projectId, String taskId, String role,
+                long exp, List<String> kbScopeIds) {
+            this(tenantId, orgId, projectId, taskId, role, exp, kbScopeIds, null);
+        }
+
+        public Claims(String tenantId, String orgId, String projectId, String taskId, String role,
                 long exp) {
-            this(tenantId, orgId, projectId, taskId, role, exp, List.of());
+            this(tenantId, orgId, projectId, taskId, role, exp, List.of(), null);
         }
     }
 }

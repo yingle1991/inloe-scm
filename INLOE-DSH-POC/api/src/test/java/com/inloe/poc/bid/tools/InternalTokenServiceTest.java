@@ -81,6 +81,17 @@ class InternalTokenServiceTest {
     }
 
     @Test
+    void mintsAndVerifiesOptionalUserId() {
+        String token = service.mint("tenant_001", null, "project_001", "task_ask", "viewer",
+                "usr_supplier", null, Duration.ofMinutes(5));
+
+        InternalTokenService.Claims claims = service.verify(token);
+
+        assertThat(claims.userId()).isEqualTo("usr_supplier");
+        assertThat(claims.role()).isEqualTo("viewer");
+    }
+
+    @Test
     void unscopedTokenHasEmptyKbScopeIds() {
         String token = service.mint("tenant_001", "project_001", "task_001", "analyst", Duration.ofMinutes(5));
 

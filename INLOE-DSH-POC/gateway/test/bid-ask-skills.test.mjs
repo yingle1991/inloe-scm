@@ -67,17 +67,17 @@ async function boot(t, tag) {
   return { sock, headers: jsonHeaders(TENANT) };
 }
 
-test('问数内置 Skills：5 个技能覆盖千帆/数仓/项目/视频/本体，自定义指令优先于默认值', async (t) => {
-  assert.equal(BID_ASK_SKILLS.length, 5);
+test('问数内置 Skills：8 个技能覆盖千帆/数仓/项目/视频/本体/企业资料/人资/任务', async (t) => {
+  assert.equal(BID_ASK_SKILLS.length, 8);
   assert.equal(bidAskSkillProfile().templateId, BID_ASK_TEMPLATE_ID);
   assert.equal(skillProfileFor('bid-ask').templateId, 'bid-ask');
   assert.equal(skillProfileFor('bid-analysis'), null);
   const publicProfile = bidAskPublicProfile();
   assert.ok(publicProfile.description.includes('招采'));
-  assert.equal(publicProfile.demoQuestions.length, 5);
+  assert.equal(publicProfile.demoQuestions.length, 8);
   assert.ok(publicProfile.demoQuestions.some((question) => question.includes('投标保证金')));
   assert.ok(publicProfile.demoQuestions.some((question) => question.includes('中标')));
-  assert.equal(publicProfile.skills.length, 5);
+  assert.equal(publicProfile.skills.length, 8);
   const dshNames = BID_ASK_SKILLS.map((skill) => skill.dshName);
   assert.deepEqual(dshNames, [
     'qianfan-kb-rag',
@@ -85,6 +85,9 @@ test('问数内置 Skills：5 个技能覆盖千帆/数仓/项目/视频/本体�
     'bid-project-evidence',
     'video-knowledge-search',
     'procurement-ontology-query',
+    'enterprise-materials-knowledge',
+    'hr-talent-insight',
+    'task-center-guide',
   ]);
   for (const skill of BID_ASK_SKILLS) {
     assert.ok(skill.skillId && skill.name && skill.description);
@@ -93,7 +96,7 @@ test('问数内置 Skills：5 个技能覆盖千帆/数仓/项目/视频/本体�
     assert.ok(!skill.instructions.includes('inloe_result_submit'));
   }
   const merged = mergeSolutionSkills(BID_ASK_SKILLS, []);
-  assert.equal(merged.length, 5);
+  assert.equal(merged.length, 8);
   assert.ok(merged.every((skill) => skill.builtin && !skill.customized && skill.enabled));
   assert.ok(merged[0].instructions.startsWith('# 千帆知识库检索'));
   assert.ok(merged.find((skill) => skill.dshName === 'procurement-data-warehouse').instructions.includes('MAX(tax_total)'));
@@ -111,11 +114,16 @@ test('问数内置 Skills：5 个技能覆盖千帆/数仓/项目/视频/本体�
     builtin: true,
   }]);
   const active = await renderSolutionSkillDir({ root, skills: disabled });
-  assert.equal(active.length, 4);
+  assert.equal(active.length, 7);
   const md = await readFile(path.join(root, 'qianfan-kb-rag', 'SKILL.md'), 'utf8');
   assert.match(md, /^---\nname: qianfan-kb-rag\ndescription: "/);
   assert.ok(md.includes('inloe_kb_query'));
   assert.ok(md.includes('kind=`knowledge`') || md.includes('knowledge'));
+  assert.ok(md.includes('页面入口与办理引导（知识库辅助 actions）'));
+  assert.ok(md.includes('白名单'));
+  const projectMd = await readFile(path.join(root, 'bid-project-evidence', 'SKILL.md'), 'utf8');
+  assert.ok(projectMd.includes('bid.documents.upload'));
+  assert.ok(projectMd.includes('actions'));
   await assert.rejects(readFile(path.join(root, 'video-knowledge-search', 'SKILL.md'), 'utf8'), { code: 'ENOENT' });
 });
 
@@ -172,7 +180,7 @@ test('问数 Skill 维护接口：内置可编辑/停用/恢复，自定义可�
   assert.equal(listed.json.agentProfile, 'bid-ask');
   assert.equal(listed.json.templateId, 'bid-ask');
   assert.equal(listed.json.label, '招采问数');
-  assert.equal(listed.json.skills.length, 5);
+  assert.equal(listed.json.skills.length, 8);
   assert.ok(listed.json.skills.every((skill) => skill.builtin && skill.enabled));
 
   const profiles = await request({ socketPath: sock, path: '/internal/agent/profiles', headers });
@@ -180,12 +188,12 @@ test('问数 Skill 维护接口：内置可编辑/停用/恢复，自定义可�
   assert.equal(ask.family, 'standard');
   assert.equal(ask.label, '招采问数');
   assert.equal(ask.templateId, 'bid-ask');
-  assert.equal(ask.promptVersion, 'bid-ask/v1');
+  assert.equal(ask.promptVersion, 'bid-ask/v2');
   assert.ok(ask.description.includes('招采'));
-  assert.equal(ask.demoQuestions.length, 5);
+  assert.equal(ask.demoQuestions.length, 8);
   assert.ok(ask.toolAllowlist.includes('inloe_ontology_query'));
-  assert.equal(ask.toolAllowlist.length, 17);
-  assert.equal(ask.skills.length, 5);
+  assert.equal(ask.toolAllowlist.length, 27);
+  assert.equal(ask.skills.length, 8);
   assert.equal(ask.skills[0].dshName, 'qianfan-kb-rag');
 
   const kbId = encodeURIComponent('qianfan-kb-rag');
@@ -252,11 +260,11 @@ test('问数 Skill 维护接口：内置可编辑/停用/恢复，自定义可�
   assert.equal(created.status, 201, created.text);
   assert.equal(created.json.skill.skillId, 'custom-bid-rule');
   assert.equal(created.json.skill.builtin, false);
-  assert.equal(created.json.skills.length, 6);
+  assert.equal(created.json.skills.length, 9);
 
   const afterProfiles = await request({ socketPath: sock, path: '/internal/agent/profiles', headers });
   const askAfter = afterProfiles.json.profiles.find((profile) => profile.agentProfile === 'bid-ask');
-  assert.equal(askAfter.skills.length, 6);
+  assert.equal(askAfter.skills.length, 9);
   assert.equal(askAfter.skills.find((skill) => skill.skillId === 'procurement-data-warehouse').enabled, false);
   assert.equal(askAfter.skills.find((skill) => skill.skillId === 'qianfan-kb-rag').name, '千帆知识库检索（维护版）');
   assert.ok(askAfter.skills.some((skill) => skill.dshName === 'custom-bid-rule'));
@@ -280,7 +288,7 @@ test('问数 Skill 维护接口：内置可编辑/停用/恢复，自定义可�
   });
   assert.equal(deleted.status, 200);
   assert.equal(deleted.json.deleted, true);
-  assert.equal(deleted.json.skills.length, 5);
+  assert.equal(deleted.json.skills.length, 8);
 
   const unknown = await request({
     socketPath: sock,

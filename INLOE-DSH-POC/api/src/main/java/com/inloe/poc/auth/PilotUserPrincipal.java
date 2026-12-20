@@ -21,20 +21,29 @@ public record PilotUserPrincipal(
         boolean enabled,
         Instant lockedUntil,
         String orgId,
+        String orgName,
         String supplierSubject) implements UserDetails {
+
+    /** 兼容旧装配点：未携带组织名称与供应商主体时由后续范围服务兜底。 */
+    public PilotUserPrincipal(String userId, String username, String passwordHash, String displayName,
+            String tenantId, String projectId, String role, boolean enabled, Instant lockedUntil,
+            String orgId, String supplierSubject) {
+        this(userId, username, passwordHash, displayName, tenantId, projectId, role, enabled, lockedUntil,
+                orgId, null, supplierSubject);
+    }
 
     /** 兼容旧装配点：未携带组织与供应商主体时由后续范围服务兜底。 */
     public PilotUserPrincipal(String userId, String username, String passwordHash, String displayName,
             String tenantId, String projectId, String role, boolean enabled, Instant lockedUntil) {
         this(userId, username, passwordHash, displayName, tenantId, projectId, role, enabled, lockedUntil,
-                null, null);
+                null, null, null);
     }
 
     /** 兼容旧装配点：未携带供应商主体。 */
     public PilotUserPrincipal(String userId, String username, String passwordHash, String displayName,
             String tenantId, String projectId, String role, boolean enabled, Instant lockedUntil, String orgId) {
         this(userId, username, passwordHash, displayName, tenantId, projectId, role, enabled, lockedUntil,
-                orgId, null);
+                orgId, null, null);
     }
 
     @Override

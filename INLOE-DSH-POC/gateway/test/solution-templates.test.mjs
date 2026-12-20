@@ -67,6 +67,7 @@ class SolutionRuntime {
   }
 
   async start(ctx) {
+    this.seenProjectId = ctx.task.projectId;
     const payload = this.result ?? okEnvelope(ctx.task.taskType);
     await ctx.setResult(payload);
     return { sessionId: `sess_${ctx.task.taskId}` };
@@ -111,7 +112,6 @@ async function waitTerminal(sock, headers, taskId, timeoutMs = 5000) {
 function createPayload(taskType, extra = {}) {
   return {
     tenantId: TENANT,
-    projectId: 'project_001',
     taskType,
     agentProfile: taskType,
     clientRequestId: `req-sol-${Math.random().toString(36).slice(2)}`,
@@ -288,6 +288,7 @@ test('内部能力目录返回 11 个行业方案数字员工及方案元数据'
   assert.equal(solutions.length, 11);
   for (const p of solutions) {
     assert.equal(p.taskType, p.agentProfile);
+    assert.equal(p.domain, 'general');
     assert.deepEqual(p.toolAllowlist, expectedAllowlist(p.agentProfile));
     assert.ok(p.templateId);
     assert.ok(p.label);
@@ -315,6 +316,39 @@ test('内部能力目录返回 11 个行业方案数字员工及方案元数据'
   assert.deepEqual(ops.toolAllowlist, ['inloe_result_submit', 'inloe_kb_query', 'inloe_ledger_query', 'inloe_db_query']);
   const wrongProfile = res.json.profiles.find((p) => p.agentProfile === 'bbmg-bid-outline');
   assert.equal(wrongProfile.family, 'bbmg');
+  assert.equal(wrongProfile.domain, 'procurement');
+});
+
+test('行业方案任务属于通用域：不传 projectId 或传入招采项目均归一为 general', async (t) => {
+  const runtime = new SolutionRuntime();
+  const { sock, headers } = await boot(t, 'solution-general-domain', runtime);
+  const withoutProject = createPayload(LEGAL);
+  const created = await request({
+    socketPath: sock,
+    method: 'POST',
+    path: '/internal/agent/tasks',
+    headers,
+    body: withoutProject,
+  });
+  assert.equal(created.status, 202, created.text);
+  const task = await waitTerminal(sock, headers, created.json.taskId);
+  assert.equal(task.state, 'COMPLETED');
+  assert.equal(runtime.seenProjectId, 'general');
+
+  const withProcurementProject = await request({
+    socketPath: sock,
+    method: 'POST',
+    path: '/internal/agent/tasks',
+    headers,
+    body: createPayload('sol-hr-employee-service-assistant', {
+      projectId: 'project_101',
+      context: { approvalRequired: false, toolAllowlist: ['inloe_result_submit'] },
+    }),
+  });
+  assert.equal(withProcurementProject.status, 202, withProcurementProject.text);
+  const hrTask = await waitTerminal(sock, headers, withProcurementProject.json.taskId);
+  assert.equal(hrTask.state, 'COMPLETED');
+  assert.equal(runtime.seenProjectId, 'general');
 });
 
 test('行业方案提示词包含角色、知识库、Skills、工作流、载荷与结果提交工具', () => {

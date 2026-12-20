@@ -74,6 +74,15 @@ data:
         proxy_redirect ~^https?://[^/]+(/.*)$ $1;
       }
 
+      # 招采数据网关（zc-mcp-gateway）运维控制台，与前端同源
+      location = /admin {
+        return 302 /admin/;
+      }
+
+      location /admin/ {
+        proxy_pass http://zc-mcp-gateway:8711;
+      }
+
       location / {
         try_files $uri $uri/ /index.html;
       }

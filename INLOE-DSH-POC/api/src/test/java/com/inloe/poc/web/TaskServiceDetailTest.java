@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -139,6 +140,66 @@ class TaskServiceDetailTest {
 
         assertThatThrownBy(() -> service.get("task_missing", viewer))
                 .isInstanceOf(TaskNotFoundException.class);
+        verifyNoInteractions(gateway);
+    }
+
+    @Test
+    void generalHrTaskDetailOmitsProcurementProjectAndMarksGeneralDomain() {
+        TaskProjection hr = new TaskProjection("task_hr", "general",
+                "sol-hr-employee-service-assistant", "sol-hr-employee-service-assistant",
+                "COMPLETED", Instant.parse("2026-12-19T04:00:00Z"), false, null, null, 0, 0);
+        when(persistence.findTaskAccess("task_hr"))
+                .thenReturn(Optional.of(new TaskAccess("tenant_001", "general", "usr_submitter")));
+        when(persistence.findTask("task_hr")).thenReturn(Optional.of(hr));
+        when(persistence.recentEvents(eq("task_hr"), any(Integer.class))).thenReturn(List.of());
+        when(persistence.resolvedReviews("task_hr")).thenReturn(List.of());
+
+        Map<String, Object> response = service.get("task_hr", viewer);
+
+        assertThat(response).containsEntry("domain", "general")
+                .containsEntry("projectId", null)
+                .containsEntry("taskType", "sol-hr-employee-service-assistant");
+        verifyNoInteractions(gateway);
+    }
+
+    @Test
+    void generalTaskCreationWithoutProjectIdNormalizesToGeneralBeforeGateway() {
+        ApiDtos.CreateTaskRequest request = new ApiDtos.CreateTaskRequest(
+                "tenant_001", null, "sol-hr-employee-service-assistant",
+                "sol-hr-employee-service-assistant", "req-hr-1",
+                new ApiDtos.CreateTaskRequest.Input(null, "年假怎么计算？", null, null),
+                new ApiDtos.CreateTaskRequest.Context(null, false, null, null, null, null, null,
+                        null, null, null, null, null));
+        PilotUserPrincipal submitter = new PilotUserPrincipal(
+                "usr_submitter", "submitter1", "hash", "提交人", "tenant_001", "project_001",
+                "SUBMITTER", true, (Instant) null);
+        when(gateway.createTask(any(), eq("tenant_001"), eq("usr_submitter"), nullable(String.class)))
+                .thenReturn(Map.of("taskId", "task_hr_created", "state", "QUEUED"));
+
+        service.create(request, submitter);
+
+        org.mockito.ArgumentCaptor<ApiDtos.CreateTaskRequest> captor =
+                org.mockito.ArgumentCaptor.forClass(ApiDtos.CreateTaskRequest.class);
+        verify(gateway).createTask(captor.capture(), eq("tenant_001"), eq("usr_submitter"), nullable(String.class));
+        assertThat(captor.getValue().projectId()).isEqualTo("general");
+        assertThat(captor.getValue().agentProfile()).isEqualTo("sol-hr-employee-service-assistant");
+        verify(persistence).recordTask(any(), any(), eq("usr_submitter"), nullable(String.class));
+    }
+
+    @Test
+    void procurementTaskCreationWithoutProjectIdIsRejected() {
+        ApiDtos.CreateTaskRequest request = new ApiDtos.CreateTaskRequest(
+                "tenant_001", null, "BID_DOCUMENT_ANALYSIS", "bid-analysis", "req-bid-1",
+                new ApiDtos.CreateTaskRequest.Input(null, "解析招标文件", null, null),
+                new ApiDtos.CreateTaskRequest.Context("project", false, null, null, null, null, null,
+                        null, null, null, null, null));
+        PilotUserPrincipal submitter = new PilotUserPrincipal(
+                "usr_submitter", "submitter1", "hash", "提交人", "tenant_001", "project_001",
+                "SUBMITTER", true, (Instant) null);
+
+        assertThatThrownBy(() -> service.create(request, submitter))
+                .isInstanceOf(TaskDomains.InvalidTaskRequestException.class)
+                .hasMessage("项目编号不能为空");
         verifyNoInteractions(gateway);
     }
 

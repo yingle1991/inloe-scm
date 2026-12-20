@@ -13,7 +13,7 @@ import { createTaskRepository } from './store/index.mjs';
 import { TaskEventBus } from './events.mjs';
 import { RedisBroadcaster } from './broadcast/redis.mjs';
 import { S, isTerminal } from './stateMachine.mjs';
-import { assertTenant, assertProject, resolveToolAllowlist, assertAgentProfile, assertTaskProfile, listAgentProfiles } from './auth.mjs';
+import { assertTenant, assertProject, GENERAL_PROJECT_ID, resolveTaskProject, resolveToolAllowlist, assertAgentProfile, assertTaskProfile, listAgentProfiles } from './auth.mjs';
 import {
   applyOverridesToProfiles,
   CUSTOM_SKILL_ID_PATTERN,
@@ -1205,9 +1205,10 @@ export function createGateway({
         const body = await readBody(req);
         const callerTenant = req.headers['x-inloe-tenant'];
         assertTenant(callerTenant, body.tenantId);
-        assertProject(body.tenantId, body.projectId);
         assertAgentProfile(body.agentProfile);
         assertTaskProfile(body.taskType, body.agentProfile);
+        // 行业方案数字员工属于通用域，不绑定招采项目；招采域仍按 PROJECT_ACL 校验
+        const projectId = resolveTaskProject(body.tenantId, body.projectId, body.agentProfile);
         const creatorRaw = req.headers['x-inloe-creator'];
         const createdBy = typeof creatorRaw === 'string' && creatorRaw.trim() ? creatorRaw.trim() : null;
         if (createdBy && (createdBy.length > 64 || !/^[A-Za-z0-9_.@-]+$/.test(createdBy))) {
@@ -1253,6 +1254,7 @@ export function createGateway({
 
         let { task, replayed } = await store.create({
           ...body,
+          projectId,
           createdBy,
           orgId,
           input: { ...input, fileIds, ...(checklist ? { checklist } : {}) },
@@ -1690,7 +1692,9 @@ export function createGateway({
       if (req.method === 'GET' && p === '/internal/agent/approvals') {
         const query = parseApprovalQuery(url.searchParams);
         assertTenant(req.headers['x-inloe-tenant'], query.tenantId);
-        if (query.projectId) assertProject(query.tenantId, query.projectId);
+        if (query.projectId && query.projectId !== GENERAL_PROJECT_ID) {
+          assertProject(query.tenantId, query.projectId);
+        }
         const { items, hasMore } = await taskRepository.listApprovals(query);
         return send(res, 200, {
           items,

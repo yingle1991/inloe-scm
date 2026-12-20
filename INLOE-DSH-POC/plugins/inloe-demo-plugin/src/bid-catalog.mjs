@@ -286,6 +286,24 @@ const HR_TOOLS = [
   },
 ]
 
+/** 智能助手扩展只读工具（T1）：企业资料概览与我的任务列表，经 Java 代理按任务创建人身份收口。 */
+const ASSISTANT_EXTRA_TOOLS = [
+  {
+    name: 'inloe_materials_overview',
+    level: 'T1',
+    title: '企业资料概览',
+    description: '读取当前账号所属企业的内部资料清单、解析/知识库映射状态、资质台账与有效期汇总；按租户+当前账号所属企业隔离，只读。',
+    params: '无参数',
+  },
+  {
+    name: 'inloe_task_list',
+    level: 'T1',
+    title: '我的任务列表',
+    description: '按当前账号的组织与角色范围读取可见任务（任务 ID、类型、状态、时间、是否待审批）；只读，不返回结果正文。',
+    params: 'state（任务状态枚举）/limit（1..20，默认 10）可选',
+  },
+]
+
 export const BID_DOMAIN_TOOLS = Object.freeze(TOOLS.map((tool) => Object.freeze(tool)))
 export const BID_DOMAIN_ALLOWLIST = Object.freeze(BID_DOMAIN_TOOLS.map((tool) => tool.name))
 export const KNOWLEDGE_BASE_TOOLS = Object.freeze(KB_TOOLS.map((tool) => Object.freeze(tool)))
@@ -309,12 +327,16 @@ export const PROCUREMENT_ONTOLOGY_ALLOWLIST = Object.freeze(
 )
 export const HR_ONTOLOGY_TOOLS = Object.freeze(HR_TOOLS.map((tool) => Object.freeze(tool)))
 export const HR_ALLOWLIST = Object.freeze(HR_ONTOLOGY_TOOLS.map((tool) => tool.name))
+export const ASSISTANT_EXTRA_TOOL_DEFS = Object.freeze(ASSISTANT_EXTRA_TOOLS.map((tool) => Object.freeze(tool)))
+export const ASSISTANT_EXTRA_ALLOWLIST = Object.freeze(ASSISTANT_EXTRA_TOOL_DEFS.map((tool) => tool.name))
+export const MATERIALS_ALLOWLIST = Object.freeze(['inloe_materials_overview'])
+export const TASK_ALLOWLIST = Object.freeze(['inloe_task_list'])
 const BID_DOMAIN_LEVELS = Object.freeze(
   Object.fromEntries(BID_DOMAIN_TOOLS.map((tool) => [tool.name, tool.level])),
 )
 export const INLOE_TOOL_LEVELS = Object.freeze(
   Object.fromEntries(
-    [...INLOE_TOOLS, ...LEDGER_QUERY_TOOLS, ...DATAHUB_TOOLS, ...QIANFAN_DB_QUERY_TOOLS, ...PROCUREMENT_ONTOLOGY_TOOLS, ...HR_ONTOLOGY_TOOLS]
+    [...INLOE_TOOLS, ...LEDGER_QUERY_TOOLS, ...DATAHUB_TOOLS, ...QIANFAN_DB_QUERY_TOOLS, ...PROCUREMENT_ONTOLOGY_TOOLS, ...HR_ONTOLOGY_TOOLS, ...ASSISTANT_EXTRA_TOOL_DEFS]
       .map((tool) => [tool.name, tool.level]),
   ),
 )
@@ -326,10 +348,12 @@ export const BID_REVIEW_ALLOWLIST = Object.freeze(
     .filter((tool) => !tool.name.startsWith('inloe_data_'))
     .map((tool) => tool.name),
 )
-/** 问数数字员工：只读（T1）项目数据 + 招采数仓 + 千帆知识库 + 视频知识 + 招采本体，共 17 个。 */
+/** 问数数字员工：只读（T1）项目数据 + 招采数仓 + 千帆知识库 + 视频知识 + 招采本体 + HR + 企业资料 + 任务，共 27 个。 */
 export const BID_ASK_ALLOWLIST = Object.freeze([
   ...INLOE_TOOLS.filter((tool) => tool.level === 'T1').map((tool) => tool.name),
   ...PROCUREMENT_ONTOLOGY_ALLOWLIST,
+  ...HR_ALLOWLIST,
+  ...ASSISTANT_EXTRA_ALLOWLIST,
 ])
 export const LEGACY_TOOL_ALLOWLIST = Object.freeze([
   'inloe_project_query',
@@ -353,7 +377,12 @@ export function bidToolLevel(name) {
   return INLOE_TOOL_LEVELS[name] ?? null
 }
 
+export const ASSISTANT_TOOLS = Object.freeze([
+  ...HR_ONTOLOGY_TOOLS,
+  ...ASSISTANT_EXTRA_TOOL_DEFS,
+])
+
 export function bidTool(name) {
-  return [...INLOE_TOOLS, ...LEDGER_QUERY_TOOLS, ...DATAHUB_TOOLS, ...QIANFAN_DB_QUERY_TOOLS, ...ONTOLOGY_TOOLS, ...HR_TOOLS]
+  return [...INLOE_TOOLS, ...LEDGER_QUERY_TOOLS, ...DATAHUB_TOOLS, ...QIANFAN_DB_QUERY_TOOLS, ...ONTOLOGY_TOOLS, ...ASSISTANT_TOOLS]
     .find((tool) => tool.name === name) ?? null
 }

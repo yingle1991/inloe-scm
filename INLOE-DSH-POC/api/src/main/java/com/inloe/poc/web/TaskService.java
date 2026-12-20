@@ -79,11 +79,12 @@ public class TaskService {
     }
 
     public Map<String, Object> create(ApiDtos.CreateTaskRequest request, PilotUserPrincipal user) {
-        accessGuard.requireCreate(user, request.tenantId(), request.projectId());
+        ApiDtos.CreateTaskRequest scoped = withProjectScope(request);
+        accessGuard.requireCreate(user, scoped.tenantId(), scoped.projectId());
         DocumentBridge bridge = documentBridge.getIfAvailable();
         DocumentBridge.Resolved resolved = bridge == null
-                ? new DocumentBridge.Resolved(request, Map.of())
-                : bridge.resolve(request, user);
+                ? new DocumentBridge.Resolved(scoped, Map.of())
+                : bridge.resolve(scoped, user);
         ApiDtos.CreateTaskRequest effective = withChecklist(resolved.request(), user);
         String orgId = orgScope == null ? user.orgId() : orgScope.primaryOrgId(user);
 
@@ -109,13 +110,25 @@ public class TaskService {
         return response;
     }
 
-    /** 清单快照以服务端解析为准，客户端字段不参与判定，避免伪造检查项。 */
+    /** 通用域任务不绑定招采项目，统一落到内部哨兵项目；招采域仍要求 projectId。 */
+    private static ApiDtos.CreateTaskRequest withProjectScope(ApiDtos.CreateTaskRequest request) {
+        String projectId = TaskDomains.normalizeProjectId(request.projectId(), request.agentProfile());
+        if (projectId.equals(request.projectId())) {
+            return request;
+        }
+        return new ApiDtos.CreateTaskRequest(request.tenantId(), projectId,
+                request.taskType(), request.agentProfile(), request.clientRequestId(),
+                request.input(), request.context());
+    }
+
+    /** 清单快照以服务端解析为准，客户端字段不参与判定，避免伪造检查项；通用域不解析招采清单。 */
     private ApiDtos.CreateTaskRequest withChecklist(ApiDtos.CreateTaskRequest request,
             PilotUserPrincipal user) {
         ApiDtos.CreateTaskRequest.Context ctx = request.context();
         String requestedProfile = ctx == null ? null : ctx.checklistProfileId();
         Integer requestedVersion = ctx == null ? null : ctx.checklistVersion();
-        Map<String, Object> snapshot = annotations == null ? null
+        Map<String, Object> snapshot = annotations == null || TaskDomains.isGeneralProfile(request.agentProfile())
+                ? null
                 : annotations.resolveForTask(user.tenantId(), request.projectId(),
                         requestedProfile, requestedVersion, taskAmount(ctx));
         ApiDtos.CreateTaskRequest.Checklist checklist = toChecklist(snapshot);
@@ -368,9 +381,12 @@ public class TaskService {
             lastEventId = event.eventId();
         }
 
+        boolean general = TaskDomains.isGeneralTask(local.projectId(), local.agentProfile())
+                || TaskDomains.isGeneralTask(local.projectId(), local.taskType());
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("taskId", local.taskId());
-        body.put("projectId", local.projectId());
+        body.put("projectId", general ? null : local.projectId());
+        body.put("domain", general ? TaskDomains.GENERAL : TaskDomains.PROCUREMENT);
         body.put("taskType", local.taskType());
         body.put("agentProfile", local.agentProfile());
         body.put("state", local.state());

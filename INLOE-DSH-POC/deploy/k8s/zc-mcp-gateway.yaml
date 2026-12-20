@@ -1,0 +1,195 @@
+# zc-mcp-gateway：招采数仓只读 MCP 网关（5 工具）+ 运维控制台
+#
+# 前置：
+#   1) 构建镜像（在仓库根目录）：
+#        docker build -f services/zc-mcp-gateway/deploy/Dockerfile \
+#          -t inloe-zc-mcp-gateway:k8s-1 services/zc-mcp-gateway
+#   2) 创建 Secret（运行态策略/令牌/账号文件从既有网关或模板生成，禁止提交明文）：
+#        kubectl -n inloe-poc create secret generic zc-mcp-gateway-secrets \
+#          --from-literal=db-password='***' \
+#          --from-file=policy.json=... --from-file=tokens.json=... \
+#          --from-file=admin.json=... --from-file=users.json=...
+#   3) Docker Desktop Pod 直连 Doris 172.19.11.12:9030 不通，宿主机需保持 TCP 转发：
+#        python3 scripts/tcp-forward.py 19030 172.19.11.12 9030
+#      网关 ConfigMap 通过 host.docker.internal:19030 访问 Doris。
+#   4) 存量 PVC 配额（inloe-poc 为 4）需至少加 1。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: zc-mcp-gateway-config
+  namespace: inloe
+  labels:
+    app.kubernetes.io/name: zc-mcp-gateway
+    app.kubernetes.io/part-of: inloe
+data:
+  ZC_DB_HOST: host.docker.internal
+  ZC_DB_PORT: "19030"
+  ZC_DB_USER: ai_user
+  ZC_DB_NAME: jd_data
+  ZC_POLICY_FILE: /data/config/policy.json
+  ZC_TOKENS_FILE: /data/config/tokens.json
+  ZC_USERS_FILE: /data/config/users.json
+  ZC_ADMIN_FILE: /data/config/admin.json
+  ZC_MEMORIES_FILE: /data/config/memories.json
+  ZC_MANAGED_FILE: /data/config/managed_settings.json
+  ZC_PACKAGES_FILE: /data/config/packages.json
+  ZC_PACKAGES_DIR: /data/packages
+  ZC_LOG_DIR: /data/logs
+  PYTHONUNBUFFERED: "1"
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: zc-mcp-gateway-data
+  namespace: inloe
+  labels:
+    app.kubernetes.io/name: zc-mcp-gateway
+    app.kubernetes.io/part-of: inloe
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: zc-mcp-gateway
+  namespace: inloe
+  labels:
+    app.kubernetes.io/name: zc-mcp-gateway
+    app.kubernetes.io/part-of: inloe
+spec:
+  replicas: 1
+  minReadySeconds: 5
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: zc-mcp-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: zc-mcp-gateway
+        app.kubernetes.io/part-of: inloe
+    spec:
+      terminationGracePeriodSeconds: 30
+      initContainers:
+        - name: seed-config
+          image: inloe-zc-mcp-gateway:k8s-1
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c"]
+          args:
+            - |
+              set -e
+              mkdir -p /data/config /data/logs /data/packages
+              for f in policy.json tokens.json users.json admin.json memories.json managed_settings.json packages.json; do
+                if [ ! -f "/data/config/$f" ] && [ -f "/seed/$f" ]; then
+                  cp "/seed/$f" "/data/config/$f"
+                  chmod 600 "/data/config/$f"
+                fi
+              done
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: seed
+              mountPath: /seed
+              readOnly: true
+      containers:
+        - name: gateway
+          image: inloe-zc-mcp-gateway:k8s-1
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: mcp
+              containerPort: 8710
+            - name: admin
+              containerPort: 8711
+          envFrom:
+            - configMapRef:
+                name: zc-mcp-gateway-config
+          env:
+            - name: ZC_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: zc-mcp-gateway-secrets
+                  key: db-password
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: mcp
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: mcp
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 2"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: seed
+              mountPath: /seed
+              readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: zc-mcp-gateway-data
+        - name: seed
+          secret:
+            secretName: zc-mcp-gateway-secrets
+            defaultMode: 0440
+            items:
+              - key: policy.json
+                path: policy.json
+              - key: tokens.json
+                path: tokens.json
+              - key: users.json
+                path: users.json
+              - key: admin.json
+                path: admin.json
+              - key: memories.json
+                path: memories.json
+              - key: managed_settings.json
+                path: managed_settings.json
+              - key: packages.json
+                path: packages.json
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: zc-mcp-gateway
+  namespace: inloe
+  labels:
+    app.kubernetes.io/name: zc-mcp-gateway
+    app.kubernetes.io/part-of: inloe
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: zc-mcp-gateway
+  ports:
+    - name: mcp
+      port: 8710
+      targetPort: mcp
+    - name: admin
+      port: 8711
+      targetPort: admin

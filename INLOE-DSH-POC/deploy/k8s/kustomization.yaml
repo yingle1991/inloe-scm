@@ -4,6 +4,7 @@ kind: Kustomization
 # Secret 与数据库初始化 ConfigMap 需先按 README 就地创建，再 apply。
 resources:
   - gateway.yaml
+  - zc-mcp-gateway.yaml
   - mysql.yaml
   - redis.yaml
   - minio.yaml

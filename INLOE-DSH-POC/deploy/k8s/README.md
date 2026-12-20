@@ -9,6 +9,7 @@
 | --- | --- | --- |
 | `gateway.yaml` | 网关 ConfigMap/PVC/Deployment（2 副本）/Service/PDB | 镜像必须用 `Dockerfile.gateway-dsh` 构建（`INLOE_RUNTIME=dsh`）；`data` PVC 需 ReadWriteMany |
 | `api.yaml` | API ConfigMap/Deployment（2 副本）/Service/PDB | Spring `/actuator/health` 探针 |
+| `zc-mcp-gateway.yaml` | 招采数仓只读 MCP 网关 ConfigMap/PVC/Deployment（1 副本）/Service | 5 个核心工具 + 运维控制台（8711）；运行态 Seed 来自 Secret，详见第十节 |
 | `web.yaml` | Web ConfigMap（nginx）/Deployment（2 副本）/Service | 静态资源在镜像内；SSE 路径已关缓冲 |
 | `mysql.yaml` | MySQL 8.0 StatefulSet/Service | 空库时执行 `inloe-db-init` ConfigMap |
 | `redis.yaml` | Redis 7 StatefulSet/Service | 仅集群内访问 |
@@ -94,6 +95,7 @@ kubectl -n inloe create secret generic inloe-api-secrets \
     --type merge -p '{"stringData":{"qianfan-app-id":"***","qianfan-app-key":"***"}}'
   ```
 - POC 命名空间需用 `-n inloe-poc` 重复创建同一组 Secret。
+- 招采工具调用需在 `inloe-api-secrets` 增加 `data-mcp-token`（与 `zc-mcp-gateway` 的 `tokens.json` 中启用令牌的 sha256 对应），由 `api.yaml` 注入为 `INLOE_DATA_MCP_TOKEN`；接口地址由 `inloe-api-config` 的 `INLOE_DATA_MCP_URL` 控制。
 
 ## 四、数据库初始化
 
@@ -186,3 +188,46 @@ kubectl -n inloe exec deploy/minio -- sh -c '
 4. 演练中修的两处问题：MinIO `latest` 标签默认 Always 拉取，离线集群会 ImagePullBackOff，已在清单加 `imagePullPolicy: IfNotPresent`；旧网关镜像缺少 `/readyz` 会让就绪探针 404，部署前确认镜像来自当前主干。
 5. `gateway/scripts/e2e-remote.mjs` 只按 DSH 结果断言 `clauses`，mock 结果为 v2 结构（risks/scoring/keyTerms），脚本结论显示 FAIL 但任务本身 COMPLETED 且结果非空；接真实 DSH 时以该脚本为准。
 6. kind 无 Ingress Controller，Ingress 未实测，页面访问走 `kubectl port-forward svc/web 18082:80`。演练数据与 kind 集群随后删除。
+
+## 十、招采数仓 MCP 网关（zc-mcp-gateway）
+
+`zc-mcp-gateway` 默认按 `namespace: inloe` 编写，POC 通过 `kubectl kustomize deploy/poc` 渲染后应用到 `inloe-poc`。在已有业务集群上更新时只筛选 `zc-mcp-gateway*` 资源，避免覆盖现有 `inloe-api/inloe-gateway/inloe-web` 的线上镜像标签。
+
+1. 构建镜像（仓库根目录）：
+   ```bash
+   docker build -f services/zc-mcp-gateway/deploy/Dockerfile \
+     -t inloe-zc-mcp-gateway:k8s-1 services/zc-mcp-gateway
+   ```
+2. 创建运行态 Secret `zc-mcp-gateway-secrets`：包含 `policy.json`、`tokens.json`、`users.json`、`admin.json`、`memories.json`、`managed_settings.json`、`packages.json` 和 `db-password`。这些文件属于运行态配置，禁止提交到 Git；`policy.json` 可只保留 5 个核心工具和所需角色。initContainer 只会把 `/seed` 中缺失的文件复制到 PVC `/data/config`，不会覆盖已存在的运行态数据。
+   ```bash
+   kubectl -n inloe-poc create secret generic zc-mcp-gateway-secrets \
+     --from-literal=db-password='***' \
+     --from-file=policy.json=... --from-file=tokens.json=... \
+     --from-file=users.json=... --from-file=admin.json=... \
+     --from-file=memories.json=... --from-file=managed_settings.json=... \
+     --from-file=packages.json=...
+   ```
+3. Doris 网络：若 Pod 无法直连 `172.19.11.12:9030`，在宿主机保持转发 `python3 scripts/tcp-forward.py 19030 172.19.11.12 9030`；清单通过 `ZC_DB_HOST=host.docker.internal`、`ZC_DB_PORT=19030` 访问 Doris（Docker Desktop 集群）。该转发进程需要随宿主机重启重新拉起。
+4. PVC 配额：`zc-mcp-gateway-data` 占 1 个 PVC；`deploy/poc/namespace.yaml` 已将 `inloe-poc-quota` 的 `persistentvolumeclaims` 调整为 `5`。已存在的命名空间需同步 patch：
+   ```bash
+   kubectl -n inloe-poc patch resourcequota inloe-poc-quota --type merge \
+     -p '{"spec":{"hard":{"persistentvolumeclaims":"5"}}}'
+   ```
+5. 应用与切换 API（仅应用 zc 资源，不覆盖既有业务工作负载的镜像标签）：
+   ```bash
+   sed 's/^  namespace: inloe$/  namespace: inloe-poc/' \
+     deploy/k8s/zc-mcp-gateway.yaml | kubectl -n inloe-poc apply -f -
+   kubectl -n inloe-poc patch configmap inloe-api-config --type merge \
+     -p '{"data":{"INLOE_DATA_MCP_URL":"http://zc-mcp-gateway:8710/mcp"}}'
+   kubectl -n inloe-poc rollout restart deploy/inloe-api
+   kubectl -n inloe-poc rollout status deploy/inloe-api --timeout=180s
+   ```
+   应用前可先用 `kubectl kustomize deploy/poc >/tmp/inloe-poc.yaml` 做离线渲染检查。
+6. 验证：
+   ```bash
+   kubectl -n inloe-poc get pods,pvc,svc
+   kubectl -n inloe-poc port-forward svc/zc-mcp-gateway 18730:8710 18731:8711
+   curl -s http://127.0.0.1:18730/health
+   curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18731/admin/
+   ```
+   数据口 `/mcp` 需要 `Authorization: Bearer <data-mcp-token>`；从 `inloe-api` Pod 内可直接验证 `http://zc-mcp-gateway:8710/health` 与 MCP `tools/list` 返回 5 个工具。

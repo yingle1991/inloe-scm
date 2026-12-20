@@ -15,6 +15,7 @@ metadata:
     app.kubernetes.io/part-of: inloe
 data:
   INLOE_GATEWAY_URL: http://inloe-gateway:8090
+  INLOE_DATA_MCP_URL: http://zc-mcp-gateway:8710/mcp
   INLOE_TENANT: tenant_001
   INLOE_PROJECT_ID: project_001
   # 启用 HTTPS 后改为 "true"，否则浏览器不会回传会话 Cookie
@@ -168,6 +169,13 @@ spec:
                 secretKeyRef:
                   name: inloe-api-secrets
                   key: hr-bridge-token
+                  optional: true
+            # 招采数仓 MCP 网关令牌（zc-mcp-gateway）
+            - name: INLOE_DATA_MCP_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: inloe-api-secrets
+                  key: data-mcp-token
                   optional: true
           startupProbe:
             httpGet:

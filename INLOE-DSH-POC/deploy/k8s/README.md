@@ -87,6 +87,12 @@ kubectl -n inloe create secret generic inloe-api-secrets \
     --type merge -p '{"stringData":{"qianfan-access-key":"***","qianfan-secret-key":"***"}}'
   ```
 - 千帆非敏感配置放在 `inloe-api-config`（`INLOE_QIANFAN_KB_BASE_URL`、`INLOE_QIANFAN_PROJECT_ID`、`INLOE_QIANFAN_RERANK_MODEL`、`INLOE_QIANFAN_KNOWLEDGEBASE_IDS`、`INLOE_QIANFAN_KB_TIMEOUT_SECONDS`）；POC 叠加层见 `deploy/poc/api-env-patch.yaml`，`api.yaml` 已把 `qianfan-access-key` / `qianfan-secret-key` 映射为 `INLOE_QIANFAN_ACCESS_KEY` / `INLOE_QIANFAN_SECRET_KEY`。未配置时 `/api/knowledge-bases` 返回 503 `QIANFAN_KB_UNAVAILABLE`，不影响其他功能。
+- 经营分析明细下钻默认使用履约台账数据集与兼容工具 `inloe_ledger_query`：部署新版 API 前先执行迁移 `db/migrations/20261231_ledger_contract.sql` 建表 `inloe_ledger_contract`，再执行 `db/migrations/20261232_datahub.sql` 建轻量数据中台 5 张表并登记 `ledger_contract` 数据集元数据，最后用 `scripts/import-ledger.py` 将信息公司/数科履约统一台账 CSV 幂等导入（脚本登记 `dh_import_job`/`dh_dataset_quality` 并刷新 `dh_dataset` 行数与新鲜度；用法见仓库 `README.md` 4.19.1，不涉及外部凭据）。表未初始化时工具返回 `503 LEDGER_UNAVAILABLE`，不影响知识库问答。
+- 可选兜底 `inloe_db_query` 需要额外在千帆平台创建并发布绑定履约台账数据库的 Agent 应用：AppID 与 APIKey 只放 `inloe-api-secrets` 的 `qianfan-app-id` / `qianfan-app-key`（`api.yaml` 映射为 `INLOE_QIANFAN_APP_ID` / `INLOE_QIANFAN_APP_KEY`，均为可选；超时由 `INLOE_QIANFAN_APP_TIMEOUT_SECONDS` 控制，默认 45 秒），绝不写入 ConfigMap、镜像或仓库。接口基地址复用 `INLOE_QIANFAN_KB_BASE_URL`（`/api/ai_apaas/v1/app/conversation` 与 `/runs`）。未配置或数据库表未就绪时工具返回 `QIANFAN_DB_UNAVAILABLE`（503），不影响知识库问答；已有 Secret 补键：
+  ```bash
+  kubectl -n inloe patch secret inloe-api-secrets \
+    --type merge -p '{"stringData":{"qianfan-app-id":"***","qianfan-app-key":"***"}}'
+  ```
 - POC 命名空间需用 `-n inloe-poc` 重复创建同一组 Secret。
 
 ## 四、数据库初始化

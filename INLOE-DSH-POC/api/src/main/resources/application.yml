@@ -98,6 +98,11 @@ inloe:
     # 多个知识库 ID 用英文逗号分隔；请求未传 knowledgebaseIds 时作为默认检索范围
     knowledgebase-ids: ${INLOE_QIANFAN_KNOWLEDGEBASE_IDS:}
     timeout-seconds: ${INLOE_QIANFAN_KB_TIMEOUT_SECONDS:20}
+  qianfan-app:
+    # 千帆数据库问答应用（经营分析助手明细下钻）：AppID 与应用 APIKey 只从环境变量/Secret 注入，不写默认值、不落日志
+    app-id: ${INLOE_QIANFAN_APP_ID:}
+    api-key: ${INLOE_QIANFAN_APP_KEY:}
+    timeout-seconds: ${INLOE_QIANFAN_APP_TIMEOUT_SECONDS:45}
   video:
     # 视频解析与多模态知识管理模块：provider-mode=auto 优先真实 ASR/OCR/ffmpeg，不可用时明确降级为确定性提取/模拟并标注来源
     enabled: ${INLOE_VIDEO_ENABLED:true}

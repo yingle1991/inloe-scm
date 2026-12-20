@@ -14,6 +14,8 @@ data:
   INLOE_QIANFAN_RERANK_MODEL: "lzw-vl-rerank-2b"
   INLOE_QIANFAN_KNOWLEDGEBASE_IDS: "83c56e86-7007-4ca4-a84d-22810ed78e7d"
   INLOE_QIANFAN_KB_TIMEOUT_SECONDS: "20"
+  # 千帆数据库问答应用（经营分析明细下钻）：AppID/APIKey 由 inloe-api-secrets/qianfan-app-id、qianfan-app-key 注入，不写入 ConfigMap
+  INLOE_QIANFAN_APP_TIMEOUT_SECONDS: "45"
   # 视频解析模块：真实 ffmpeg/faster-whisper/xiaoe OCR 能力服务（宿主机 tools/video-provider，端口 18100）
   INLOE_VIDEO_ENABLED: "true"
   INLOE_VIDEO_PROVIDER_MODE: "auto"

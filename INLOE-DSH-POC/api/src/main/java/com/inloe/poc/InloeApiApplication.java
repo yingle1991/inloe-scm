@@ -9,6 +9,7 @@ import com.inloe.poc.config.GatewayProperties;
 import com.inloe.poc.config.InternalApiProperties;
 import com.inloe.poc.data.DataMcpProperties;
 import com.inloe.poc.hr.HrBridgeProperties;
+import com.inloe.poc.knowledge.QianfanAppProperties;
 import com.inloe.poc.knowledge.QianfanKnowledgeProperties;
 import com.inloe.poc.storage.ObjectStorageProperties;
 import com.inloe.poc.video.VideoProperties;
@@ -23,7 +24,8 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 @SpringBootApplication
 @EnableConfigurationProperties({GatewayProperties.class, PilotAuthProperties.class,
         ObjectStorageProperties.class, InternalApiProperties.class, BidAssistProperties.class,
-        DataMcpProperties.class, HrBridgeProperties.class, AskProperties.class, QianfanKnowledgeProperties.class,
+        DataMcpProperties.class, HrBridgeProperties.class, AskProperties.class,
+        QianfanKnowledgeProperties.class, QianfanAppProperties.class,
         BidEvalFlowProperties.class, BidWritingProperties.class, VideoProperties.class})
 public class InloeApiApplication {
 

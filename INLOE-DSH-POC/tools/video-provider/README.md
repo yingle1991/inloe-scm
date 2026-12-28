@@ -10,7 +10,7 @@
 
 ## 真实引擎
 
-- **ASR**：faster-whisper（CTranslate2，CPU int8），模型目录需包含 `model.bin/config.json/tokenizer.json/vocabulary.txt`；中文默认使用 `initial_prompt="以下是普通话会议内容，请使用简体中文转写。"` 并开启 `condition_on_previous_text`，实测可把繁体输出稳定到简体。仓库不存放模型权重（约 480MB），从 ModelScope 的 `faster-whisper-small` 目录下载到运维指定路径。
+- **ASR**：faster-whisper（CTranslate2，CPU int8），模型目录需包含 `model.bin/config.json/tokenizer.json/vocabulary.txt`；中文默认使用 `initial_prompt="以下是普通话会议内容，请使用简体中文转写。"`，并关闭 `condition_on_previous_text`、启用重复惩罚与压缩比阈值，避免长音频复读；模型权重约 480MB，不入库，从 ModelScope 的 `faster-whisper-small` 目录下载后随镜像打入 `/app/model` 或挂载到 `VP_MODEL_DIR`。
 - **OCR**：千帆平台 xiaoe OCR 接口 `POST {VP_XIAOE_URL}/xiaoe-ocr`，`multipart/form-data` 字段名 `img`（JPEG），响应 `data.result[].box_text_conf=[文字, 置信度]`、`box_pos=[[x,y],...]`；服务按框坐标分行并自左向右排序拼接。当前内网联调地址与千帆知识库同址，为 `http://10.0.53.71:8847/apis/ais`（`VP_XIAOE_URL` 配到 `/apis/ais` 为止；8847 根路径下的 `/xiaoe-ocr` 会 404）。
 - **OCR 兜底**：`ocr.swift` 通过 macOS Vision 识别图片文字，用 `swiftc -O ocr.swift -o ocr-vision` 编译后由 `VP_OCR_BIN` 指定；仅当 `VP_XIAOE_URL` 未配置或 xiaoe 单帧失败时使用。
 
@@ -38,11 +38,29 @@ python tools/video-provider/server.py
 | `VP_TOKEN` | 空 | 设置后要求请求头 `Authorization: Bearer <token>`，API 侧用 `INLOE_VIDEO_PROVIDER_TOKEN` 传递 |
 | `VP_INITIAL_PROMPT` | 普通话会议简体提示词 | 中文 ASR 的 `initial_prompt` |
 
-## 与 API / K8s 的对接
+## 容器化部署（K8s）
+
+- 镜像构建（arm64，构建上下文需包含 `server.py` 与模型目录 `model/`）：
+
+```bash
+mkdir -p /tmp/vp-build-ctx/model
+cp tools/video-provider/server.py /tmp/vp-build-ctx/
+cp -R /path/to/faster-whisper-small/. /tmp/vp-build-ctx/model/
+docker build --platform linux/arm64 -f tools/video-provider/Dockerfile -t inloe-video-provider:k8s-1 /tmp/vp-build-ctx
+```
+
+- 部署清单：`deploy/k8s/video-provider.yaml`（Deployment + Service，Service 名 `video-provider`，端口 `18100`；已加入 `deploy/k8s/kustomization.yaml`）。
+- 9.8 集群使用 containerd，需将镜像导入节点（`docker save` 后经临时 Pod + `ctr -n k8s.io images import`），或在 Deployment 中指定 `imagePullPolicy: IfNotPresent`。
+- `inloe-api-config` 中对应配置改为集群内服务地址：
+  - `INLOE_VIDEO_ASR_URL=http://video-provider:18100/asr`
+  - `INLOE_VIDEO_OCR_URL=http://video-provider:18100/ocr`
+- Linux 容器内不提供 macOS Vision 兜底二进制，OCR 使用 `VP_XIAOE_URL` 指向的千帆 xiaoe 服务。
+
+## 与 API 的对接
 
 - 测试栈 `deploy/docker-compose.test.yml` 与 K8s `inloe-api-config` 配置：
-  - `INLOE_VIDEO_ASR_URL=http://host.docker.internal:18100/asr`
-  - `INLOE_VIDEO_OCR_URL=http://host.docker.internal:18100/ocr`
+  - 宿主机方式：`INLOE_VIDEO_ASR_URL=http://host.docker.internal:18100/asr` / `INLOE_VIDEO_OCR_URL=http://host.docker.internal:18100/ocr`
+  - 集群内方式：`INLOE_VIDEO_ASR_URL=http://video-provider:18100/asr` / `INLOE_VIDEO_OCR_URL=http://video-provider:18100/ocr`
   - `INLOE_VIDEO_KEYFRAME_INTERVAL_SECONDS=8`（样例视频约 48 秒，可覆盖 5 张幻灯片）
 - K8s Pod 内已实测可解析并访问 `host.docker.internal:18100`；生产环境请把本服务部署为独立容器/Deployment，并把上述两个 URL 改为服务地址。
 - 管理端关键帧页签的来源标签来自 `/ocr` 返回的 `source`（如 `千帆 xiaoe OCR`）；未配置 ASR/OCR 时 API 侧会按 `INLOE_VIDEO_PROVIDER_MODE=auto` 降级并写入作业消息，不会静默冒充真实解析。

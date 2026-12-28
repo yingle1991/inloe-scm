@@ -1,6 +1,7 @@
 package com.inloe.poc.bid.writing;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.inloe.poc.bid.BidAnalysisFusionService;
 import com.inloe.poc.bid.BidBlockStore;
 import com.inloe.poc.bid.BidClauseStore;
 import com.inloe.poc.bid.BidConstants;
@@ -63,10 +64,19 @@ public class BidWritingService {
     private final BidWritingEvidence evidence;
     private final BidWritingProperties props;
     private final ObjectMapper json;
+    private final BidAnalysisFusionService fusion;
 
     public BidWritingService(BidDocumentRepository documents, BidProjectRepository projects,
             BidBlockStore blocks, BidClauseStore clauses, BidWritingStore store, BidWritingModel model,
             BidWritingEvidence evidence, BidWritingProperties props, ObjectMapper json) {
+        this(documents, projects, blocks, clauses, store, model, evidence, props, json, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public BidWritingService(BidDocumentRepository documents, BidProjectRepository projects,
+            BidBlockStore blocks, BidClauseStore clauses, BidWritingStore store, BidWritingModel model,
+            BidWritingEvidence evidence, BidWritingProperties props, ObjectMapper json,
+            BidAnalysisFusionService fusion) {
         this.documents = documents;
         this.projects = projects;
         this.blocks = blocks;
@@ -76,6 +86,7 @@ public class BidWritingService {
         this.evidence = evidence;
         this.props = props;
         this.json = json;
+        this.fusion = fusion;
     }
 
     /** 初始化标书草稿：已有则直接返回；没有则按招标文件格式优先规划目录并生成待确认事实。 */
@@ -92,6 +103,7 @@ public class BidWritingService {
                 BidWritingPlanner.Outline outline = planOutline(tenantId, projectId);
                 writeOutline(tenantId, projectId, draft.draftId(), outline);
             }
+            syncAnalysisFacts(tenantId, projectId, draft.draftId());
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("created", false);
             out.put("draftId", draft.draftId());
@@ -105,6 +117,7 @@ public class BidWritingService {
                 cut(outline.notes(), 1000), actor, actorName);
         writeOutline(tenantId, projectId, draft.draftId(), outline);
         initFacts(tenantId, projectId, draft.draftId(), project, clean);
+        syncAnalysisFacts(tenantId, projectId, draft.draftId());
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("created", true);
         out.put("draftId", draft.draftId());
@@ -142,6 +155,7 @@ public class BidWritingService {
             return emptyView(out);
         }
         Draft draft = found.get();
+        syncAnalysisFacts(tenantId, projectId, draft.draftId());
         List<Fact> facts = store.listFacts(draft.draftId());
         List<Map<String, Object>> factRows = new ArrayList<>();
         int factsPending = 0;
@@ -300,6 +314,7 @@ public class BidWritingService {
             String chapterId, String instruction, String actor) {
         Draft draft = requireDraft(tenantId, projectId, subject);
         Chapter chapter = requireChapter(draft, chapterId);
+        syncAnalysisFacts(tenantId, projectId, draft.draftId());
         List<Fact> facts = store.listFacts(draft.draftId());
         long pending = facts.stream().filter(f -> "pending".equals(f.status())).count();
         if (pending > 0) {
@@ -573,6 +588,17 @@ public class BidWritingService {
                     c.templateSource(), c.templateLocator(), c.needsReview()));
         }
         store.insertChapters(tenantId, projectId, draftId, drafts);
+    }
+
+    private void syncAnalysisFacts(String tenantId, String projectId, String draftId) {
+        if (fusion == null) {
+            return;
+        }
+        try {
+            fusion.extractWritingFacts(tenantId, projectId, draftId);
+        } catch (RuntimeException ignored) {
+            // 融合失败不阻塞标书撰写页面
+        }
     }
 
     private void initFacts(String tenantId, String projectId, String draftId, BidProject project,

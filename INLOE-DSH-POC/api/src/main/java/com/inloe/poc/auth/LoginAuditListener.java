@@ -1,7 +1,5 @@
 package com.inloe.poc.auth;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.context.event.EventListener;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.event.AbstractAuthenticationFailureEvent;
@@ -9,19 +7,16 @@ import org.springframework.security.authentication.event.AuthenticationSuccessEv
 import org.springframework.stereotype.Component;
 
 /**
- * 登录成功/失败旁路：只影响计数、锁定与审计，不阻断认证结果。
+ * 浏览器/表单登录成功或失败的事件旁路。
+ * 令牌登录由 AuthTokenService 在签发成功后统一记账，这里跳过其认证事件。
  */
 @Component
 public class LoginAuditListener {
 
-    private static final Logger log = LoggerFactory.getLogger(LoginAuditListener.class);
+    private final LoginAuditService audit;
 
-    private final AuthRepository repository;
-    private final PilotAuthProperties props;
-
-    public LoginAuditListener(AuthRepository repository, PilotAuthProperties props) {
-        this.repository = repository;
-        this.props = props;
+    public LoginAuditListener(LoginAuditService audit) {
+        this.audit = audit;
     }
 
     @EventListener
@@ -29,33 +24,24 @@ public class LoginAuditListener {
         if (!(event.getAuthentication().getPrincipal() instanceof PilotUserPrincipal user)) {
             return;
         }
-        try {
-            repository.recordSuccess(user.username());
-            repository.auditLogin(user.username(), "LOGIN_SUCCEEDED",
-                    "{\"source\":\"form-login\",\"result\":\"SUCCESS\"}");
-        } catch (RuntimeException e) {
-            log.warn("login success bookkeeping failed for {}: {}", user.username(), e.getMessage());
+        LoginSource source = LoginSource.of(event.getAuthentication());
+        if (source == LoginSource.API_TOKEN) {
+            return;
         }
+        audit.recordSuccess(user.username(), source);
     }
 
     @EventListener
     public void onFailure(AbstractAuthenticationFailureEvent event) {
+        LoginSource source = LoginSource.of(event.getAuthentication());
+        if (source == LoginSource.API_TOKEN) {
+            return;
+        }
         String username = event.getAuthentication() == null ? "unknown" : event.getAuthentication().getName();
-        try {
-            if (event.getException() instanceof BadCredentialsException) {
-                boolean locked = repository.recordFailure(username, props.maxFailedAttempts(), props.lockMinutes());
-                repository.auditLogin(username, "LOGIN_FAILED",
-                        "{\"source\":\"form-login\",\"result\":\"FAILED\",\"reason\":\"BAD_CREDENTIALS\"}");
-                if (locked) {
-                    repository.auditLogin(username, "LOGIN_LOCKED",
-                            "{\"result\":\"FAILED\",\"reason\":\"LOCKED\",\"lockMinutes\":" + props.lockMinutes() + "}");
-                }
-            } else {
-                repository.auditLogin(username, "LOGIN_REJECTED",
-                        "{\"result\":\"FAILED\",\"reason\":\"" + event.getException().getClass().getSimpleName() + "\"}");
-            }
-        } catch (RuntimeException e) {
-            log.warn("login failure bookkeeping failed for {}: {}", username, e.getMessage());
+        if (event.getException() instanceof BadCredentialsException) {
+            audit.recordFailure(username, source);
+        } else {
+            audit.recordRejected(username, event.getException().getClass().getSimpleName(), source);
         }
     }
 }

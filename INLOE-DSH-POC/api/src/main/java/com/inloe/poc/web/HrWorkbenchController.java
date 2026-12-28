@@ -1040,27 +1040,27 @@ public class HrWorkbenchController {
     private static final String HR_STYLE = """
             <style>
             .hr-scenes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-bottom:16px}
-            .hr-scene{display:flex;gap:12px;align-items:flex-start;background:#fff;border:1px solid #E8EEF8;border-radius:16px;
+            .hr-scene{display:flex;gap:12px;align-items:flex-start;background:#fff;border:1px solid #E2E7F0;border-radius:16px;
               padding:14px 16px;box-shadow:var(--shadow);transition:border-color .16s ease,box-shadow .16s ease,transform .16s ease}
-            .hr-scene:hover{border-color:#BFD3FA;transform:translateY(-1px)}
-            .hr-scene.on{border-color:#8EB1FF;background:linear-gradient(120deg,#F4F8FF,#EAF2FF);box-shadow:0 8px 22px rgba(40,100,240,.12)}
-            .hr-scene-no{flex:none;width:28px;height:28px;border-radius:9px;background:#EEF3FA;color:#60708F;font-size:11.5px;
+            .hr-scene:hover{border-color:#D7DCE3;transform:translateY(-1px)}
+            .hr-scene.on{border-color:#0F1115;background:linear-gradient(120deg,#F4F8FF,#EBEEF2);box-shadow:0 8px 22px rgba(15,17,21,.05)}
+            .hr-scene-no{flex:none;width:28px;height:28px;border-radius:9px;background:#F1F3F5;color:#61666B;font-size:11.5px;
               font-weight:600;display:flex;align-items:center;justify-content:center;letter-spacing:.2px}
             .hr-scene.on .hr-scene-no{background:var(--brand);color:#fff}
             .hr-scene-body{display:flex;flex-direction:column;gap:3px;min-width:0}
-            .hr-scene-body b{font-size:13.5px;font-weight:600;color:#182338}
+            .hr-scene-body b{font-size:13.5px;font-weight:600;color:#0F1115}
             .hr-scene-body span{font-size:11.5px;font-weight:400;color:var(--ink3);line-height:1.55}
             .hr-flow{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-bottom:16px}
-            .hr-flow-step{display:flex;gap:9px;align-items:flex-start;background:#fff;border:1px solid #E8EEF8;border-radius:14px;
+            .hr-flow-step{display:flex;gap:9px;align-items:flex-start;background:#fff;border:1px solid #E2E7F0;border-radius:14px;
               padding:11px 11px 10px;min-height:70px}
-            .hr-flow-no{flex:none;width:24px;height:24px;border-radius:999px;background:#EEF3FB;color:#6B7B98;font-size:11.5px;
+            .hr-flow-no{flex:none;width:24px;height:24px;border-radius:999px;background:#F1F3F5;color:#81858C;font-size:11.5px;
               font-weight:600;display:flex;align-items:center;justify-content:center}
             .hr-flow-txt{display:flex;flex-direction:column;gap:3px;min-width:0}
-            .hr-flow-txt b{font-size:12.5px;font-weight:600;color:#26334F;line-height:1.4}
+            .hr-flow-txt b{font-size:12.5px;font-weight:600;color:#0F1115;line-height:1.4}
             .hr-flow-txt span{font-size:11px;font-weight:400;color:var(--ink3);line-height:1.5;word-break:break-word}
             .hr-flow-step.done{border-color:#D8ECE3;background:#F8FCFA}
             .hr-flow-step.done .hr-flow-no{background:#E4F5EE;color:#15966B}
-            .hr-flow-step.active{border-color:#9EBBFF;background:#F4F8FF;box-shadow:0 5px 14px rgba(40,100,240,.10)}
+            .hr-flow-step.active{border-color:#C3C9D2;background:#F4F8FF;box-shadow:0 5px 14px rgba(15,17,21,.05)}
             .hr-flow-step.active .hr-flow-no{background:var(--brand);color:#fff}
             .hr-flow-step.warn{border-color:#F2D9A8;background:#FFFBF2}
             .hr-flow-step.warn .hr-flow-no{background:#FFF2DF;color:#B26A00}
@@ -1069,10 +1069,10 @@ public class HrWorkbenchController {
             .hr-flow-step.todo{opacity:.76}
             .hr-layout{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(290px,.85fr);gap:16px;align-items:start}
             .hr-progress[hidden]{display:none!important}
-            .hr-progress{margin-bottom:14px;border-color:#BFD3FA;background:#F8FBFF}
-            .hr-progress-track{height:6px;border-radius:999px;background:#E1EBFB;overflow:hidden;margin-bottom:10px}
+            .hr-progress{margin-bottom:14px;border-color:#D7DCE3;background:#F9FAFB}
+            .hr-progress-track{height:6px;border-radius:999px;background:#E2E7F0;overflow:hidden;margin-bottom:10px}
             .hr-progress-track span{display:block;width:38%;height:100%;border-radius:999px;
-              background:linear-gradient(90deg,#3477FF,#70A6FF);animation:hr-slide 1.3s ease-in-out infinite}
+              background:linear-gradient(90deg,#0F1115,#6B6F75);animation:hr-slide 1.3s ease-in-out infinite}
             @keyframes hr-slide{0%{transform:translateX(-110%)}100%{transform:translateX(280%)}}
             @media (prefers-reduced-motion:reduce){.hr-progress-track span{animation:none;width:100%}}
             .hr-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 18px}
@@ -1080,55 +1080,55 @@ public class HrWorkbenchController {
             .hr-field.full{grid-column:1 / -1}
             .hr-field label{margin-bottom:6px}
             .hr-field .hint{margin:6px 0 0}
-            .hr-form input[type=number]{width:100%;border:1px solid #DFE6F1;border-radius:11px;padding:10px 13px;font-size:13px;
-              color:#34425F;background:#F9FBFF;outline:none;font-family:inherit;height:42px;
+            .hr-form input[type=number]{width:100%;border:1px solid #D7DEEA;border-radius:11px;padding:10px 13px;font-size:13px;
+              color:#3A3D42;background:#FFFFFF;outline:none;font-family:inherit;height:42px;
               transition:border-color .16s ease,box-shadow .16s ease,background-color .16s ease}
-            .hr-form input[type=number]:hover{border-color:#CEDBEF}
-            .hr-form input[type=number]:focus{border-color:#8EB1FF;background:#fff;box-shadow:var(--ring)}
+            .hr-form input[type=number]:hover{border-color:#C3C9D2}
+            .hr-form input[type=number]:focus{border-color:#0F1115;background:#fff;box-shadow:var(--ring)}
             .hr-form-foot{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:18px}
             .hr-form-foot .hint{margin:0;max-width:560px}
             .hr-row-form{margin:0;display:inline-flex}
-            .hr-rule-list{margin:10px 0 0;padding-left:18px;color:#4A5A76;font-size:12px;line-height:1.8}
+            .hr-rule-list{margin:10px 0 0;padding-left:18px;color:#61666B;font-size:12px;line-height:1.8}
             .hr-rule-list li{margin-bottom:4px}
-            .hr-rule-list code,.hr-foot code,.hr-trace-body code{font-family:var(--mono);font-size:11px;color:#2E4D88;
-              background:#F0F5FF;border-radius:5px;padding:1px 5px}
+            .hr-rule-list code,.hr-foot code,.hr-trace-body code{font-family:var(--mono);font-size:11px;color:#3A3D42;
+              background:#F1F3F5;border-radius:5px;padding:1px 5px}
             .hr-agent{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px}
-            .hr-agent b{font-size:13px;font-weight:600;color:#182338}
-            .hr-md{font-size:13px;line-height:1.75;color:#33415C}
-            .hr-md h2{font-size:18px;font-weight:600;margin:0 0 10px;color:#17233F;letter-spacing:-.2px}
-            .hr-md h3{font-size:14.5px;font-weight:600;margin:20px 0 8px;color:#1B2B49;border-left:3px solid #B5C9F0;padding-left:9px}
-            .hr-md h4{font-size:13px;font-weight:600;margin:15px 0 6px;color:#263652}
-            .hr-md h5{font-size:12.5px;font-weight:500;margin:12px 0 5px;color:#3A4A65}
+            .hr-agent b{font-size:13px;font-weight:600;color:#0F1115}
+            .hr-md{font-size:13px;line-height:1.75;color:#3A3D42}
+            .hr-md h2{font-size:18px;font-weight:600;margin:0 0 10px;color:#0F1115;letter-spacing:-.2px}
+            .hr-md h3{font-size:14.5px;font-weight:600;margin:20px 0 8px;color:#0F1115;border-left:3px solid #D7DCE3;padding-left:9px}
+            .hr-md h4{font-size:13px;font-weight:600;margin:15px 0 6px;color:#2B2E33}
+            .hr-md h5{font-size:12.5px;font-weight:500;margin:12px 0 5px;color:#3A3D42}
             .hr-md p{margin:7px 0}
             .hr-md .hr-list{margin:7px 0;padding-left:20px}
             .hr-md .hr-list li{margin:3px 0}
-            .hr-md code{font-family:var(--mono);font-size:11.5px;background:#F0F5FF;border-radius:5px;padding:1px 5px;color:#2E4D88}
-            .hr-md hr{border:0;border-top:1px solid #E8EEF8;margin:14px 0}
-            .hr-md .hr-quote{margin:8px 0;padding:8px 12px;border-left:3px solid #9EBBFF;background:#F6F9FF;
-              border-radius:0 9px 9px 0;color:#4C5D7B;font-size:12px;line-height:1.7}
-            .hr-table-wrap{overflow-x:auto;margin:10px 0 4px;border:1px solid #E8EEF8;border-radius:12px}
+            .hr-md code{font-family:var(--mono);font-size:11.5px;background:#F1F3F5;border-radius:5px;padding:1px 5px;color:#3A3D42}
+            .hr-md hr{border:0;border-top:1px solid #E2E7F0;margin:14px 0}
+            .hr-md .hr-quote{margin:8px 0;padding:8px 12px;border-left:3px solid #C3C9D2;background:#F9FAFB;
+              border-radius:0 9px 9px 0;color:#61666B;font-size:12px;line-height:1.7}
+            .hr-table-wrap{overflow-x:auto;margin:10px 0 4px;border:1px solid #E2E7F0;border-radius:12px}
             .hr-md-table{width:100%;border-collapse:collapse;font-size:12px;min-width:auto}
-            .hr-md-table th{background:#F1F6FF;color:#4F6080;font-size:11.5px;white-space:nowrap;padding:9px 11px}
-            .hr-md-table td{padding:9px 11px;border-bottom:1px solid #EEF2F8;vertical-align:top;white-space:normal;line-height:1.6}
+            .hr-md-table th{background:#F1F3F5;color:#61666B;font-size:11.5px;white-space:nowrap;padding:9px 11px}
+            .hr-md-table td{padding:9px 11px;border-bottom:1px solid #EEF0F3;vertical-align:top;white-space:normal;line-height:1.6}
             .hr-md-table tbody tr:last-child td{border-bottom:0}
-            .hr-md-table tbody tr:hover{background:#FAFCFF}
+            .hr-md-table tbody tr:hover{background:#F9FAFB}
             .hr-md-table th:first-child{border-radius:0}
             .hr-md-table th:last-child{border-radius:0}
             .hr-md-table td:first-child,.hr-md-table td:last-child{white-space:normal}
-            .hr-pre{white-space:pre-wrap;word-break:break-word;background:#F7FAFF;border:1px solid #E8EEF8;border-radius:12px;
+            .hr-pre{white-space:pre-wrap;word-break:break-word;background:#F9FAFB;border:1px solid #E2E7F0;border-radius:12px;
               padding:12px 14px;font-size:12px;line-height:1.7;font-family:var(--mono);margin:0}
-            .hr-disclaimer{margin:14px 0 0;padding:10px 12px;border-radius:10px;background:#F7FAFF;color:#7B879C;
+            .hr-disclaimer{margin:14px 0 0;padding:10px 12px;border-radius:10px;background:#F9FAFB;color:#81858C;
               font-size:11.5px;font-weight:400;line-height:1.65}
             .hr-ont-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
             .hr-ont-meta .hint{margin:0}
-            .hr-ont-item{border:1px solid #E8EEF8;border-radius:11px;padding:9px 11px;margin-bottom:8px;background:#FBFDFF}
+            .hr-ont-item{border:1px solid #E2E7F0;border-radius:11px;padding:9px 11px;margin-bottom:8px;background:#FFFFFF}
             .hr-ont-head{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-bottom:4px}
-            .hr-ont-head b{font-size:12px;font-weight:600;color:#20304D}
+            .hr-ont-head b{font-size:12px;font-weight:600;color:#0F1115}
             .hr-ont-item .hint{margin:4px 0 0;font-size:11px}
-            .hr-ont-counts{display:flex;gap:10px;flex-wrap:wrap;margin-top:5px;font-size:11px;color:#6B7B98}
-            .hr-ont-map{margin-top:5px;padding:6px 8px;border-radius:8px;background:#F2F6FD;font-size:11px;line-height:1.6;
-              color:#3A4A65;word-break:break-word}
-            .hr-ont-map code{font-family:var(--mono);color:#2E4D88;font-size:10.8px}
+            .hr-ont-counts{display:flex;gap:10px;flex-wrap:wrap;margin-top:5px;font-size:11px;color:#81858C}
+            .hr-ont-map{margin-top:5px;padding:6px 8px;border-radius:8px;background:#F1F3F5;font-size:11px;line-height:1.6;
+              color:#3A3D42;word-break:break-word}
+            .hr-ont-map code{font-family:var(--mono);color:#3A3D42;font-size:10.8px}
             .hr-ont-map .hint{display:block;margin-top:2px}
             .hr-constraint{display:flex;gap:7px;align-items:flex-start;margin-top:6px;padding:7px 8px;border-radius:8px;
               background:#FFF8F6;font-size:11px;line-height:1.55;color:#7A3A32}
@@ -1136,9 +1136,9 @@ public class HrWorkbenchController {
             .hr-trace-item:first-child{padding-top:0}
             .hr-trace-item:last-of-type{border-bottom:0}
             .hr-trace-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-            .hr-trace-head b{font-size:12.5px;font-weight:600;color:#20304D}
+            .hr-trace-head b{font-size:12.5px;font-weight:600;color:#0F1115}
             .hr-trace-head .hint{margin:0}
-            .hr-trace-no{flex:none;width:24px;height:24px;border-radius:999px;background:#EEF3FB;color:#6B7B98;
+            .hr-trace-no{flex:none;width:24px;height:24px;border-radius:999px;background:#F1F3F5;color:#81858C;
               font-size:11px;font-weight:600;display:inline-flex;align-items:center;justify-content:center}
             .hr-trace-no.done{background:#E4F7F0;color:#15966B}
             .hr-trace-no.warn{background:#FFF4E6;color:#B26A00}
@@ -1146,10 +1146,10 @@ public class HrWorkbenchController {
             .hr-trace-body{margin-top:6px}
             .hr-trace-body > .hint{margin:0}
             .hr-again{margin-top:16px}
-            .hr-again > summary{padding:14px 22px;font-size:13px;font-weight:600;color:#263652;cursor:pointer;list-style:none}
+            .hr-again > summary{padding:14px 22px;font-size:13px;font-weight:600;color:#2B2E33;cursor:pointer;list-style:none}
             .hr-again > summary::-webkit-details-marker{display:none}
             .hr-again > summary:before{content:"+";display:inline-flex;width:18px;height:18px;margin-right:7px;
-              align-items:center;justify-content:center;border-radius:6px;background:#EAF1FF;color:#2864F0;font-weight:600}
+              align-items:center;justify-content:center;border-radius:6px;background:#EBEEF2;color:#0F1115;font-weight:600}
             .hr-again[open] > summary:before{content:"−"}
             .hr-again-body{padding:0 22px 20px}
             .hr-foot{margin-top:14px}
@@ -1162,6 +1162,30 @@ public class HrWorkbenchController {
               .hr-flow{grid-template-columns:1fr}
               .hr-form-grid{grid-template-columns:1fr}
             }
+
+            /* dsh web 风格适配 */
+            .hr-scene{border-color:var(--line);border-radius:16px;box-shadow:var(--shadow)}
+            .hr-scene:hover{border-color:#C3CBD8}
+            .hr-scene.on{border-color:#0F1115;background:#F9FAFB;box-shadow:var(--shadow)}
+            .hr-scene-no{background:#F1F3F5;color:#61666B;border-radius:8px}
+            .hr-flow-step{border-color:var(--line);border-radius:12px}
+            .hr-flow-step.done{border-color:#D5EDE0;background:#F7FCF9}
+            .hr-flow-step.active{border-color:#0F1115;background:#F9FAFB;box-shadow:var(--shadow)}
+            .hr-flow-step.warn{border-color:#F0E0BF;background:#FFFBF2}
+            .hr-flow-step.error{border-color:#F3CFD6;background:#FFF8F8}
+            .hr-progress{border-color:var(--line);background:#F9FAFB}
+            .hr-progress-track{background:#EBEEF2}
+            .hr-progress-track span{background:linear-gradient(90deg,#0F1115,#6B6F75)}
+            .hr-md-table th{background:#F9FAFB;color:#61666B}
+            .hr-md .hr-quote{border-left-color:#C3CBD8;background:#F9FAFB;color:#3A3D42}
+            .hr-md code,.hr-rule-list code,.hr-foot code,.hr-trace-body code{background:#F1F3F5;color:#0F1115}
+            .hr-pre{background:#F9FAFB;border-color:var(--line)}
+            .hr-disclaimer{background:#F9FAFB}
+            .hr-ont-item{background:#fff;border-color:var(--line)}
+            .hr-ont-map{background:#F1F3F5;color:#3A3D42}
+            .hr-table-wrap{border-color:var(--line)}
+            .hr-again > summary:before{background:#F1F3F5;color:#0F1115}
+            .hr-md h3{border-left-color:#D7DCE3}
             </style>
             """;
 }

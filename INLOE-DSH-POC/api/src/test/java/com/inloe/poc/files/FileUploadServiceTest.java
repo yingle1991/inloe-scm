@@ -215,6 +215,11 @@ class FileUploadServiceTest {
         }
 
         @Override
+        public PresignedUrl presignGetInternal(String key) {
+            return presignGet(key);
+        }
+
+        @Override
         public void put(String key, byte[] content, String contentType) {
             objects.put(key, content);
             types.put(key, contentType);

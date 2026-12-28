@@ -29,19 +29,38 @@ public class BidClauseService {
     private final BidBlockStore blocks;
     private final BidClauseStore clauses;
     private final BidModelAssist modelAssist;
+    private final BidAnalysisFusionService fusion;
 
     public BidClauseService(BidDocumentRepository documents, BidBlockStore blocks,
             BidClauseStore clauses) {
-        this(documents, blocks, clauses, null);
+        this(documents, blocks, clauses, null, null);
+    }
+
+    public BidClauseService(BidDocumentRepository documents, BidBlockStore blocks,
+            BidClauseStore clauses, BidModelAssist modelAssist) {
+        this(documents, blocks, clauses, modelAssist, null);
     }
 
     @Autowired
     public BidClauseService(BidDocumentRepository documents, BidBlockStore blocks,
-            BidClauseStore clauses, BidModelAssist modelAssist) {
+            BidClauseStore clauses, BidModelAssist modelAssist, BidAnalysisFusionService fusion) {
         this.documents = documents;
         this.blocks = blocks;
         this.clauses = clauses;
         this.modelAssist = modelAssist;
+        this.fusion = fusion;
+    }
+
+    /** 页面加载时自动把最新 AI 分析结果融合进条款归口与条款分布（幂等）。 */
+    public void syncAnalysis(String tenantId, String projectId) {
+        if (fusion == null) {
+            return;
+        }
+        try {
+            fusion.fuseClauses(tenantId, projectId);
+        } catch (RuntimeException ignored) {
+            // 融合失败不阻塞页面；人工可重新触发分析或归口
+        }
     }
 
     public Map<String, Object> extract(String tenantId, String projectId, String documentId,

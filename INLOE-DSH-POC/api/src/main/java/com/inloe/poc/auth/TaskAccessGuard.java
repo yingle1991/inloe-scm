@@ -48,10 +48,21 @@ public class TaskAccessGuard {
     }
 
     public void requireApprove(String taskId, PilotUserPrincipal user) {
+        requireApprove(taskId, user, false);
+    }
+
+    /**
+     * 应用工坊任务由创建人本人确认自己的部署/访问/删除操作，避免要求额外审批人；
+     * 招采任务仍保持提交人与审批人职责分离。
+     */
+    public void requireApprove(String taskId, PilotUserPrincipal user, boolean allowCreator) {
+        TaskAccess access = requireView(taskId, user);
+        if (allowCreator && user.userId().equals(access.createdBy())) {
+            return;
+        }
         if (!"APPROVER".equals(user.role()) && !isAdmin(user)) {
             deny();
         }
-        TaskAccess access = requireView(taskId, user);
         if (user.userId().equals(access.createdBy())) {
             deny();
         }

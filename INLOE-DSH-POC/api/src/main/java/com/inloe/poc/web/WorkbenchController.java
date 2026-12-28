@@ -2,6 +2,9 @@ package com.inloe.poc.web;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.inloe.poc.auth.PilotUserPrincipal;
+import com.inloe.poc.bid.BidConstants;
+import com.inloe.poc.bid.BidDocumentRepository;
+import com.inloe.poc.bid.BidDocumentView;
 import com.inloe.poc.bid.BidProjectRepository;
 import com.inloe.poc.bid.BidProjectSummary;
 import com.inloe.poc.bid.flow.BidEvalFlow;
@@ -31,6 +34,7 @@ import com.inloe.poc.persistence.TaskPage;
 import com.inloe.poc.persistence.TaskPersistence;
 import com.inloe.poc.persistence.TaskSummary;
 import jakarta.servlet.http.HttpServletResponse;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -40,6 +44,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.dao.DataAccessException;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
@@ -69,6 +74,7 @@ import org.springframework.web.util.UriUtils;
 public class WorkbenchController {
 
     private static final ObjectMapper ERROR_MAPPER = new ObjectMapper();
+    private static final ObjectMapper RESULT_MAPPER = new ObjectMapper();
     private static final Set<String> TERMINAL = Set.of("COMPLETED", "FAILED", "CANCELLED", "TIMEOUT");
     private static final int DEFAULT_PAGE_SIZE = 10;
     private static final List<Integer> PAGE_SIZES = List.of(10, 20, 50);
@@ -77,19 +83,20 @@ public class WorkbenchController {
 
     private static final String STYLE = """
             :root { color-scheme: light;
-              --bg:#F4F7FD; --card:#FFFFFF; --line:#E8EDF6; --line2:#EFF3F9;
-              --ink:#17233F; --ink2:#4B5A77; --ink3:#8792A8;
-              --brand:#2864F0; --brand-strong:#1E5BED; --brandsoft:#E5EFFF;
-              --teal:#0C8A6E; --tealsoft:#E9F7F1;
-              --amber:#B26A00; --ambersoft:#FDF3E2;
-              --red:#C1352B; --redsoft:#FCEBE9;
-              --grays:#F2F5FA; --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
-              --shadow:0 8px 28px rgba(42,78,145,.07);
-              --ring:0 0 0 3px rgba(40,100,240,.12);
+              --bg:#F5F6F8; --card:#FFFFFF; --line:#E2E7F0; --line2:#EEF0F3;
+              --ink:#0F1115; --ink2:#61666B; --ink3:#81858C;
+              --brand:#0F1115; --brand-strong:#43454A; --brandsoft:#EBEEF2;
+              --accent:#4176E6;
+              --teal:#178A4C; --tealsoft:#E6F7EE;
+              --amber:#B26A00; --ambersoft:#FFF4E6;
+              --red:#D13B55; --redsoft:#FEF2F2;
+              --grays:#F1F3F5; --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+              --shadow:0 1px 2px rgba(15,17,21,.04);
+              --ring:0 0 0 3px rgba(15,17,21,.10);
             }
             * { box-sizing: border-box; }
             body { margin: 0; background: var(--bg); color: var(--ink);
-              font-family: "Inter","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",system-ui,-apple-system,"Segoe UI",sans-serif;
+              font-family: -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Helvetica Neue",Helvetica,Arial,sans-serif;
               font-size: 13px; line-height: 1.6; -webkit-font-smoothing: antialiased;
               font-feature-settings: "tnum" 1, "cv11" 1; }
             a { color: inherit; text-decoration: none; }
@@ -102,140 +109,140 @@ public class WorkbenchController {
                 transition-duration: .01ms !important; scroll-behavior: auto !important; }
             }
             ::-webkit-scrollbar { width: 9px; height: 9px; }
-            ::-webkit-scrollbar-thumb { background: #CBD4E2; border-radius: 9px; }
+            ::-webkit-scrollbar-thumb { background: #CFD4DC; border-radius: 9px; }
             .app { display: flex; height: 100vh; overflow: hidden; }
             .sb { width: 252px; flex: 0 0 252px; border-right: 0; padding: 22px 12px 0;
-              background: linear-gradient(165deg,#EAF1FF 0%,#F3F7FF 55%,#E8F0FF 100%);
+              background: linear-gradient(165deg,#EBEEF2 0%,#F9FAFB 55%,#F1F3F5 100%);
               display: flex; flex-direction: column; overflow: hidden; position: relative; }
             .sb:after { content: ""; position: absolute; width: 300px; height: 300px; border-radius: 50%;
               background: rgba(255,255,255,.36); right: -180px; top: 90px; pointer-events: none; }
             .sb-brand { position: relative; z-index: 1; display: flex; gap: 12px; align-items: center;
               margin: 0 8px 28px; }
             .logo { width: 48px; height: 48px; border-radius: 14px; flex: 0 0 48px;
-              background: linear-gradient(145deg,#4D83FF,#174FE0); color: #fff; display: flex; align-items: center;
+              background: linear-gradient(145deg,#0F1115,#0F1115); color: #fff; display: flex; align-items: center;
               justify-content: center; font-weight: 700; font-size: 15px; letter-spacing: .4px;
-              box-shadow: 0 7px 16px rgba(40,100,240,.27); }
-            .sb-brand b { color: #17233F; font-size: 21px; font-weight: 700; letter-spacing: .5px; display: block; line-height: 1.15; }
-            .sb-brand span { font-size: 11px; color: #8492AD; display: block; margin-top: 2px; letter-spacing: .3px; }
+              box-shadow: 0 7px 16px rgba(15,17,21,.12); }
+            .sb-brand b { color: #0F1115; font-size: 21px; font-weight: 700; letter-spacing: .5px; display: block; line-height: 1.15; }
+            .sb-brand span { font-size: 11px; color: #81858C; display: block; margin-top: 2px; letter-spacing: .3px; }
             .new-task { position: relative; z-index: 1; display: flex; align-items: center; justify-content: center; gap: 7px;
               margin: 0 10px 24px; height: 44px; border-radius: 12px;
               background: var(--brand); color: #fff;
-              font-size: 14px; font-weight: 600; box-shadow: 0 6px 14px rgba(40,100,240,.16);
+              font-size: 14px; font-weight: 600; box-shadow: 0 6px 14px rgba(15,17,21,.06);
               transition: transform .18s ease, box-shadow .18s ease, background-color .18s ease; }
-            .new-task:hover { transform: translateY(-1px); background: var(--brand-strong); box-shadow: 0 8px 18px rgba(40,100,240,.2); }
+            .new-task:hover { transform: translateY(-1px); background: var(--brand-strong); box-shadow: 0 8px 18px rgba(15,17,21,.08); }
             .new-task b { font-size: 17px; font-weight: 500; line-height: 1; margin-top: -1px; }
             .sb-proj { position: relative; z-index: 1; padding: 0 6px 10px; }
-            .sb-proj .lbl { font-size: 11px; color: #9AA6BB; margin: 0 0 8px; padding-left: 8px; letter-spacing: .3px; }
-            .proj-btn { width: 100%; text-align: left; background: rgba(255,255,255,.8); border: 1px solid #DFE8F6; color: #182338;
+            .sb-proj .lbl { font-size: 11px; color: #9AA4B2; margin: 0 0 8px; padding-left: 8px; letter-spacing: .3px; }
+            .proj-btn { width: 100%; text-align: left; background: rgba(255,255,255,.8); border: 1px solid #E2E7F0; color: #0F1115;
               border-radius: 12px; padding: 9px 12px; font-size: 12.5px; font-weight: 600; line-height: 1.4;
               display: block; word-break: break-all; }
-            .role { font-size: 11px; color: #8A94A6; margin-top: 8px; padding-left: 8px; }
-            .nav-label { position: relative; z-index: 1; font-size: 11px; color: #9AA6BB; padding: 0 12px;
+            .role { font-size: 11px; color: #81858C; margin-top: 8px; padding-left: 8px; }
+            .nav-label { position: relative; z-index: 1; font-size: 11px; color: #9AA4B2; padding: 0 12px;
               margin: 0 0 8px; letter-spacing: 1px; }
             .sb nav { position: relative; z-index: 1; flex: 1; overflow-y: auto; padding: 0 0 10px; }
             .nav-item { display: flex; align-items: center; gap: 13px; padding: 11px 14px; border-radius: 12px;
-              font-size: 13.5px; color: #4D5B77; margin-bottom: 4px; position: relative; font-weight: 500;
+              font-size: 13.5px; color: #61666B; margin-bottom: 4px; position: relative; font-weight: 500;
               transition: background-color .18s ease, color .18s ease; }
-            .nav-item:hover { background: rgba(255,255,255,.66); color: #2864F0; }
-            .nav-item.on { background: #DCE8FF; color: #2864F0; font-weight: 600; box-shadow: inset 3px 0 var(--brand); }
+            .nav-item:hover { background: rgba(255,255,255,.66); color: #0F1115; }
+            .nav-item.on { background: #EBEEF2; color: #0F1115; font-weight: 600; box-shadow: inset 3px 0 var(--brand); }
             .nav-item .ni { width: 20px; height: 20px; flex: 0 0 20px; opacity: .62; }
             .nav-item.on .ni { opacity: 1; }
             .sb-bottom { margin-top: auto; position: relative; z-index: 1; padding-bottom: 14px; }
             .cityline { height: 86px; opacity: .5;
-              background: linear-gradient(180deg,transparent,#CBDCFF);
+              background: linear-gradient(180deg,transparent,#E2E7F0);
               clip-path: polygon(0 100%,0 70%,8% 70%,13% 46%,18% 70%,24% 60%,30% 100%,36% 100%,42% 30%,48% 100%,55% 70%,62% 100%,70% 48%,76% 100%,84% 66%,90% 100%,100% 55%,100% 100%); }
-            .sb-foot { border-top: 1px solid #DCE5F4; padding: 14px 8px 0; font-size: 11px; color: #9AA6BB;
+            .sb-foot { border-top: 1px solid #E2E7F0; padding: 14px 8px 0; font-size: 11px; color: #9AA4B2;
               display: flex; justify-content: space-between; }
             .main { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
             .topbar { height: 54px; flex: 0 0 54px; background: transparent; border-bottom: 0;
               display: flex; align-items: center; gap: 14px; padding: 0 30px; }
             .crumb { font-size: 13px; color: var(--ink3); display: flex; align-items: center; gap: 10px; }
-            .crumb b { color: #26334F; font-weight: 600; font-size: 13px; }
-            .crumb .sep { color: #B9C3D4; }
+            .crumb b { color: #0F1115; font-weight: 600; font-size: 13px; }
+            .crumb .sep { color: #C3C9D2; }
             .tb-right { margin-left: auto; display: flex; align-items: center; gap: 10px; }
             .tb-user { display: flex; align-items: center; gap: 9px; padding-left: 4px; }
-            .tb-user b { font-size: 13px; font-weight: 600; color: #46536D; }
-            .pillbtn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid #E2E9F4; background: #fff;
+            .tb-user b { font-size: 13px; font-weight: 600; color: #61666B; }
+            .pillbtn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid #E2E7F0; background: #fff;
               border-radius: 999px; padding: 5px 12px; font-size: 12px; color: var(--ink2); font-family: inherit; cursor: pointer;
               transition: border-color .16s ease, color .16s ease, background-color .16s ease; }
-            .pillbtn:hover { border-color: #CFDCEE; color: var(--ink); background: #F8FAFE; }
+            .pillbtn:hover { border-color: #C3C9D2; color: var(--ink); background: #F9FAFB; }
             .pillbtn .dot { width: 6px; height: 6px; border-radius: 50%; background: #17A673;
               box-shadow: 0 0 0 3px rgba(23,166,115,.14); }
-            .avatar { width: 34px; height: 34px; border-radius: 50%; background: linear-gradient(135deg,#DCE8FA,#C7D9F6); color: #274C96;
+            .avatar { width: 34px; height: 34px; border-radius: 50%; background: linear-gradient(135deg,#F1F3F5,#E2E7F0); color: #3A3D42;
               display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600;
-              border: 2px solid #fff; box-shadow: 0 0 0 1px #E3EBF7; }
+              border: 2px solid #fff; box-shadow: 0 0 0 1px #E2E7F0; }
             .topbar form { margin: 0; }
             .viewport { flex: 1; overflow-y: auto; padding: 18px 30px 48px; }
             .page-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 20px; }
-            .page-head h1 { margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -.5px; color: #14203A; line-height: 1.25; }
-            .page-head .sub { margin: 7px 0 0; color: #74829B; font-size: 13px; font-weight: 400; max-width: 860px; line-height: 1.65; }
+            .page-head h1 { margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -.5px; color: #0F1115; line-height: 1.25; }
+            .page-head .sub { margin: 7px 0 0; color: #81858C; font-size: 13px; font-weight: 400; max-width: 860px; line-height: 1.65; }
             .page-head .right { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
             .hero { position: relative; overflow: hidden; border-radius: 18px; border: 0;
-              background: linear-gradient(105deg,#EEF4FF 0%,#E4EEFF 55%,#D4E4FF 100%);
+              background: linear-gradient(105deg,#EBEEF2 0%,#F1F3F5 55%,#F1F3F5 100%);
               min-height: 148px; display: flex; align-items: center; padding: 26px 30px; margin-bottom: 20px;
               box-shadow: var(--shadow); }
             .hero:before { content: ""; position: absolute; inset: 0; pointer-events: none;
               background: radial-gradient(circle at 80% 30%,rgba(255,255,255,.6) 0 3px,transparent 4px),
                 radial-gradient(circle at 72% 72%,rgba(255,255,255,.55) 0 5px,transparent 6px),
                 linear-gradient(90deg,transparent 40%,rgba(255,255,255,.14)); }
-            .hero h1 { margin: 0; font-size: 30px; font-weight: 600; letter-spacing: -.4px; color: #101B31; line-height: 1.25; }
+            .hero h1 { margin: 0; font-size: 30px; font-weight: 600; letter-spacing: -.4px; color: #0F1115; line-height: 1.25; }
             .hero .sub { margin: 8px 0 0; color: #64779D; font-size: 14px; font-weight: 400; max-width: 640px; line-height: 1.65; }
             .hero-body { position: relative; z-index: 1; }
             .hero-art { position: absolute; right: 5%; top: 14px; width: 230px; height: 140px;
               display: flex; align-items: center; justify-content: center; pointer-events: none; }
             .hero-art .orbit { position: absolute; width: 200px; height: 82px; border: 2px solid rgba(255,255,255,.6);
               border-radius: 50%; transform: rotate(-18deg); }
-            .hero-art .clipboard { width: 96px; height: 116px; background: linear-gradient(145deg,#fff,#E8F1FF);
-              border: 5px solid #A8C8FF; border-radius: 13px; transform: rotate(8deg); position: relative;
-              padding: 25px 12px; box-shadow: 12px 15px 24px rgba(89,136,217,.2); }
+            .hero-art .clipboard { width: 96px; height: 116px; background: linear-gradient(145deg,#fff,#F1F3F5);
+              border: 5px solid #D7DCE3; border-radius: 13px; transform: rotate(8deg); position: relative;
+              padding: 25px 12px; box-shadow: 12px 15px 24px rgba(15,17,21,.10); }
             .hero-art .clipboard:before { content: ""; position: absolute; top: -8px; left: 28px; width: 34px; height: 14px;
-              border-radius: 6px; background: var(--brand); box-shadow: 0 3px 6px rgba(40,100,240,.33); }
-            .hero-art .clip-line { height: 7px; background: #D8E4F8; border-radius: 6px; margin: 9px 0; position: relative; }
+              border-radius: 6px; background: var(--brand); box-shadow: 0 3px 6px rgba(15,17,21,.14); }
+            .hero-art .clip-line { height: 7px; background: #E2E7F0; border-radius: 6px; margin: 9px 0; position: relative; }
             .hero-art .clip-line:before { content: "✓"; position: absolute; left: -15px; top: -5px;
               color: var(--brand); font-weight: 900; font-size: 11px; }
             .hero-art .cube { position: absolute; width: 30px; height: 30px; right: 25px; bottom: 23px;
-              background: linear-gradient(135deg,#69BAFF,#2165ED); transform: rotate(25deg);
-              box-shadow: 8px 9px 16px rgba(40,100,240,.33); }
+              background: linear-gradient(135deg,#0F1115,#0F1115); transform: rotate(25deg);
+              box-shadow: 8px 9px 16px rgba(15,17,21,.14); }
             .hero-body { position: relative; z-index: 1; }
             .stack { display: flex; flex-direction: column; gap: 18px; }
-            .card { background: var(--card); border: 1px solid #E9EEF7; border-radius: 16px; box-shadow: 0 6px 22px rgba(42,78,145,.055); }
+            .card { background: var(--card); border: 1px solid #E2E7F0; border-radius: 16px; box-shadow: 0 6px 22px rgba(15,17,21,.04); }
             .card-h { display: flex; align-items: center; gap: 8px; padding: 18px 22px 12px; border-bottom: 0; flex-wrap: wrap; }
-            .card-h h2 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -.1px; color: #1B2943; display: flex; align-items: center; gap: 9px; }
-            .card-h h2:before { content: ""; width: 3px; height: 16px; border-radius: 3px; background: #B5C9F0; }
+            .card-h h2 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -.1px; color: #0F1115; display: flex; align-items: center; gap: 9px; }
+            .card-h h2:before { content: ""; width: 3px; height: 16px; border-radius: 3px; background: #D7DCE3; }
             .card-h .hint { font-size: 12px; color: var(--ink3); font-weight: 400; margin: 0; }
             .card-h .acts { margin-left: auto; display: flex; gap: 10px; align-items: center; }
             .card-b { padding: 4px 22px 20px; }
             .card-b.tight { padding: 0; }
             .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 20px; }
             .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px 24px; }
-            label { display: block; font-size: 12.5px; color: #3F4D68; font-weight: 500; margin-bottom: 6px; }
-            input[type=text], input[type=password], input[type=search], input[type=file], input[type=date], input[type=url], select, textarea { width: 100%; border: 1px solid #DFE6F1;
-              border-radius: 11px; padding: 10px 13px; font-size: 13px; color: #34425F; background: #F9FBFF; outline: none; font-family: inherit;
+            label { display: block; font-size: 12.5px; color: #3A3D42; font-weight: 500; margin-bottom: 6px; }
+            input[type=text], input[type=password], input[type=search], input[type=file], input[type=date], input[type=url], select, textarea { width: 100%; border: 1px solid #D7DEEA;
+              border-radius: 11px; padding: 10px 13px; font-size: 13px; color: #3A3D42; background: #FFFFFF; outline: none; font-family: inherit;
               transition: border-color .16s ease, box-shadow .16s ease, background-color .16s ease; }
             input[type=text], input[type=password], input[type=search], input[type=date], input[type=url], select { height: 42px; }
-            input[type=text]:hover, input[type=password]:hover, input[type=search]:hover, input[type=date]:hover, select:hover, textarea:hover { border-color: #CEDBEF; }
-            input[type=text]:focus, input[type=password]:focus, input[type=search]:focus, input[type=date]:focus, input[type=url]:focus, select:focus, textarea:focus { border-color: #8EB1FF;
+            input[type=text]:hover, input[type=password]:hover, input[type=search]:hover, input[type=date]:hover, select:hover, textarea:hover { border-color: #C3C9D2; }
+            input[type=text]:focus, input[type=password]:focus, input[type=search]:focus, input[type=date]:focus, input[type=url]:focus, select:focus, textarea:focus { border-color: #0F1115;
               background: #fff; box-shadow: var(--ring); }
-            input:disabled { background: #F4F7FC; color: var(--ink2); }
+            input:disabled { background: #F1F3F5; color: var(--ink2); }
             textarea { min-height: 70px; resize: vertical; }
-            .check { display: flex; align-items: center; gap: 8px; margin-top: 0; font-size: 13px; color: #53617B; }
-            .checkline { height: 42px; display: flex; align-items: center; gap: 9px; font-size: 13px; color: #53617B; }
+            .check { display: flex; align-items: center; gap: 8px; margin-top: 0; font-size: 13px; color: #61666B; }
+            .checkline { height: 42px; display: flex; align-items: center; gap: 9px; font-size: 13px; color: #61666B; }
             .grid > div:has(.check) .check + .check { margin-top: 8px; }
             .check input, .checkline input { width: 17px; height: 17px; accent-color: var(--brand); }
-            .btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; border: 1px solid #DCE4F0; background: #fff;
-              border-radius: 10px; padding: 8px 14px; font-size: 12.5px; font-weight: 500; color: #4A5A76; cursor: pointer;
+            .btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; border: 1px solid #E2E7F0; background: #fff;
+              border-radius: 10px; padding: 8px 14px; font-size: 12.5px; font-weight: 500; color: #61666B; cursor: pointer;
               font-family: inherit; white-space: nowrap; transition: border-color .16s ease, color .16s ease, background-color .16s ease, box-shadow .16s ease; }
-            .btn:hover { border-color: #C3D2E8; color: var(--ink); background: #F8FAFD; }
-            .btn.primary { background: #2864F0; border-color: #2864F0; color: #fff; font-weight: 600;
-              box-shadow: 0 4px 10px rgba(40,100,240,.16); }
-            .btn.primary:hover { background: #1E5BED; border-color: #1E5BED; color: #fff; }
+            .btn:hover { border-color: #C3C9D2; color: var(--ink); background: #F9FAFB; }
+            .btn.primary { background: #0F1115; border-color: #0F1115; color: #fff; font-weight: 600;
+              box-shadow: 0 4px 10px rgba(15,17,21,.06); }
+            .btn.primary:hover { background: #43454A; border-color: #43454A; color: #fff; }
             .btn.ghost { background: transparent; border-color: transparent; color: var(--brand); font-weight: 500; }
             .btn.ghost:hover { background: var(--brandsoft); }
-            .btn.danger { color: var(--red); border-color: #F0D2CE; font-weight: 500; }
+            .btn.danger { color: var(--red); border-color: #F3CFD6; font-weight: 500; }
             .btn.danger:hover { background: var(--redsoft); }
             .btn.sm, .btn.small { padding: 4px 10px; font-size: 11.5px; border-radius: 8px; }
-            .btn.secondary { background: #F6F8FC; border-color: #E6ECF6; color: #4A5A76; }
-            .btn.secondary:hover { background: #EEF3FA; border-color: #D5DFEE; color: var(--ink); }
+            .btn.secondary { background: #F9FAFB; border-color: #E2E7F0; color: #61666B; }
+            .btn.secondary:hover { background: #F1F3F5; border-color: #C3C9D2; color: var(--ink); }
             .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; align-items: center; }
             .msg { padding: 10px 13px; border-radius: 10px; font-size: 12px; line-height: 1.5; border: 0; margin: 0 0 12px; }
             .msg.error { background: var(--redsoft); color: #8F2A20; }
@@ -246,19 +253,19 @@ public class WorkbenchController {
             .banner.ok { background: var(--tealsoft); color: #0A6B5E; }
             .banner.bad { background: var(--redsoft); color: #8F2A20; }
             .banner.warn { background: var(--ambersoft); color: #7A4E08; }
-            .banner.info { background: var(--brandsoft); color: #1B3F98; }
+            .banner.info { background: var(--brandsoft); color: #0F1115; }
             .banner b { font-weight: 600; }
             table { width: 100%; border-collapse: collapse; font-size: 13px; }
-            th { text-align: left; font-weight: 500; color: #7B879C; font-size: 11.5px; letter-spacing: .1px;
-              padding: 11px 14px; background: #F5F7FB; border-bottom: 0; white-space: nowrap; }
+            th { text-align: left; font-weight: 500; color: #81858C; font-size: 11.5px; letter-spacing: .1px;
+              padding: 11px 14px; background: #F5F6F8; border-bottom: 0; white-space: nowrap; }
             th:first-child { border-radius: 9px 0 0 9px; }
             th:last-child { border-radius: 0 9px 9px 0; }
-            td { padding: 12px 14px; border-bottom: 1px solid #EDF1F7; vertical-align: middle; color: #34425C; font-size: 13px; line-height: 1.6; }
+            td { padding: 12px 14px; border-bottom: 1px solid #EEF0F3; vertical-align: middle; color: #3A3D42; font-size: 13px; line-height: 1.6; }
             tbody tr:last-child td { border-bottom: 0; }
-            tbody tr:hover { background: #FAFCFF; }
+            tbody tr:hover { background: #F9FAFB; }
             th:last-child, td:last-child { white-space: nowrap; }
             td:first-child { white-space: nowrap; }
-            td a { color: #22314E; font-weight: 500; }
+            td a { color: #0F1115; font-weight: 500; }
             td a:hover { color: var(--brand); text-decoration: underline; }
             .empty { color: var(--ink3); text-align: center; padding: 26px 0; }
             .badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; border-radius: 999px;
@@ -267,24 +274,24 @@ public class WorkbenchController {
             .badge.ok { background: #E4F7F0; color: #15966B; }
             .badge.warn { background: #FFF4E6; color: #B26A00; }
             .badge.bad { background: #FFF0F0; color: #DC6262; }
-            .badge.run { background: #EAF0FF; color: #2A55C9; }
-            .badge.muted { background: var(--grays); color: #61708A; }
+            .badge.run { background: #EBEEF2; color: #3A3D42; }
+            .badge.muted { background: var(--grays); color: #81858C; }
             dl { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 8px 16px; margin: 0; font-size: 12.5px; }
             dt { color: var(--ink3); font-weight: 400; }
-            dd { margin: 0; font-weight: 400; color: #34425C; word-break: break-all; }
+            dd { margin: 0; font-weight: 400; color: #3A3D42; word-break: break-all; }
             @media (min-width: 960px) {
               .card-b > dl { grid-template-columns: 116px minmax(0, 1fr) 116px minmax(0, 1fr); }
             }
             .tid { font-family: var(--mono); letter-spacing: 0; font-weight: 600; }
             .page-head h1 .tid { font-size: 16.5px; }
-            input[type=file] { padding: 8px 10px; border: 1px dashed #CFDDF2; background: #FAFCFF; }
-            input[type=file]:hover { border-color: #AEC6EA; background: #F6FAFF; }
-            input[type=file]::file-selector-button { margin-right: 10px; border: 1px solid #DDE5F1;
-              background: #fff; color: #2F4E86; border-radius: 8px; padding: 5px 12px; font-size: 12px; font-weight: 500;
+            input[type=file] { padding: 8px 10px; border: 1px dashed #D7DCE3; background: #F9FAFB; }
+            input[type=file]:hover { border-color: #C3C9D2; background: #F9FAFB; }
+            input[type=file]::file-selector-button { margin-right: 10px; border: 1px solid #E2E7F0;
+              background: #fff; color: #3A3D42; border-radius: 8px; padding: 5px 12px; font-size: 12px; font-weight: 500;
               font-family: inherit; cursor: pointer; transition: border-color .16s ease, color .16s ease; }
-            input[type=file]::file-selector-button:hover { border-color: #BFD2EE; color: var(--brand); }
-            input[type=file]::-webkit-file-upload-button { margin-right: 10px; border: 1px solid #DDE5F1;
-              background: #fff; color: #2F4E86; border-radius: 8px; padding: 5px 12px; font-size: 12px;
+            input[type=file]::file-selector-button:hover { border-color: #0F1115; color: var(--brand); }
+            input[type=file]::-webkit-file-upload-button { margin-right: 10px; border: 1px solid #E2E7F0;
+              background: #fff; color: #3A3D42; border-radius: 8px; padding: 5px 12px; font-size: 12px;
               font-family: inherit; cursor: pointer; }
             .hint { color: var(--ink3); font-size: 11.5px; line-height: 1.7; margin: 10px 0 0; }
             .card-b > .hint:first-child { margin-top: 0; }
@@ -293,17 +300,17 @@ public class WorkbenchController {
             .event .event-detail { margin: 2px 0 0 36px; color: var(--ink2); }
             .event .thinking-btn { margin: 6px 0 0 36px; }
             .event .thinking-text { margin: 6px 0 0 36px; max-height: 320px; overflow: auto; }
-            .approval { border: 1px solid #ECF1F9; border-radius: 12px; padding: 13px 14px; margin-top: 10px; background: #FAFCFF; }
+            .approval { border: 1px solid #EEF0F3; border-radius: 12px; padding: 13px 14px; margin-top: 10px; background: #F9FAFB; }
             .card-b > .approval:first-child { margin-top: 0; }
             .approval p { margin: 6px 0; font-size: 12px; }
             .approval > :last-child { margin-bottom: 0; }
             .approval-state { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-            .tag { display: inline-block; background: var(--grays); color: #5B6A85; border: 0;
+            .tag { display: inline-block; background: var(--grays); color: #61666B; border: 0;
               border-radius: 6px; padding: 0 8px; font-size: 11px; line-height: 18px; white-space: nowrap; }
             .tag + .hint, td b + .hint { display: block; }
             .analysis { display: grid; gap: 16px; }
             .analysis-summary { margin: 0; padding: 12px 14px; border-left: 3px solid var(--brand); border-radius: 0 10px 10px 0;
-              background: #F5F9FF; font-size: 12.5px; line-height: 1.7; }
+              background: #F9FAFB; font-size: 12.5px; line-height: 1.7; }
             .analysis h3 { margin: 0 0 9px; font-size: 13.5px; font-weight: 600; color: var(--ink); }
             .analysis-kv { grid-template-columns: 150px minmax(0, 1fr); }
             .analysis section p { margin: 0; font-size: 12.5px; line-height: 1.7; }
@@ -311,7 +318,7 @@ public class WorkbenchController {
             .table-wrap { overflow-x: auto; }
             .card .table-wrap { padding: 0 22px; }
             .org-toggle { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px;
-              padding: 0; margin-right: 2px; border: 0; border-radius: 5px; background: none; color: #7C8AA3;
+              padding: 0; margin-right: 2px; border: 0; border-radius: 5px; background: none; color: #81858C;
               font-size: 11px; line-height: 1; cursor: pointer; flex: none; }
             .org-toggle:hover { background: #EDF3FC; color: var(--brand); }
             .org-leaf { display: inline-block; width: 22px; flex: none; }
@@ -320,48 +327,48 @@ public class WorkbenchController {
             .card-b input.org-filter { margin-bottom: 8px; }
             .grid > .grid-wide { grid-column: 1 / -1; }
             .grant-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 42px;
-              padding: 7px 9px; border: 1px solid #DFE6F1; border-radius: 11px; background: #F9FBFF; }
-            .grant-chips:empty::before { content: attr(data-empty); color: #94A3B8; font-size: 12px; padding: 2px 4px; }
+              padding: 7px 9px; border: 1px solid #D7DEEA; border-radius: 11px; background: #FFFFFF; }
+            .grant-chips:empty::before { content: attr(data-empty); color: #9AA4B2; font-size: 12px; padding: 2px 4px; }
             .grant-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px 3px 10px;
-              border-radius: 999px; background: #E9F1FF; color: #1D4ED8; font-size: 12px; font-weight: 600; }
-            .grant-chip-code { color: #6B8CC7; font-size: 11px; font-weight: 500; }
-            .grant-remove { border: 0; background: none; color: #4B72B8; cursor: pointer; font-size: 15px;
+              border-radius: 999px; background: #EBEEF2; color: #0F1115; font-size: 12px; font-weight: 600; }
+            .grant-chip-code { color: #81858C; font-size: 11px; font-weight: 500; }
+            .grant-remove { border: 0; background: none; color: #61666B; cursor: pointer; font-size: 15px;
               line-height: 1; padding: 2px 4px; border-radius: 999px; }
-            .grant-remove:hover { background: #D7E6FF; color: #C4382D; }
+            .grant-remove:hover { background: #EBEEF2; color: #C4382D; }
             .grant-add { position: relative; margin-top: 8px; }
             .grant-results { position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 4px);
-              max-height: 240px; overflow-y: auto; padding: 6px; background: #fff; border: 1px solid #DCE5F2;
+              max-height: 240px; overflow-y: auto; padding: 6px; background: #fff; border: 1px solid #E2E7F0;
               border-radius: 11px; box-shadow: 0 14px 32px rgba(15, 23, 42, .14); }
             .grant-result { display: flex; align-items: center; justify-content: space-between; gap: 10px;
               width: 100%; padding: 7px 9px; border: 0; border-radius: 8px; background: none; font: inherit;
-              font-size: 12.5px; color: #27364F; text-align: left; cursor: pointer; }
-            .grant-result:hover, .grant-result:focus { background: #F1F6FF; color: var(--brand-strong); outline: none; }
+              font-size: 12.5px; color: #2B2E33; text-align: left; cursor: pointer; }
+            .grant-result:hover, .grant-result:focus { background: #F1F3F5; color: var(--brand-strong); outline: none; }
             .grant-result .hint { font-size: 11px; flex: none; }
-            .grant-empty { padding: 8px 10px; color: #94A3B8; font-size: 12px; }
+            .grant-empty { padding: 8px 10px; color: #9AA4B2; font-size: 12px; }
             .grant-chips.inline { gap: 4px; min-height: 0; padding: 0; border: 0; background: none; }
-            .grant-chip.plain { padding: 3px 8px; background: #EEF3FA; color: #54657F; font-weight: 500; }
-            .task-id, .seq { font-family: var(--mono); font-weight: 600; color: #263652; letter-spacing: 0; }
-            .count { font-size: 12px; color: #8A96AA; font-weight: 400; }
+            .grant-chip.plain { padding: 3px 8px; background: #F1F3F5; color: #61666B; font-weight: 500; }
+            .task-id, .seq { font-family: var(--mono); font-weight: 600; color: #2B2E33; letter-spacing: 0; }
+            .count { font-size: 12px; color: #81858C; font-weight: 400; }
             .link-btn { display: inline-flex; align-items: center; border: 0; background: none; color: var(--brand);
               font: inherit; font-size: 12.5px; font-weight: 500; padding: 4px 0; cursor: pointer; }
             .link-btn:hover { color: var(--brand-strong); text-decoration: underline; }
             .table-bottom { display: flex; align-items: center; justify-content: space-between; gap: 12px;
-              color: #8A96AA; font-size: 12px; padding: 4px 0 2px; flex-wrap: wrap; }
+              color: #81858C; font-size: 12px; padding: 4px 0 2px; flex-wrap: wrap; }
             .pagination { display: flex; gap: 7px; align-items: center; }
             .page { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; height: 32px;
-              padding: 0 6px; border: 1px solid #E3E9F3; background: #fff; color: #73809A; border-radius: 8px;
+              padding: 0 6px; border: 1px solid #E2E7F0; background: #fff; color: #81858C; border-radius: 8px;
               font-size: 12px; font-weight: 500; }
-            .page:hover { border-color: #C9D7EC; color: var(--brand); }
-            .page.on { background: var(--brandsoft); border-color: #B9CEF8; color: var(--brand-strong); font-weight: 600; }
+            .page:hover { border-color: #C3C9D2; color: var(--brand); }
+            .page.on { background: var(--brandsoft); border-color: #D7DCE3; color: var(--brand-strong); font-weight: 600; }
             .page.off { opacity: .45; pointer-events: none; }
-            .page.gap { border: 0; background: none; min-width: 18px; color: #A6B0C2; }
+            .page.gap { border: 0; background: none; min-width: 18px; color: #9AA4B2; }
             .form3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px 24px; }
             .form-note { margin: 0; max-width: 620px; }
             label .hint { font-weight: 400; }
             .checkline label { margin: 0; font-weight: 400; color: inherit; font-size: 13px; cursor: pointer; }
             .form-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 18px; flex-wrap: wrap; }
             .form-foot .actions { margin-top: 0; }
-            details.more { margin-top: 16px; padding-top: 4px; border-top: 1px dashed #E8EDF6; }
+            details.more { margin-top: 16px; padding-top: 4px; border-top: 1px dashed #E2E7F0; }
             details.more > summary { list-style: none; display: inline-flex; align-items: center; gap: 6px;
               color: var(--brand); font-size: 12.5px; font-weight: 500; padding: 9px 0; cursor: pointer; }
             details.more > summary::-webkit-details-marker { display: none; }
@@ -375,37 +382,37 @@ public class WorkbenchController {
             .analysis table th:last-child, .analysis table td:last-child { white-space: normal; }
             .evidence { margin-top: 5px; color: var(--ink3); font-size: 11.5px; line-height: 1.6; }
             .evidence q { color: var(--ink2); quotes: "「" "」"; }
-            .muted { color: #8B96AB; font-weight: 400; }
-            .meta, time, .sub-note, .remark { color: #8B96AB; font-size: 11.5px; font-weight: 400; line-height: 1.55; }
-            .amount { font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -.2px; color: #17233F; }
+            .muted { color: #81858C; font-weight: 400; }
+            .meta, time, .sub-note, .remark { color: #81858C; font-size: 11.5px; font-weight: 400; line-height: 1.55; }
+            .amount { font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -.2px; color: #0F1115; }
             .amount.accent, .metric .v.accent { color: var(--brand-strong); }
             .score-line { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; }
             .score-line span { background: var(--grays); border-radius: 999px; padding: 3px 10px; font-size: 11.5px; color: var(--ink2); }
             .score-line .btn { margin-left: auto; }
             .coverage-bar { height: 6px; background: var(--grays); border-radius: 3px; overflow: hidden; margin: 0 0 12px; }
             .coverage-bar span { display: block; height: 100%; background: var(--brand); }
-            pre { background: #F7FAFE; border: 1px solid #EDF2F9; border-radius: 10px; padding: 12px; overflow: auto;
-              font-family: var(--mono); font-size: 11.5px; line-height: 1.55; color: #3E4A5E; white-space: pre-wrap; word-break: break-word; }
+            pre { background: #F9FAFB; border: 1px solid #EEF0F3; border-radius: 10px; padding: 12px; overflow: auto;
+              font-family: var(--mono); font-size: 11.5px; line-height: 1.55; color: #3A3D42; white-space: pre-wrap; word-break: break-word; }
             .inline-form { display: inline; }
             .metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px; margin-bottom: 22px; }
-            .metric { background: transparent; border: 0; border-left: 2px solid #E1E9F5; border-radius: 0; padding: 2px 0 2px 14px;
+            .metric { background: transparent; border: 0; border-left: 2px solid #E2E7F0; border-radius: 0; padding: 2px 0 2px 14px;
               box-shadow: none; position: relative; overflow: hidden; }
-            .metric .k { font-size: 11.5px; font-weight: 500; color: #7B879C; letter-spacing: .1px; }
-            .metric .v { font-size: 28px; font-weight: 600; letter-spacing: -.7px; margin: 4px 0 2px; color: #17233F;
+            .metric .k { font-size: 11.5px; font-weight: 500; color: #81858C; letter-spacing: .1px; }
+            .metric .v { font-size: 28px; font-weight: 600; letter-spacing: -.7px; margin: 4px 0 2px; color: #0F1115;
               font-variant-numeric: tabular-nums; line-height: 1.15; }
-            .metric .d { font-size: 11.5px; font-weight: 400; color: #8B96AB; line-height: 1.5; }
+            .metric .d { font-size: 11.5px; font-weight: 400; color: #81858C; line-height: 1.5; }
             .tabs { display: inline-flex; gap: 4px; flex-wrap: wrap; margin: 0 0 16px; padding: 4px;
-              background: #F0F3F9; border: 0; border-radius: 999px; box-shadow: none; }
+              background: #F1F3F5; border: 0; border-radius: 999px; box-shadow: none; }
             .card-h .tabs { margin: 0; }
             .tab { display: inline-flex; align-items: center; padding: 6px 14px; font-size: 12px; font-weight: 500;
-              color: #66758F; border-radius: 999px; border-bottom: 0; margin-bottom: 0;
+              color: #81858C; border-radius: 999px; border-bottom: 0; margin-bottom: 0;
               transition: color .16s ease, background-color .16s ease, box-shadow .16s ease; }
-            .tab:hover { color: #26334F; background: #E6ECF6; }
-            .tab.on { color: var(--brand-strong); background: #fff; font-weight: 600; box-shadow: 0 1px 3px rgba(23,35,63,.10); }
+            .tab:hover { color: #0F1115; background: #E2E7F0; }
+            .tab.on { color: var(--brand-strong); background: #fff; font-weight: 600; box-shadow: 0 1px 3px rgba(15,17,21,.08); }
             .matrix-table td, .matrix-table th { text-align: center; }
             .matrix-table td:first-child, .matrix-table th:first-child { text-align: left; }
             .matrix-table td.n { font-variant-numeric: tabular-nums; }
-            .matrix-table td.nz { color: var(--brand); font-weight: 600; background: #F7FAFF; }
+            .matrix-table td.nz { color: var(--brand); font-weight: 600; background: #F9FAFB; }
             .form-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
             .form-row select, .form-row input[type=text] { width: auto; min-width: 90px; padding: 3px 7px; font-size: 11.5px; }
             .stack > * + * { margin-top: 14px; }
@@ -425,104 +432,104 @@ public class WorkbenchController {
             .flow-template-grid label { margin-bottom: 4px; }
             .flow-template-grid input, .flow-template-grid textarea { font-size: 12.5px; }
             .flow-canvas { display: flex; align-items: stretch; gap: 8px; overflow-x: auto; padding: 14px 12px;
-              border: 1px solid #E3EAF5; border-radius: 14px;
-              background-color: #F7FAFE;
-              background-image: radial-gradient(#D7E1F0 1px, transparent 1px); background-size: 14px 14px; }
+              border: 1px solid #E2E7F0; border-radius: 14px;
+              background-color: #F9FAFB;
+              background-image: radial-gradient(#E2E7F0 1px, transparent 1px); background-size: 14px 14px; }
             .flow-stage { flex: 1 1 0; min-width: 176px; display: flex; flex-direction: column; gap: 8px;
-              background: rgba(255,255,255,.96); border: 1px solid #DCE5F2; border-radius: 14px; padding: 10px;
+              background: rgba(255,255,255,.96); border: 1px solid #E2E7F0; border-radius: 14px; padding: 10px;
               box-shadow: 0 4px 14px rgba(15,23,42,.05); }
             .flow-stage-h { display: flex; align-items: baseline; gap: 6px; }
             .flow-stage-no { flex: none; width: 20px; height: 20px; border-radius: 999px; background: var(--brand);
               color: #fff; font-size: 11px; font-weight: 600; display: inline-flex; align-items: center;
               justify-content: center; }
-            .flow-stage-h b { font-size: 12.5px; color: #263652; }
+            .flow-stage-h b { font-size: 12.5px; color: #2B2E33; }
             .flow-stage-h .hint { font-size: 10.5px; }
-            .flow-emp { border: 1px solid #E3EAF5; border-radius: 10px; padding: 8px 8px 7px; background: #fff;
+            .flow-emp { border: 1px solid #E2E7F0; border-radius: 10px; padding: 8px 8px 7px; background: #fff;
               transition: opacity .16s ease, background-color .16s ease, border-color .16s ease; }
-            .flow-emp:has(input[type=checkbox]:not(:checked)) { opacity: .5; background: #F4F7FB;
+            .flow-emp:has(input[type=checkbox]:not(:checked)) { opacity: .5; background: #F1F3F5;
               border-style: dashed; }
             .flow-emp-head { display: flex; align-items: flex-start; gap: 6px; margin: 0; font-size: 12px;
-              font-weight: 600; color: #263652; line-height: 1.35; cursor: pointer; }
+              font-weight: 600; color: #2B2E33; line-height: 1.35; cursor: pointer; }
             .flow-emp-head input[type=checkbox] { margin: 1px 0 0; flex: none; accent-color: var(--brand); }
             .flow-emp-head input[type=checkbox]:disabled { cursor: default; }
             .flow-emp-meta { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 6px;
-              font-size: 10.5px; color: #73809A; }
+              font-size: 10.5px; color: #81858C; }
             .flow-emp-meta input[type=number] { width: 66px; padding: 3px 6px; font-size: 11.5px;
-              border: 1px solid #DCE5F2; border-radius: 6px; margin: 0; }
-            .flow-emp-fb { margin-top: 5px; font-size: 10.5px; color: #8A96AA; line-height: 1.45; }
+              border: 1px solid #E2E7F0; border-radius: 6px; margin: 0; }
+            .flow-emp-fb { margin-top: 5px; font-size: 10.5px; color: #81858C; line-height: 1.45; }
             .flow-badge { display: inline-flex; align-items: center; font-size: 10px; font-weight: 500;
-              border-radius: 999px; padding: 1px 7px; background: #EAF0FF; color: #2A55C9; }
+              border-radius: 999px; padding: 1px 7px; background: #EBEEF2; color: #3A3D42; }
             .flow-badge.req { background: #E4F7F0; color: #15966B; }
             .flow-badge.lock { background: #FFF4E6; color: #B26A00; }
-            .flow-gate { border: 1px dashed #D6A62B; background: #FFFBEB; border-radius: 10px; padding: 8px;
+            .flow-gate { border: 1px dashed #E0C368; background: #FFFBEB; border-radius: 10px; padding: 8px;
               font-size: 11.5px; color: #7A5B00; line-height: 1.4; }
             .flow-gate b { display: block; font-size: 12px; margin-bottom: 3px; }
-            .flow-local { border: 1px dashed #B9C6DC; background: #F7FAFE; border-radius: 10px; padding: 8px;
-              font-size: 11.5px; color: #54657F; line-height: 1.4; }
-            .flow-arrow { flex: 0 0 16px; align-self: center; text-align: center; color: #9FB0CC;
+            .flow-local { border: 1px dashed #C3C9D2; background: #F9FAFB; border-radius: 10px; padding: 8px;
+              font-size: 11.5px; color: #61666B; line-height: 1.4; }
+            .flow-arrow { flex: 0 0 16px; align-self: center; text-align: center; color: #9AA4B2;
               font-size: 16px; font-weight: 500; user-select: none; }
             .flow-template-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
             .flow-template-actions .hint { margin: 0; }
             /* 标书撰写：聊天式工作台 */
             .writing-chat { max-width: 1040px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
             .writing-chat-head { display: flex; align-items: center; gap: 12px; padding: 14px 18px;
-              border: 1px solid #E7EDF8; border-radius: 18px; background: linear-gradient(120deg,#fff,#F6FAFF);
+              border: 1px solid #E2E7F0; border-radius: 18px; background: linear-gradient(120deg,#fff,#F9FAFB);
               box-shadow: var(--shadow); }
             .writing-chat-avatar { width: 42px; height: 42px; border-radius: 14px; flex: none;
-              background: linear-gradient(135deg,#3477FF,#1E5BED); color: #fff; display: flex;
+              background: linear-gradient(135deg,#0F1115,#43454A); color: #fff; display: flex;
               align-items: center; justify-content: center; font-size: 13px; font-weight: 600;
-              letter-spacing: .5px; box-shadow: 0 8px 18px rgba(40,100,240,.2); }
-            .writing-chat-head .title { font-size: 14px; font-weight: 600; color: #182338; display: flex;
+              letter-spacing: .5px; box-shadow: 0 8px 18px rgba(15,17,21,.08); }
+            .writing-chat-head .title { font-size: 14px; font-weight: 600; color: #0F1115; display: flex;
               align-items: center; gap: 8px; flex-wrap: wrap; }
             .writing-chat-head .status { display: inline-flex; align-items: center; gap: 5px; font-size: 11px;
-              font-weight: 500; color: #61708A; }
+              font-weight: 500; color: #81858C; }
             .writing-chat-head .status:before { content: ""; width: 7px; height: 7px; border-radius: 999px;
               background: #18B37A; box-shadow: 0 0 0 3px rgba(24,179,122,.12); }
-            .writing-chat-head .head-sub { margin-top: 3px; font-size: 12px; color: #74829B; }
+            .writing-chat-head .head-sub { margin-top: 3px; font-size: 12px; color: #81858C; }
             .writing-chat-head .head-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
             .writing-pick { position: relative; }
             .writing-pick summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center;
-              gap: 6px; border: 1px solid #DCE5F2; background: #fff; border-radius: 999px; padding: 7px 12px;
-              font-size: 12px; font-weight: 500; color: #50617E; user-select: none; }
+              gap: 6px; border: 1px solid #E2E7F0; background: #fff; border-radius: 999px; padding: 7px 12px;
+              font-size: 12px; font-weight: 500; color: #61666B; user-select: none; }
             .writing-pick summary::-webkit-details-marker { display: none; }
-            .writing-pick summary:hover { border-color: #C9D7EC; color: var(--ink); }
+            .writing-pick summary:hover { border-color: #C3C9D2; color: var(--ink); }
             .writing-pick-body { position: absolute; right: 0; top: calc(100% + 8px); width: min(340px, 82vw);
-              padding: 12px; border: 1px solid #E1E9F6; border-radius: 14px; background: #fff;
-              box-shadow: 0 14px 34px rgba(25,52,102,.16); z-index: 30; }
+              padding: 12px; border: 1px solid #E2E7F0; border-radius: 14px; background: #fff;
+              box-shadow: 0 14px 34px rgba(15,17,21,.12); z-index: 30; }
             .writing-pick-body .filters { grid-template-columns: 1fr; margin: 0; }
             .writing-pick-body .filter-actions .btn { width: 100%; }
             .writing-chat-stream { display: flex; flex-direction: column; gap: 14px; padding: 18px 20px;
-              border: 1px solid #E7EDF8; border-radius: 20px; background: var(--card);
+              border: 1px solid #E2E7F0; border-radius: 20px; background: var(--card);
               box-shadow: var(--shadow); min-height: 360px; }
             .writing-msg { display: flex; align-items: flex-start; gap: 10px; max-width: 94%; }
             .writing-msg.user { align-self: flex-end; flex-direction: row-reverse; max-width: 82%; }
             .writing-msg .avatar { width: 30px; height: 30px; border-radius: 10px; flex: none;
-              background: #EAF0FF; color: #2A55C9; display: flex; align-items: center; justify-content: center;
+              background: #EBEEF2; color: #3A3D42; display: flex; align-items: center; justify-content: center;
               font-size: 11px; font-weight: 600; }
-            .writing-msg .bubble { flex: 1; min-width: 0; padding: 12px 14px; border: 1px solid #E8EEF8;
-              border-radius: 6px 16px 16px 16px; background: #F8FAFE; color: #36435F; font-size: 13px;
+            .writing-msg .bubble { flex: 1; min-width: 0; padding: 12px 14px; border: 1px solid #E2E7F0;
+              border-radius: 6px 16px 16px 16px; background: #F9FAFB; color: #3A3D42; font-size: 13px;
               line-height: 1.7; }
-            .writing-msg.user .bubble { background: #EAF2FF; border-color: #D7E5FF; color: #1B3F98;
+            .writing-msg.user .bubble { background: #EBEEF2; border-color: #E2E7F0; color: #0F1115;
               border-radius: 16px 6px 16px 16px; }
             .writing-msg .bubble p { margin: 0 0 8px; }
             .writing-msg .bubble p:last-child { margin-bottom: 0; }
             .writing-msg .bubble .banner { margin: 0; }
             .writing-tool { display: flex; align-items: center; gap: 8px; margin: 7px 0; padding: 7px 10px;
-              border: 1px solid #E8EEF8; border-radius: 11px; background: #fff; font-size: 12px; color: #53617B; }
+              border: 1px solid #E2E7F0; border-radius: 11px; background: #fff; font-size: 12px; color: #61666B; }
             .writing-tool .ico { width: 18px; height: 18px; border-radius: 999px; flex: none; display: inline-flex;
               align-items: center; justify-content: center; font-size: 10px; font-weight: 600; }
             .writing-tool.done .ico { background: #E4F7F0; color: #15966B; }
             .writing-tool.todo .ico { background: #FFF4E6; color: #B26A00; }
-            .writing-tool b { color: #263652; font-weight: 600; }
-            .writing-tool .st { margin-left: auto; font-size: 11px; color: #73809A; white-space: nowrap; }
+            .writing-tool b { color: #2B2E33; font-weight: 600; }
+            .writing-tool .st { margin-left: auto; font-size: 11px; color: #81858C; white-space: nowrap; }
             .writing-stats { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
             .writing-stat { display: inline-flex; align-items: baseline; gap: 4px; padding: 5px 10px;
-              border: 1px solid #E1E9F6; border-radius: 999px; background: #fff; font-size: 11.5px; color: #687590; }
-            .writing-stat b { font-size: 13px; color: #22314E; font-variant-numeric: tabular-nums; }
+              border: 1px solid #E2E7F0; border-radius: 999px; background: #fff; font-size: 11.5px; color: #81858C; }
+            .writing-stat b { font-size: 13px; color: #0F1115; font-variant-numeric: tabular-nums; }
             .writing-quick { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 2px; }
             .writing-quick .btn { border-radius: 999px; padding: 6px 12px; font-size: 12px; background: #fff; }
             .writing-fold { margin: 0; }
-            .writing-fold > summary { cursor: pointer; font-size: 12.5px; font-weight: 600; color: #31425F;
+            .writing-fold > summary { cursor: pointer; font-size: 12.5px; font-weight: 600; color: #3A3D42;
               padding: 2px 0; user-select: none; }
             .writing-fold > summary:hover { color: var(--brand); }
             .writing-fold > .card { margin-top: 10px; }
@@ -532,23 +539,89 @@ public class WorkbenchController {
             .writing-chat .card-b { padding: 0; }
             .writing-chat .metric-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
             .writing-chat .metric { padding: 10px 12px; border-radius: 12px; box-shadow: none;
-              border: 1px solid #E8EEF8; background: #fff; }
-            .writing-chat .card-b[style] { border-top-color: #E7EDF8 !important; }
+              border: 1px solid #E2E7F0; background: #fff; }
+            .writing-chat .card-b[style] { border-top-color: #E2E7F0 !important; }
             .writing-quickbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 0 4px 8px; }
             .writing-quickbar:empty { display: none; }
             .writing-quickbar .btn { border-radius: 999px; padding: 6px 12px; font-size: 12px;
-              box-shadow: 0 4px 12px rgba(25,52,102,.08); }
+              box-shadow: 0 4px 12px rgba(15,17,21,.06); }
             .writing-composer-wrap { position: sticky; bottom: 12px; z-index: 20; }
             .writing-composer { display: flex; align-items: flex-end; gap: 10px; padding: 10px 12px;
-              border: 1px solid #DCE6F5; border-radius: 18px; background: rgba(255,255,255,.97);
-              box-shadow: 0 10px 28px rgba(25,52,102,.13); backdrop-filter: blur(8px); }
+              border: 1px solid #E2E7F0; border-radius: 18px; background: rgba(255,255,255,.97);
+              box-shadow: 0 10px 28px rgba(15,17,21,.10); backdrop-filter: blur(8px); }
             .writing-composer textarea { flex: 1; min-height: 44px; max-height: 150px; resize: vertical;
-              border-radius: 13px; background: #F8FAFE; margin: 0; }
+              border-radius: 13px; background: #F9FAFB; margin: 0; }
             .writing-composer .btn { height: 44px; padding-left: 20px; padding-right: 20px; border-radius: 13px; }
-            .writing-composer-hint { margin: 6px 4px 0; font-size: 11.5px; color: #7B88A0; }
-            .writing-composer.is-disabled { background: #F7F9FC; }
-            .writing-composer.is-disabled textarea { background: #F1F4FA; color: #7B88A0; cursor: not-allowed; }
+            .writing-composer-hint { margin: 6px 4px 0; font-size: 11.5px; color: #81858C; }
+            .writing-composer.is-disabled { background: #F9FAFB; }
+            .writing-composer.is-disabled textarea { background: #F1F3F5; color: #81858C; cursor: not-allowed; }
             .writing-composer.is-disabled .btn { opacity: .45; box-shadow: none; cursor: not-allowed; }
+            /* 采购方三阶段 AI 工作台 */
+            .stage-tabs { margin-bottom: 8px; }
+            .sub-tabs { display: flex; margin: 0 0 16px; background: transparent; padding: 0; gap: 6px; }
+            .sub-tabs .tab { border: 1px solid var(--line); background: var(--card); color: var(--ink2); }
+            .sub-tabs .tab:hover { border-color: #C3C9D2; color: var(--ink); background: var(--card); }
+            .sub-tabs .tab.on { background: var(--brand); color: #fff; border-color: var(--brand); }
+            .stage-rail { display: flex; gap: 10px; align-items: stretch; margin: 0 0 18px; }
+            .stage-step { flex: 1 1 0; min-width: 0; display: flex; gap: 10px; align-items: flex-start;
+              padding: 11px 13px; border: 1px solid var(--line); border-radius: 14px; background: var(--card);
+              transition: border-color .16s ease, box-shadow .16s ease, transform .16s ease; }
+            .stage-step:hover { border-color: #C3C9D2; transform: translateY(-1px); }
+            .stage-step.on { border-color: var(--brand); box-shadow: 0 6px 18px rgba(15,17,21,.08); }
+            .stage-step-no { flex: none; width: 24px; height: 24px; border-radius: 999px; background: var(--brandsoft);
+              color: var(--ink); display: inline-flex; align-items: center; justify-content: center;
+              font-size: 11.5px; font-weight: 600; }
+            .stage-step.on .stage-step-no { background: var(--brand); color: #fff; }
+            .stage-step-tx { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+            .stage-step-tx b { font-size: 12.5px; color: var(--ink); }
+            .stage-step-tx span { font-size: 11px; color: var(--ink3); line-height: 1.45; }
+            .stage-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 20px; align-items: stretch; }
+            .stage-card { display: flex; flex-direction: column; gap: 12px; padding: 16px; min-width: 0;
+              border: 1px solid var(--line); border-radius: 16px; background: var(--card); box-shadow: var(--shadow); }
+            .stage-head { display: flex; align-items: flex-start; gap: 9px; flex-wrap: wrap; }
+            .stage-no { flex: none; width: 28px; height: 28px; border-radius: 999px; background: var(--brand);
+              color: #fff; display: inline-flex; align-items: center; justify-content: center;
+              font-size: 12px; font-weight: 600; }
+            .stage-title { flex: 1 1 140px; min-width: 0; }
+            .stage-title h2 { margin: 0; font-size: 15px; color: var(--ink); line-height: 1.35; }
+            .stage-title p { margin: 3px 0 0; font-size: 11.5px; color: var(--ink3); line-height: 1.5; }
+            .stage-ai { border: 1px solid var(--line2); background: #F9FAFB; border-radius: 12px;
+              padding: 10px 12px; font-size: 12px; color: var(--ink2); line-height: 1.6; }
+            .stage-ai .banner { margin: 0 0 8px; padding: 8px 10px; font-size: 11.5px; }
+            .stage-ai .banner b { margin-right: 4px; }
+            .stage-ai-h { font-size: 10.5px; font-weight: 600; letter-spacing: .5px; color: var(--ink3); margin-bottom: 6px; }
+            .stage-ai p { margin: 0 0 6px; }
+            .stage-ai p:last-child { margin-bottom: 0; }
+            .stage-note { font-size: 11px; color: var(--ink3); line-height: 1.6; margin: 6px 0 0; }
+            .stage-ai .tag, .stage-note .tag { margin: 0 4px 4px 0; }
+            .stage-mini-list { display: flex; flex-direction: column; gap: 5px; margin: 6px 0; }
+            .stage-mini { font-size: 11.5px; color: var(--ink2); line-height: 1.5; }
+            .stage-kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+            .stage-kpi { border-left: 2px solid var(--line); padding: 1px 0 1px 9px; min-width: 0; }
+            .stage-kpi .k { font-size: 10.5px; color: var(--ink3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+            .stage-kpi .v { font-size: 17px; font-weight: 600; line-height: 1.3; color: var(--ink); font-variant-numeric: tabular-nums; }
+            .stage-kpi .d { font-size: 10.5px; color: var(--ink3); line-height: 1.4; }
+            .stage-acts { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; }
+            .stage-acts .hint { font-size: 11px; margin: 0; }
+            .stage-links { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line2);
+              display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 12px; }
+            .stage-links a { color: var(--ink2); font-weight: 500; }
+            .stage-links a:hover { color: var(--ink); text-decoration: underline; }
+            .stage-signal-list { display: flex; flex-direction: column; gap: 8px; }
+            .stage-signal { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--card); }
+            .stage-signal-h { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 12px; margin-bottom: 5px; }
+            .stage-signal p { margin: 0 0 5px; font-size: 12px; color: var(--ink2); line-height: 1.55; }
+            .stage-signal .evidence { margin: 5px 0; }
+            @media (max-width: 1080px) {
+              .stage-grid { grid-template-columns: 1fr; }
+              .stage-rail { flex-direction: column; }
+            }
+            @media (max-width: 640px) {
+              .stage-tabs, .sub-tabs { display: flex; overflow-x: auto; flex-wrap: nowrap; }
+              .stage-tabs .tab, .sub-tabs .tab { flex: none; }
+              .stage-grid { gap: 10px; }
+              .stage-card { padding: 13px; }
+            }
             @media (prefers-color-scheme: dark) {
               .writing-chat-head, .writing-chat-stream { background: #fff; }
             }
@@ -621,6 +694,108 @@ public class WorkbenchController {
               .form-foot .actions { width: 100%; }
               .form-foot .actions .btn { flex: 1; }
             }
+
+            /* —— dsh web 风格：中性底色、黑白主色、统一圆角与阴影 —— */
+            .sb { background: #F9FAFB; border-right: 1px solid var(--line); }
+            .sb:after { display: none; }
+            .logo { background: #0F1115; border-radius: 12px; box-shadow: none; }
+            .sb-brand b { color: #0F1115; }
+            .sb-brand span { color: #9AA4B2; }
+            .new-task { background: var(--brand); border-radius: 10px; box-shadow: none; transition: background-color .16s ease; }
+            .new-task:hover { background: var(--brand-strong); transform: none; box-shadow: none; }
+            .sb-proj .lbl, .nav-label { color: #9AA4B2; }
+            .proj-btn { background: #fff; border-color: var(--line); border-radius: 10px; color: var(--ink); }
+            .role { color: #81858C; }
+            .nav-item { color: #61666B; border-radius: 10px; }
+            .nav-item:hover { background: rgba(15,17,21,.05); color: var(--ink); }
+            .nav-item.on { background: #EBEEF2; color: var(--ink); box-shadow: none; }
+            .cityline { display: none; }
+            .sb-foot { border-top-color: var(--line); color: #9AA4B2; }
+            .crumb b { color: var(--ink); }
+            .tb-user b { color: #3A3D42; }
+            .pillbtn { border-color: var(--line); border-radius: 8px; background: #fff; color: #61666B; }
+            .pillbtn:hover { border-color: #D7DEEA; color: var(--ink); background: #F9FAFB; }
+            .pillbtn .dot { background: #22C55E; box-shadow: 0 0 0 3px rgba(34,197,94,.16); }
+            .avatar { background: #F1F3F5; color: var(--ink); border-color: #fff; box-shadow: 0 0 0 1px var(--line); }
+            .page-head h1 { color: var(--ink); }
+            .page-head .sub { color: #61666B; }
+            .hero { background: #fff; border: 1px solid var(--line); border-radius: 20px; box-shadow: var(--shadow); min-height: 128px; }
+            .hero:before, .hero-art { display: none; }
+            .hero h1 { color: var(--ink); font-size: 26px; }
+            .hero .sub { color: #61666B; }
+            .card { border-color: var(--line); border-radius: 16px; box-shadow: var(--shadow); }
+            .card-h h2 { color: var(--ink); }
+            .card-h h2:before { background: #D7DCE3; }
+            input[type=text], input[type=password], input[type=search], input[type=file], input[type=date], input[type=url], select, textarea { border-color: #D7DEEA; background: #fff; border-radius: 8px; }
+            input[type=text]:hover, input[type=password]:hover, input[type=search]:hover, input[type=date]:hover, select:hover, textarea:hover { border-color: #C3CBD8; }
+            input[type=text]:focus, input[type=password]:focus, input[type=search]:focus, input[type=date]:focus, input[type=url]:focus, select:focus, textarea:focus { border-color: var(--ink); background: #fff; box-shadow: var(--ring); }
+            label { color: #3A3D42; }
+            .btn { border-color: var(--line); border-radius: 9px; color: #3A3D42; background: #fff; }
+            .btn:hover { border-color: #C3CBD8; color: var(--ink); background: #F9FAFB; }
+            .btn.primary { background: var(--ink); border-color: var(--ink); color: #fff; box-shadow: none; font-weight: 600; }
+            .btn.primary:hover { background: var(--brand-strong); border-color: var(--brand-strong); color: #fff; }
+            .btn.ghost { color: var(--accent); }
+            .btn.ghost:hover { background: var(--brandsoft); color: var(--accent); }
+            .btn.danger { color: #D13B55; border-color: #F3CFD6; }
+            .btn.danger:hover { background: #FEF2F2; }
+            .btn.secondary { background: #F9FAFB; border-color: var(--line); color: #3A3D42; }
+            .btn.secondary:hover { background: #F1F3F5; border-color: #D7DEEA; color: var(--ink); }
+            .link-btn { color: var(--accent); }
+            .link-btn:hover { color: #2F5FCB; }
+            details.more > summary, .writing-fold > summary:hover { color: var(--accent); }
+            td a:hover { color: var(--accent); }
+            th { background: #F9FAFB; color: #81858C; border-radius: 8px 0 0 8px; }
+            th:last-child { border-radius: 0 8px 8px 0; }
+            td { border-bottom-color: #EEF0F3; color: #3A3D42; }
+            tbody tr:hover { background: #F9FAFB; }
+            td a { color: var(--ink); }
+            .badge.run { background: #EBEEF2; color: #3A3D42; }
+            .badge.ok { background: #E6F7EE; color: #178A4C; }
+            .badge.bad { background: #FEF2F2; color: #D13B55; }
+            .msg.error, .banner.bad { background: var(--redsoft); color: #A2263B; }
+            .msg.ok, .banner.ok { background: var(--tealsoft); color: #146C3E; }
+            .msg.warn, .banner.warn { background: var(--ambersoft); color: #8A5B0A; }
+            .banner.info { background: #F1F3F5; color: #3A3D42; }
+            .tabs { background: #F1F3F5; }
+            .tab { color: #61666B; }
+            .tab:hover { color: var(--ink); background: #E6E9EE; }
+            .tab.on { color: var(--ink); background: #fff; box-shadow: 0 1px 2px rgba(15,17,21,.08); }
+            .page.on { background: #EBEEF2; border-color: #D7DCE3; color: var(--ink); }
+            .page:hover { border-color: #C3CBD8; color: var(--ink); }
+            .flow-canvas { background-color: #F9FAFB; background-image: radial-gradient(#DDE1E7 1px, transparent 1px); border-color: var(--line); }
+            .flow-stage { border-color: var(--line); box-shadow: var(--shadow); }
+            .flow-badge { background: #EBEEF2; color: #3A3D42; }
+            .writing-chat-head { background: #fff; border-color: var(--line); border-radius: 16px; }
+            .writing-chat-avatar { background: #0F1115; box-shadow: none; }
+            .writing-chat-stream { border-color: var(--line); border-radius: 16px; background: var(--card); }
+            .writing-msg .avatar { background: #F1F3F5; color: var(--ink); }
+            .writing-msg .bubble { background: #F9FAFB; border-color: var(--line); color: #3A3D42; }
+            .writing-msg.user .bubble { background: #EBEEF2; border-color: #E2E7F0; color: var(--ink); }
+            .writing-composer { border-color: var(--line); box-shadow: 0 8px 24px rgba(15,17,21,.10); }
+            .writing-composer textarea { background: #F9FAFB; }
+            .writing-quickbar .btn { box-shadow: none; }
+            .ask-fab { border-color: var(--line); color: var(--ink); box-shadow: 0 8px 24px rgba(15,17,21,.12); }
+            .ask-fab:hover { border-color: #C3CBD8; background: #F9FAFB; color: var(--ink); box-shadow: 0 10px 28px rgba(15,17,21,.14); }
+            .ask-fab svg { color: var(--ink); }
+            .ask-panel { border-color: var(--line); box-shadow: 0 24px 60px rgba(15,17,21,.16); }
+            .ask-hd { border-bottom-color: var(--line); }
+            .ask-body { background: #F9FAFB; }
+            .ask-sug:hover { border-color: #C3CBD8; color: var(--ink); background: #F9FAFB; }
+            .ask-cap { background: #F1F3F5; color: #61666B; border-color: #E2E7F0; }
+            .ask-cap.on { background: #0F1115; color: #fff; border-color: #0F1115; }
+            .ask-send { box-shadow: none; }
+            .ask-msg.user .ask-bub { background: #EBEEF2; border-color: #E2E7F0; color: var(--ink); }
+            .ask-action { background: #F1F3F5; border-color: #E2E7F0; color: var(--ink); }
+            .ask-action:hover { background: #EBEEF2; border-color: #D7DCE3; color: var(--ink); }
+            .ask-in textarea { background: #F9FAFB; }
+            .grant-chip { background: #EBEEF2; color: #0F1115; }
+            .grant-chip-code { color: #81858C; }
+            .grant-remove { color: #61666B; }
+            .grant-remove:hover { background: #E2E7F0; color: #D13B55; }
+            .grant-result:hover, .grant-result:focus { background: #F1F3F5; color: var(--ink); }
+            .metric .v, .amount { color: var(--ink); }
+            .flow-stage-no, .hr-scene.on .hr-scene-no, .hr-flow-step.active .hr-flow-no { background: var(--ink); }
+            details.more { border-top-color: var(--line); }
             """;
 
     private final TaskService tasks;
@@ -636,6 +811,7 @@ public class WorkbenchController {
     private final UserAdminService userAdmin;
     private final BidEvalFlowService bidFlows;
     private final BidProjectRepository bidProjects;
+    private final BidDocumentRepository bidDocuments;
 
     public WorkbenchController(
             TaskService tasks,
@@ -650,7 +826,8 @@ public class WorkbenchController {
             OrgRepository orgs,
             UserAdminService userAdmin,
             BidEvalFlowService bidFlows,
-            BidProjectRepository bidProjects) {
+            BidProjectRepository bidProjects,
+            BidDocumentRepository bidDocuments) {
         this.tasks = tasks;
         this.persistence = persistence;
         this.liveHub = liveHub;
@@ -664,6 +841,7 @@ public class WorkbenchController {
         this.userAdmin = userAdmin;
         this.bidFlows = bidFlows;
         this.bidProjects = bidProjects;
+        this.bidDocuments = bidDocuments;
     }
 
     @GetMapping({"/", "/workbench/tasks"})
@@ -672,6 +850,7 @@ public class WorkbenchController {
             @RequestParam(value = "size", required = false) Integer size,
             @RequestParam(value = "state", required = false) String state,
             @RequestParam(value = "projectId", required = false) String projectId,
+            @RequestParam(value = "documentId", required = false) String documentId,
             @AuthenticationPrincipal PilotUserPrincipal user, CsrfToken csrfToken, Model model) {
         int pageNo = page == null ? 1 : page;
         int pageSize = size == null ? DEFAULT_PAGE_SIZE : size;
@@ -695,6 +874,11 @@ public class WorkbenchController {
         } catch (AccessDeniedException e) {
             queryError = message(e);
             taskPage = new TaskPage(List.of(), 1, clampSize(pageSize), 0, false);
+        }
+        String scopeLabel = null;
+        if (projectFilter != null) {
+            String projectName = bidProjects.findName(user.tenantId(), projectFilter).orElse(projectFilter);
+            scopeLabel = projectName + "（" + projectFilter + "）";
         }
         String html = page(shell(user, csrfToken, "tasks", "任务看板", """
                 <section class="hero">
@@ -731,11 +915,11 @@ public class WorkbenchController {
                     <div class="card-b">__PAGER__</div>
                   </section>
                 </div>
-                """),
+                """, projectFilter, scopeLabel),
                 values(
                         "__BANNERS__", banners(model),
                         "__QUERY_ERROR__", errorBanner(queryError),
-                        "__SUBMIT_CARD__", submitCard(user, csrfToken),
+                        "__SUBMIT_CARD__", submitCard(user, csrfToken, trimToNull(documentId), projectFilter),
                         "__TOTAL__", String.valueOf(taskPage.total()),
                         "__TABS__", taskTabs(stateFilter, taskPage.size(), projectFilter),
                         "__REFRESH__", boardUrl(taskPage.page(), taskPage.size(), stateFilter, projectFilter),
@@ -1206,267 +1390,22 @@ public class WorkbenchController {
     }
 
     @GetMapping("/workbench/settings/models")
-    public ResponseEntity<String> modelSettingsPage(
-            @RequestParam(value = "edit", required = false) String edit,
-            @AuthenticationPrincipal PilotUserPrincipal user, CsrfToken csrfToken, Model model) {
-        if (!"ADMIN".equals(user.role())) {
-            return html(errorPage("无权限", "模型设置仅管理员可维护。", user, csrfToken),
-                    HttpServletResponse.SC_FORBIDDEN);
-        }
-        List<Map<String, Object>> items = List.of();
-        String loadError = null;
-        try {
-            items = modelProviders.list(user.tenantId());
-        } catch (RuntimeException e) {
-            loadError = "模型配置加载失败：" + message(e);
-        }
-        Map<String, Object> editing = null;
-        String editId = trimToNull(edit);
-        if (editId != null) {
-            for (Map<String, Object> item : items) {
-                if (editId.equals(String.valueOf(item.get("providerId")))) {
-                    editing = item;
-                    break;
-                }
-            }
-        }
-        Map<String, Object> dataCredential = null;
-        String dataCredentialError = null;
-        try {
-            dataCredential = dataCredentials.view(user.tenantId()).orElse(null);
-        } catch (RuntimeException e) {
-            dataCredentialError = "企业数据配置加载失败：" + message(e);
-        }
-        boolean dataHasToken = dataCredential != null
-                && Boolean.TRUE.equals(dataCredential.get("hasToken"));
-        String dataTokenHint = dataHasToken
-                ? "已保存 " + str(dataCredential.get("tokenSuffix")) + "，留空保持不变"
-                : "首次配置必须填写企业只读令牌";
-        String dataMeta = dataCredential == null ? "当前未单独配置，回退到全局数仓令牌。"
-                : "当前企业：" + str(dataCredential.get("companyName"))
-                        + " · 更新 " + str(dataCredential.get("updatedBy"))
-                        + " · " + str(dataCredential.get("updatedAt"));
-        String secretWarning = modelProviders.secretConfigured() ? ""
-                : errorBanner("未配置 INLOE_SECRET_KEY 环境变量：API Key 暂不能加密保存，请先由运维注入后再录入。");
-        String html = page(shell(user, csrfToken, "models", "模型设置", """
-                <div class="page-head">
-                  <div>
-                    <h1>模型设置</h1>
-                    <p class="sub">接入 OpenAI 兼容端点（硅基流动、火山方舟、公司网关、本地 vLLM 等）或官方直连；默认服务商对未单独指定模型的新任务生效，提交任务时也可覆盖。可另设一个备用服务商：主模型上游流式中断或不可用时自动切换续跑。</p>
-                  </div>
-                </div>
-                __BANNERS__
-                __LOAD_ERROR__
-                __SECRET_WARNING__
-                <div class="stack">
-                  <section class="card">
-                    <div class="card-h"><h2>__FORM_TITLE__</h2><span class="hint">API Key 加密入库，保存后仅显示尾号</span></div>
-                    <div class="card-b">
-                      <form method="post" action="/workbench/settings/models">
-                        <input type="hidden" name="__CSRF_PARAM__" value="__CSRF_TOKEN__">
-                        <div class="grid">
-                          <div>
-                            <label for="providerId">服务商标识</label>
-                            <input id="providerId" name="providerId" type="text" value="__PROVIDER_ID__"
-                              placeholder="如 siliconflow" __PROVIDER_ID_ATTR__ required>
-                          </div>
-                          <div>
-                            <label for="displayName">显示名称</label>
-                            <input id="displayName" name="displayName" type="text" value="__DISPLAY_NAME__"
-                              placeholder="如 硅基流动" required>
-                          </div>
-                          <div>
-                            <label for="apiProtocol">接入协议</label>
-                            <select id="apiProtocol" name="apiProtocol">
-                              <option value="openai-completions" __PROTO_OPENAI__>OpenAI 兼容端点</option>
-                              <option value="deepseek-official" __PROTO_DEEPSEEK__>DeepSeek 官方直连</option>
-                            </select>
-                          </div>
-                          <div>
-                            <label for="baseUrl">Base URL</label>
-                            <input id="baseUrl" name="baseUrl" type="text" value="__BASE_URL__"
-                              placeholder="https://api.siliconflow.cn/v1">
-                          </div>
-                          <div>
-                            <label for="defaultModel">默认模型</label>
-                            <input id="defaultModel" name="defaultModel" type="text" value="__DEFAULT_MODEL__"
-                              placeholder="如 deepseek-ai/DeepSeek-V3" required>
-                          </div>
-                          <div>
-                            <label for="models">可用模型（逗号分隔，可只填默认模型）</label>
-                            <input id="models" name="models" type="text" value="__MODELS__"
-                              placeholder="模型1, 模型2">
-                          </div>
-                          <div>
-                            <label for="apiKey">API Key</label>
-                            <input id="apiKey" name="apiKey" type="password" value=""
-                              autocomplete="new-password" placeholder="__KEY_HINT__">
-                          </div>
-                          <div>
-                            <label class="check"><input type="checkbox" name="enabled" __ENABLED__> 启用该服务商</label>
-                            <label class="check"><input type="checkbox" name="clearApiKey"> 清除已保存的 Key</label>
-                          </div>
-                        </div>
-                        <div class="actions">
-                          <button class="btn primary" type="submit">保存服务商</button>
-                          __CANCEL_EDIT__
-                        </div>
-                      </form>
-                      <p class="hint">官方直连的服务商标识固定为 deepseek-official，Key 通过子进程环境注入，不写入 DSH 配置文件。</p>
-                    </div>
-                  </section>
-                  <section class="card">
-                    <div class="card-h"><h2>已配置服务商</h2><span class="hint">共 __COUNT__ 个</span></div>
-                    <div class="table-wrap">
-                      <table>
-                        <thead><tr><th>服务商</th><th>协议 / 端点</th><th>默认模型</th><th>API Key</th><th>状态</th><th>更新时间</th><th>操作</th></tr></thead>
-                        <tbody>__PROVIDER_ROWS__</tbody>
-                      </table>
-                    </div>
-                  </section>
-                  <section class="card">
-                    <div class="card-h"><h2>企业数据范围</h2><span class="hint">租户 → 数仓企业只读令牌（加密入库）</span></div>
-                    <div class="card-b">
-                      __DATA_CRED_ERROR__
-                      <form method="post" action="/workbench/settings/data-credential">
-                        <input type="hidden" name="__CSRF_PARAM__" value="__CSRF_TOKEN__">
-                        <div class="grid">
-                          <div>
-                            <label for="dataCompanyName">企业名称（数仓采购单位全称）</label>
-                            <input id="dataCompanyName" name="companyName" type="text"
-                              value="__DATA_COMPANY__" placeholder="如 唐山市盾石信息技术有限公司" required>
-                          </div>
-                          <div>
-                            <label for="dataCompanyCode">企业编码（可选）</label>
-                            <input id="dataCompanyCode" name="companyCode" type="text" value="__DATA_CODE__">
-                          </div>
-                          <div>
-                            <label for="dataToken">企业只读令牌</label>
-                            <input id="dataToken" name="token" type="password" value=""
-                              autocomplete="new-password" placeholder="__DATA_TOKEN_HINT__">
-                          </div>
-                          <div>
-                            <label for="dataBaseUrl">数仓 MCP 地址（可选）</label>
-                            <input id="dataBaseUrl" name="baseUrl" type="text" value="__DATA_BASE_URL__"
-                              placeholder="默认使用全局 INLOE_DATA_MCP_URL">
-                          </div>
-                          <div>
-                            <label class="check"><input type="checkbox" name="enabled" __DATA_ENABLED__> 启用该企业的数仓访问</label>
-                            <label class="check"><input type="checkbox" name="clearToken"> 清除已保存的令牌</label>
-                          </div>
-                        </div>
-                        <div class="actions">
-                          <button class="btn primary" type="submit">保存企业数据配置</button>
-                        </div>
-                      </form>
-                      <p class="hint">企业名称须与数仓“采购单位”完全一致；令牌由数仓运营按企业签发（只读 analyst），不要使用平台审计令牌。__DATA_META__</p>
-                    </div>
-                  </section>
-                </div>
-                """),
-                values(
-                        "__BANNERS__", banners(model),
-                        "__LOAD_ERROR__", loadError == null ? "" : errorBanner(loadError),
-                        "__SECRET_WARNING__", secretWarning,
-                        "__FORM_TITLE__", editing == null ? "新增服务商" : "编辑服务商",
-                        "__PROVIDER_ID__", editing == null ? "" : str(editing.get("providerId")),
-                        "__PROVIDER_ID_ATTR__", editing == null ? "" : "readonly",
-                        "__DISPLAY_NAME__", editing == null ? "" : str(editing.get("displayName")),
-                        "__PROTO_OPENAI__", editing != null
-                                && "deepseek-official".equals(str(editing.get("apiProtocol"))) ? "" : "selected",
-                        "__PROTO_DEEPSEEK__", editing != null
-                                && "deepseek-official".equals(str(editing.get("apiProtocol"))) ? "selected" : "",
-                        "__BASE_URL__", editing == null ? "" : str(editing.get("baseUrl")),
-                        "__DEFAULT_MODEL__", editing == null ? "" : str(editing.get("defaultModel")),
-                        "__MODELS__", editing == null ? "" : joinModels(editing.get("models")),
-                        "__KEY_HINT__", editing == null ? ""
-                                : Boolean.TRUE.equals(editing.get("hasApiKey"))
-                                        ? "已保存 " + str(editing.get("keySuffix")) + "，留空保持不变"
-                                        : "尚未保存 Key",
-                        "__ENABLED__", editing == null || Boolean.TRUE.equals(editing.get("enabled")) ? "checked" : "",
-                        "__CANCEL_EDIT__", editing == null ? ""
-                                : "<a class=\"btn secondary small\" href=\"/workbench/settings/models\">取消编辑</a>",
-                        "__COUNT__", String.valueOf(items.size()),
-                        "__PROVIDER_ROWS__", modelProviderRows(items),
-                        "__DATA_CRED_ERROR__", dataCredentialError == null ? "" : errorBanner(dataCredentialError),
-                        "__DATA_COMPANY__", esc(dataCredential == null
-                                ? dataCredentials.defaultCompanyName()
-                                : str(dataCredential.get("companyName"))),
-                        "__DATA_CODE__", esc(dataCredential == null ? "" : str(dataCredential.get("companyCode"))),
-                        "__DATA_BASE_URL__", esc(dataCredential == null ? "" : str(dataCredential.get("baseUrl"))),
-                        "__DATA_TOKEN_HINT__", esc(dataTokenHint),
-                        "__DATA_ENABLED__", dataCredential == null
-                                || Boolean.TRUE.equals(dataCredential.get("enabled")) ? "checked" : "",
-                        "__DATA_META__", esc(dataMeta)));
-        // 服务商行由 values() 晚于 shell() 注入，行内表单的 CSRF 占位需在此补一次替换
-        html = html
-                .replace("__CSRF_PARAM__", esc(csrfToken.getParameterName()))
-                .replace("__CSRF_TOKEN__", esc(csrfToken.getToken()));
-        return html(html);
+    public ResponseEntity<String> modelSettingsPage() {
+        return ResponseEntity.status(HttpStatus.FOUND)
+                .location(URI.create("/models"))
+                .build();
     }
 
     @PostMapping("/workbench/settings/models")
     public String saveModelProvider(@RequestParam Map<String, String> form,
             @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
-        if (!"ADMIN".equals(user.role())) {
-            redirect.addFlashAttribute("error", "模型设置仅管理员可维护。");
-            return "redirect:/workbench/tasks";
-        }
-        try {
-            String providerId = trimToNull(form.get("providerId"));
-            ModelProviderDtos.SaveRequest request = new ModelProviderDtos.SaveRequest(
-                    providerId,
-                    form.get("displayName"),
-                    form.get("apiProtocol"),
-                    trimToNull(form.get("baseUrl")),
-                    trimToNull(form.get("apiKey")),
-                    form.containsKey("clearApiKey"),
-                    splitModels(form.get("models")),
-                    form.get("defaultModel"),
-                    form.containsKey("enabled"));
-            Map<String, Object> view = modelProviders.save(user.tenantId(), user.userId(), request);
-            audit(user, "MODEL_PROVIDER_SAVED", providerId, Map.of(
-                    "displayName", String.valueOf(view.get("displayName")),
-                    "apiProtocol", String.valueOf(view.get("apiProtocol")),
-                    "defaultModel", String.valueOf(view.get("defaultModel")),
-                    "hasApiKey", Boolean.TRUE.equals(view.get("hasApiKey")),
-                    "enabled", Boolean.TRUE.equals(view.get("enabled"))));
-            redirect.addFlashAttribute("notice", "已保存服务商 " + view.get("displayName"));
-        } catch (ModelProviderException e) {
-            redirect.addFlashAttribute("error", e.getMessage());
-            if (trimToNull(form.get("providerId")) != null) {
-                return "redirect:/workbench/settings/models?edit="
-                        + UriUtils.encodeQueryParam(form.get("providerId").trim(), StandardCharsets.UTF_8);
-            }
-        }
-        return "redirect:/workbench/settings/models";
+        return "redirect:/models";
     }
 
     @PostMapping("/workbench/settings/data-credential")
     public String saveDataCredential(@RequestParam Map<String, String> form,
             @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
-        if (!"ADMIN".equals(user.role())) {
-            redirect.addFlashAttribute("error", "企业数据配置仅管理员可维护。");
-            return "redirect:/workbench/tasks";
-        }
-        try {
-            Map<String, Object> view = dataCredentials.save(user.tenantId(), user.userId(),
-                    new DataCredentialStore.SaveRequest(
-                            form.get("companyName"),
-                            trimToNull(form.get("companyCode")),
-                            trimToNull(form.get("token")),
-                            trimToNull(form.get("baseUrl")),
-                            form.containsKey("clearToken"),
-                            form.containsKey("enabled")));
-            audit(user, "DATA_CREDENTIAL_SAVED", user.tenantId(), Map.of(
-                    "companyName", String.valueOf(view.get("companyName")),
-                    "hasToken", Boolean.TRUE.equals(view.get("hasToken")),
-                    "enabled", Boolean.TRUE.equals(view.get("enabled"))));
-            redirect.addFlashAttribute("notice", "已保存企业数据配置：" + view.get("companyName"));
-        } catch (DataCredentialException e) {
-            redirect.addFlashAttribute("error", e.getMessage());
-        }
-        return "redirect:/workbench/settings/models";
+        return "redirect:/models";
     }
 
     @GetMapping("/workbench/settings/orgs")
@@ -2082,77 +2021,25 @@ public class WorkbenchController {
     @PostMapping("/workbench/settings/models/{providerId}/default")
     public String defaultModelProvider(@PathVariable String providerId,
             @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
-        if (!"ADMIN".equals(user.role())) {
-            redirect.addFlashAttribute("error", "模型设置仅管理员可维护。");
-            return "redirect:/workbench/tasks";
-        }
-        try {
-            modelProviders.setDefault(user.tenantId(), providerId);
-            audit(user, "MODEL_PROVIDER_DEFAULT_CHANGED", providerId, Map.of());
-            redirect.addFlashAttribute("notice", "已将 " + providerId + " 设为默认服务商");
-        } catch (ModelProviderException e) {
-            redirect.addFlashAttribute("error", e.getMessage());
-        }
-        return "redirect:/workbench/settings/models";
+        return "redirect:/models";
     }
 
     @PostMapping("/workbench/settings/models/{providerId}/fallback")
     public String fallbackModelProvider(@PathVariable String providerId,
             @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
-        if (!"ADMIN".equals(user.role())) {
-            redirect.addFlashAttribute("error", "模型设置仅管理员可维护。");
-            return "redirect:/workbench/tasks";
-        }
-        try {
-            Map<String, Object> view = modelProviders.setFallback(user.tenantId(), providerId);
-            boolean isFallback = Boolean.TRUE.equals(view.get("isFallback"));
-            audit(user, "MODEL_PROVIDER_FALLBACK_CHANGED", providerId, Map.of("isFallback", isFallback));
-            redirect.addFlashAttribute("notice",
-                    isFallback ? "已将 " + providerId + " 设为备用服务商" : "已取消 " + providerId + " 的备用设置");
-        } catch (ModelProviderException e) {
-            redirect.addFlashAttribute("error", e.getMessage());
-        }
-        return "redirect:/workbench/settings/models";
+        return "redirect:/models";
     }
 
     @PostMapping("/workbench/settings/models/{providerId}/delete")
     public String deleteModelProvider(@PathVariable String providerId,
             @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
-        if (!"ADMIN".equals(user.role())) {
-            redirect.addFlashAttribute("error", "模型设置仅管理员可维护。");
-            return "redirect:/workbench/tasks";
-        }
-        try {
-            modelProviders.delete(user.tenantId(), providerId);
-            audit(user, "MODEL_PROVIDER_DELETED", providerId, Map.of());
-            redirect.addFlashAttribute("notice", "已删除服务商 " + providerId);
-        } catch (ModelProviderException e) {
-            redirect.addFlashAttribute("error", e.getMessage());
-        }
-        return "redirect:/workbench/settings/models";
+        return "redirect:/models";
     }
 
     @PostMapping("/workbench/settings/models/{providerId}/test")
     public String testModelProvider(@PathVariable String providerId,
             @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
-        if (!"ADMIN".equals(user.role())) {
-            redirect.addFlashAttribute("error", "模型设置仅管理员可维护。");
-            return "redirect:/workbench/tasks";
-        }
-        try {
-            Map<String, Object> result = modelProviderTester.test(user.tenantId(),
-                    new ModelProviderDtos.TestRequest(providerId, null, null, null));
-            audit(user, "MODEL_PROVIDER_TESTED", providerId, Map.of("ok", true));
-            List<?> models = result.get("models") instanceof List<?> list ? list : List.of();
-            redirect.addFlashAttribute("notice", "连接成功：" + result.get("modelCount") + " 个模型，耗时 "
-                    + result.get("latencyMs") + " ms"
-                    + (models.isEmpty() ? "" : "；示例 " + String.join(", ", models.stream()
-                            .map(String::valueOf).toList())));
-        } catch (ModelProviderException e) {
-            audit(user, "MODEL_PROVIDER_TESTED", providerId, Map.of("ok", false, "code", e.code()));
-            redirect.addFlashAttribute("error", e.getMessage());
-        }
-        return "redirect:/workbench/settings/models";
+        return "redirect:/models";
     }
 
     private String modelProviderRows(List<Map<String, Object>> items) {
@@ -2254,6 +2141,7 @@ public class WorkbenchController {
         }
         return switch (type) {
             case "BID_DOCUMENT_ANALYSIS", "bid-document-analysis" -> "招标文件分析";
+            case "BID_TENDER_CHECK" -> "招标文件发布前检查";
             case "BID_DOMAIN_REVIEW", "bid-domain-review" -> "招采域复核";
             case "BID_ASK", "bid-ask" -> "招采问数";
             case "sol-ecommerce-after-sales-assistant" -> "电商售后客服助手";
@@ -2293,37 +2181,46 @@ public class WorkbenchController {
 
     @PostMapping("/workbench/tasks")
     public String create(
-            @RequestParam("file") MultipartFile file,
+            @RequestParam(value = "documentId", required = false) String documentId,
             @RequestParam(value = "requirements", required = false) String requirements,
             @RequestParam(value = "approvalRequired", required = false) String approvalRequired,
-            @RequestParam(value = "projectId", required = false) String projectId,
             @RequestParam(value = "modelProviderId", required = false) String modelProviderId,
             @RequestParam(value = "model", required = false) String model,
             @AuthenticationPrincipal PilotUserPrincipal user,
             RedirectAttributes redirect) {
         try {
-            String content = extractor.extract(file);
-            String project = "ADMIN".equals(user.role()) ? trimToNull(projectId) : user.projectId();
-            if (project == null) {
-                throw new IllegalArgumentException("请填写项目编号");
+            if (!"SUBMITTER".equals(user.role()) && !"ADMIN".equals(user.role())) {
+                throw new AccessDeniedException("当前角色不能创建分析任务");
             }
-            Map<String, Object> upload = tasks.uploadFile(filename(file), content, user);
-            Object fileId = upload.get("fileId");
-            if (fileId == null) {
-                throw new IllegalStateException("文件上传未返回 fileId");
+            String docId = trimToNull(documentId);
+            if (docId == null) {
+                throw new IllegalArgumentException("请选择已解析的项目文件");
+            }
+            BidDocumentView document = bidDocuments.findInTenant(user.tenantId(), docId)
+                    .orElseThrow(() -> new IllegalArgumentException("项目文件不存在或不属于当前租户"));
+            if (!"ADMIN".equals(user.role())
+                    && (user.projectId() == null || !user.projectId().equals(document.projectId()))) {
+                throw new AccessDeniedException("只能选择当前项目的文件");
+            }
+            if (!"READY".equals(document.status()) || !"PARSED".equals(document.parseStatus())) {
+                throw new IllegalArgumentException("请选择招标工作台中已解析完成的项目文件");
+            }
+            if (document.filename() != null && document.filename().toLowerCase().endsWith(".xlsx")) {
+                throw new IllegalArgumentException("Excel 文件暂不支持 AI 分析，请转为 PDF / DOCX 后重新上传");
             }
             ApiDtos.CreateTaskRequest request = new ApiDtos.CreateTaskRequest(
                     user.tenantId(),
-                    project,
+                    document.projectId(),
                     "BID_DOCUMENT_ANALYSIS",
                     "bid-analysis",
                     "web-" + UUID.randomUUID().toString().replace("-", "").substring(0, 20),
-                    new ApiDtos.CreateTaskRequest.Input(List.of(String.valueOf(fileId)), trimToNull(requirements), null, null),
+                    new ApiDtos.CreateTaskRequest.Input(List.of(document.documentId()),
+                            trimToNull(requirements), document.documentId(), null),
                     new ApiDtos.CreateTaskRequest.Context("project", approvalRequired != null,
                             null, null, null, null, null, trimToNull(modelProviderId), trimToNull(model),
                             null, null, null));
             Map<String, Object> response = tasks.create(request, user);
-            redirect.addFlashAttribute("notice", "任务已提交：" + response.get("taskId"));
+            redirect.addFlashAttribute("notice", "AI 分析任务已提交：" + response.get("taskId"));
             return "redirect:/workbench/tasks/" + safeTaskId(String.valueOf(response.get("taskId")));
         } catch (Exception e) {
             redirect.addFlashAttribute("error", message(e));
@@ -3151,11 +3048,16 @@ public class WorkbenchController {
     }
 
     private static String nav(PilotUserPrincipal user, String active) {
+        return nav(user, active, null);
+    }
+
+    private static String nav(PilotUserPrincipal user, String active, String projectId) {
         StringBuilder sb = new StringBuilder();
         if (!"SUPPLIER".equals(user.role())) {
-            sb.append(navItem("/workbench/tasks", "tasks", "任务看板", active));
+            sb.append(navItem(projectScopedPath("/workbench/tasks", user, projectId),
+                    "tasks", "任务看板", active));
         }
-        sb.append(navItem("/workbench/bid", "bid",
+        sb.append(navItem(projectScopedPath("/workbench/bid", user, projectId), "bid",
                 "SUPPLIER".equals(user.role()) ? "投标工作台" : "招标工作台", active));
         if (canUseMaterials(user)) {
             sb.append(navItem("/workbench/materials", "materials", "企业资料维护", active));
@@ -3171,9 +3073,21 @@ public class WorkbenchController {
             sb.append(navItem("/workbench/settings/users", "users", "用户管理", active));
             sb.append(navItem("/workbench/settings/orgs", "orgs", "组织机构", active));
             sb.append(navItem("/workbench/settings/flow-templates", "flow-templates", "流程模板", active));
-            sb.append(navItem("/workbench/settings/models", "models", "模型设置", active));
+            sb.append(navItem("/models", "models", "模型配置", active));
         }
         return sb.toString();
+    }
+
+    private static String projectScopedPath(String path, PilotUserPrincipal user, String projectId) {
+        if (projectId == null || projectId.isBlank() || user == null) {
+            return path;
+        }
+        String bound = user.projectId();
+        boolean needProject = "ADMIN".equals(user.role()) || bound == null || bound.isBlank()
+                || !bound.equals(projectId);
+        return needProject
+                ? path + "?projectId=" + UriUtils.encodeQueryParam(projectId, StandardCharsets.UTF_8)
+                : path;
     }
 
     private static String navItem(String href, String icon, String label, String active) {
@@ -3221,6 +3135,12 @@ public class WorkbenchController {
 
     static String shell(
             PilotUserPrincipal user, CsrfToken token, String active, String crumb, String body) {
+        return shell(user, token, active, crumb, body, null, null);
+    }
+
+    static String shell(
+            PilotUserPrincipal user, CsrfToken token, String active, String crumb, String body,
+            String projectId, String scopeLabel) {
         String html = """
                 <div class="app">
                   <aside class="sb">
@@ -3260,12 +3180,17 @@ public class WorkbenchController {
                 </div>
                 """;
         boolean analyst = "ANALYST".equals(user.role());
+        String newTaskHref = projectScopedPath("/workbench/tasks", user, projectId) + "#submit";
+        String resolvedScope = scopeLabel != null && !scopeLabel.isBlank()
+                ? scopeLabel
+                : (analyst ? orgLabel(user) : projectLabel(user));
         return html
                 .replace("__NEW_TASK__", "SUPPLIER".equals(user.role()) ? ""
-                        : "<a class=\"new-task\" href=\"/workbench/tasks#submit\"><b>+</b>新建任务</a>")
-                .replace("__NAV__", nav(user, active))
+                        : "<a class=\"new-task\" href=\"" + esc(newTaskHref)
+                        + "\"><b>+</b>新建任务</a>")
+                .replace("__NAV__", nav(user, active, projectId))
                 .replace("__SCOPE_LABEL__", analyst ? "所属组织" : "当前项目")
-                .replace("__SCOPE_VALUE__", esc(analyst ? orgLabel(user) : projectLabel(user)))
+                .replace("__SCOPE_VALUE__", esc(resolvedScope))
                 .replace("__DISPLAY__", esc(user.displayName()))
                 .replace("__ROLE__", esc(roleLabel(user.role())))
                 .replace("__INITIAL__", esc(initial(user)))
@@ -3292,14 +3217,14 @@ public class WorkbenchController {
     private static String askAssistant(String active) {
         return """
                 <style>
-                .ask-fab{position:fixed;right:24px;bottom:24px;z-index:60;border:1px solid #D6E2F6;border-radius:999px;padding:11px 18px;
+                .ask-fab{position:fixed;right:24px;bottom:24px;z-index:60;border:1px solid #E2E7F0;border-radius:999px;padding:11px 18px;
                   background:#fff;color:var(--ink);font:inherit;font-weight:500;cursor:pointer;
-                  box-shadow:0 8px 22px rgba(16,32,58,.12);display:flex;align-items:center;gap:7px;transition:border-color .16s ease,color .16s ease,box-shadow .16s ease}
-                .ask-fab:hover{border-color:#B9CDF2;background:#F7FAFF;color:var(--brand-strong);box-shadow:0 10px 26px rgba(16,32,58,.15)}
+                  box-shadow:0 8px 22px rgba(15,17,21,.10);display:flex;align-items:center;gap:7px;transition:border-color .16s ease,color .16s ease,box-shadow .16s ease}
+                .ask-fab:hover{border-color:#D7DCE3;background:#F9FAFB;color:var(--brand-strong);box-shadow:0 10px 26px rgba(15,17,21,.12)}
                 .ask-fab svg{color:var(--brand)}
                 .ask-fab .sp{font-size:15px}
                 .ask-panel{position:fixed;right:24px;bottom:86px;z-index:61;width:400px;height:min(660px,calc(100vh - 120px));
-                  background:#fff;border:1px solid var(--line);border-radius:16px;box-shadow:0 24px 60px rgba(16,32,58,.18);
+                  background:#fff;border:1px solid var(--line);border-radius:16px;box-shadow:0 24px 60px rgba(15,17,21,.14);
                   display:none;flex-direction:column;overflow:hidden}
                 .ask-panel.on{display:flex}
                 .ask-hd{display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid var(--line2);background:#fff}
@@ -3309,21 +3234,21 @@ public class WorkbenchController {
                 .ask-hd select{max-width:150px;border:1px solid var(--line);border-radius:7px;padding:4px 6px;font:inherit;font-size:11px;color:var(--ink2);background:#fff}
                 .ask-ic{width:26px;height:26px;border-radius:7px;border:1px solid var(--line);background:#fff;color:var(--ink2);
                   cursor:pointer;font-size:13px;line-height:1;padding:0}
-                .ask-ic:hover{color:var(--ink);border-color:#C9D6EA}
-                .ask-body{flex:1;overflow-y:auto;padding:14px;background:#F8FAFE;display:flex;flex-direction:column;gap:10px}
+                .ask-ic:hover{color:var(--ink);border-color:#C3C9D2}
+                .ask-body{flex:1;overflow-y:auto;padding:14px;background:#F9FAFB;display:flex;flex-direction:column;gap:10px}
                 .ask-empty{color:var(--ink3);font-size:12px;text-align:center;margin:auto;line-height:1.8;width:100%;max-width:330px}
                 .ask-empty b{display:block;color:var(--ink2);font-size:13px;font-weight:600;margin-bottom:6px}
                 .ask-sugs{display:flex;flex-direction:column;gap:6px;margin:8px 0 2px;text-align:left}
                 .ask-sug{border:1px solid var(--line);background:#fff;color:var(--ink2);border-radius:9px;padding:7px 10px;
                   font:inherit;font-size:11.5px;line-height:1.4;cursor:pointer;text-align:left}
-                .ask-sug:hover{border-color:#B9CDF2;color:var(--ink);background:#F7FAFF}
+                .ask-sug:hover{border-color:#D7DCE3;color:var(--ink);background:#F9FAFB}
                 .ask-empty .ask-hint{font-size:10.5px;color:var(--ink3);margin-top:8px}
                 .ask-conv-caps{display:none;align-items:center;gap:5px;padding:7px 14px 0;background:#fff;flex-wrap:wrap}
                 .ask-conv-caps.on{display:flex}
                 .ask-caps-label{font-size:10px;color:var(--ink3);margin-right:2px}
-                .ask-cap{display:inline-flex;align-items:center;border:1px solid #E0E8F4;background:#F6F8FC;color:#53678C;
+                .ask-cap{display:inline-flex;align-items:center;border:1px solid #E2E7F0;background:#F9FAFB;color:#61666B;
                   border-radius:999px;padding:1px 7px;font-size:10px;line-height:1.5}
-                .ask-cap.on{border-color:#CFDDF8;background:#EDF3FF;color:#274F9E}
+                .ask-cap.on{border-color:#D7DCE3;background:#EBEEF2;color:#0F1115}
                 .ask-empty .ask-caps{display:flex;flex-wrap:wrap;gap:5px;justify-content:center;margin:8px 0 0}
                 .ask-followups{margin:2px 0 4px;display:flex;flex-wrap:wrap;gap:6px}
                 .ask-followups>span{font-size:10.5px;color:var(--ink3);width:100%}
@@ -3331,21 +3256,21 @@ public class WorkbenchController {
                 .ask-msg{display:flex}
                 .ask-msg.user{justify-content:flex-end}
                 .ask-bub{max-width:88%;background:#fff;border:1px solid var(--line2);border-radius:12px;padding:9px 11px;
-                  font-size:12.5px;font-weight:400;line-height:1.65;color:#33415C;word-break:break-word;box-shadow:0 1px 2px rgba(16,32,58,.03)}
-                .ask-msg.user .ask-bub{background:var(--brandsoft);border-color:#D6E2FF;color:#17356E}
-                .ask-bub h3{margin:9px 0 4px;font-size:13.5px;font-weight:600;color:#17233F}
-                .ask-bub h4{margin:8px 0 4px;font-size:13px;font-weight:600;color:#17233F}
-                .ask-bub b,.ask-bub strong{font-weight:600;color:#17233F}
+                  font-size:12.5px;font-weight:400;line-height:1.65;color:#3A3D42;word-break:break-word;box-shadow:0 1px 2px rgba(15,17,21,.03)}
+                .ask-msg.user .ask-bub{background:var(--brandsoft);border-color:#EBEEF2;color:#0F1115}
+                .ask-bub h3{margin:9px 0 4px;font-size:13.5px;font-weight:600;color:#0F1115}
+                .ask-bub h4{margin:8px 0 4px;font-size:13px;font-weight:600;color:#0F1115}
+                .ask-bub b,.ask-bub strong{font-weight:600;color:#0F1115}
                 .ask-bub p{margin:0 0 6px}
                 .ask-bub ul{margin:2px 0 6px;padding-left:18px}
                 .ask-bub li{margin:2px 0}
-                .ask-bub code{font-family:var(--mono);background:#F1F4FA;padding:0 4px;border-radius:4px;font-size:11.5px}
+                .ask-bub code{font-family:var(--mono);background:#F1F3F5;padding:0 4px;border-radius:4px;font-size:11.5px}
                 .ask-tbl{width:100%;border-collapse:collapse;margin:6px 0;font-size:11.5px}
                 .ask-tbl th,.ask-tbl td{border:1px solid var(--line);padding:4px 6px;text-align:left}
-                .ask-tbl th{background:#F4F7FC;color:var(--ink2);font-weight:600}
+                .ask-tbl th{background:#F1F3F5;color:var(--ink2);font-weight:600}
                 .ask-cites{margin-top:8px;border-top:1px dashed var(--line);padding-top:6px;display:flex;flex-direction:column;gap:4px}
                 .ask-cite{font-size:11px;color:var(--ink2);line-height:1.5}
-                .ask-cite .k{display:inline-block;background:#EEF3FA;color:#4A6088;border-radius:4px;padding:0 4px;margin-right:4px;font-size:10px;font-weight:500}
+                .ask-cite .k{display:inline-block;background:#F1F3F5;color:#61666B;border-radius:4px;padding:0 4px;margin-right:4px;font-size:10px;font-weight:500}
                 .ask-cite .loc{display:block;color:var(--ink3);font-size:10.5px}
                 .ask-cite.unv .k{background:var(--ambersoft);color:var(--amber)}
                 .ask-cite em{color:var(--amber);font-style:normal;font-size:10px}
@@ -3355,19 +3280,19 @@ public class WorkbenchController {
                 .ask-meta,.ask-tools{margin-top:5px;font-size:10.5px;color:var(--ink3)}
                 .ask-actions{margin-top:8px;display:flex;flex-wrap:wrap;gap:6px}
                 .ask-action{display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:8px;
-                  background:#EEF4FF;border:1px solid #D6E3FF;color:var(--brand-strong);font-size:11.5px;font-weight:500;text-decoration:none;line-height:1.4}
-                .ask-action:hover{background:#E1ECFF;border-color:#BCD0FA;color:#1746BE}
-                .ask-bub.err{background:var(--redsoft);border-color:#F3D3CF;color:#8A231A}
+                  background:#EBEEF2;border:1px solid #D7DCE3;color:var(--brand-strong);font-size:11.5px;font-weight:500;text-decoration:none;line-height:1.4}
+                .ask-action:hover{background:#EBEEF2;border-color:#D7DCE3;color:#0F1115}
+                .ask-bub.err{background:var(--redsoft);border-color:#F3CFD6;color:#8A231A}
                 .ask-bub.think{color:var(--ink2);display:flex;align-items:center;gap:7px}
                 .ask-dot{width:7px;height:7px;border-radius:50%;background:var(--brand);animation:askp 1.1s infinite}
                 @keyframes askp{0%,100%{opacity:.25}50%{opacity:1}}
                 .ask-ft{border-top:1px solid var(--line2);padding:10px 12px;background:#fff}
                 .ask-in{display:flex;gap:8px;align-items:flex-end}
                 .ask-in textarea{flex:1;resize:none;height:38px;max-height:110px;border:1px solid var(--line);border-radius:10px;
-                  padding:9px 10px;font:inherit;font-size:12.5px;color:var(--ink);outline:none;background:#FBFCFE}
-                .ask-in textarea:focus{border-color:#B9CDF2;background:#fff}
+                  padding:9px 10px;font:inherit;font-size:12.5px;color:var(--ink);outline:none;background:#F9FAFB}
+                .ask-in textarea:focus{border-color:#D7DCE3;background:#fff}
                 .ask-send{border:0;border-radius:9px;background:var(--brand);color:#fff;font:inherit;font-size:12px;
-                  padding:9px 14px;cursor:pointer;font-weight:600;box-shadow:0 3px 8px rgba(40,100,240,.16)}
+                  padding:9px 14px;cursor:pointer;font-weight:600;box-shadow:0 3px 8px rgba(15,17,21,.06)}
                 .ask-send:hover{background:var(--brand-strong)}
                 .ask-send:disabled{opacity:.45;cursor:default}
                 .ask-note{font-size:10px;color:var(--ink3);margin-top:5px;display:flex;justify-content:space-between;gap:8px}
@@ -3417,41 +3342,60 @@ public class WorkbenchController {
         return Math.min(100, Math.max(1, size));
     }
 
-    private String submitCard(PilotUserPrincipal user, CsrfToken token) {
+    private String submitCard(PilotUserPrincipal user, CsrfToken token, String selectedDocumentId,
+            String projectId) {
         if (!"SUBMITTER".equals(user.role()) && !"ADMIN".equals(user.role())) {
             return """
                     <section class="card">
-                      <div class="card-h"><h2>提交招标文件</h2></div>
+                      <div class="card-h"><h2>创建分析任务</h2></div>
                       <div class="card-b"><p class="hint">当前角色为审批人，提交任务请使用提交人账号。</p></div>
                     </section>
                     """;
         }
-        String projectField = "ADMIN".equals(user.role())
-                ? """
-                  <div>
-                    <label for="projectId">项目编号</label>
-                    <input id="projectId" name="projectId" type="text" placeholder="如 project_001" required>
-                  </div>
-                  """
-                : """
-                  <div>
-                    <label>项目</label>
-                    <input type="text" value="__PROJECT__" disabled>
-                  </div>
-                  """.replace("__PROJECT__", esc(projectLabel(user)));
+        String scopeProject = "ADMIN".equals(user.role()) ? trimToNull(projectId) : user.projectId();
+        String docsHref = "/workbench/bid/documents" + (scopeProject == null ? ""
+                : "?projectId=" + UriUtils.encodeQueryParam(scopeProject, StandardCharsets.UTF_8));
+        String resetHref = "/workbench/tasks" + (scopeProject == null ? ""
+                : "?projectId=" + UriUtils.encodeQueryParam(scopeProject, StandardCharsets.UTF_8)) + "#submit";
+        List<Map<String, Object>> docs = List.of();
+        String loadError = null;
+        if ("ADMIN".equals(user.role()) || scopeProject != null) {
+            try {
+                docs = bidDocuments.listParsedForAnalysis(user.tenantId(), scopeProject, 200);
+            } catch (RuntimeException e) {
+                loadError = message(e);
+            }
+        }
+        if (docs.isEmpty()) {
+            String hint = loadError != null
+                    ? "项目文件加载失败：" + loadError
+                    : "ADMIN".equals(user.role()) && scopeProject == null
+                    ? "当前租户暂无已解析的项目文件，请先在招标工作台「项目文件」上传并解析。"
+                    : "当前项目暂无已解析的项目文件，请先在招标工作台「项目文件」上传并解析。";
+            return """
+                    <section class="card" id="submit">
+                      <div class="card-h"><h2>创建分析任务</h2><span class="hint">选择招标工作台已解析的项目文件</span></div>
+                      <div class="card-b">
+                        <div class="banner warn">__HINT__</div>
+                        <div class="actions"><a class="btn primary" href="__DOCS_HREF__">前往招标工作台 · 项目文件</a></div>
+                      </div>
+                    </section>
+                    """
+                    .replace("__HINT__", esc(hint))
+                    .replace("__DOCS_HREF__", esc(docsHref));
+        }
+        String options = analysisDocumentOptions(docs, selectedDocumentId, "ADMIN".equals(user.role()));
         return """
                 <section class="card" id="submit">
-                  <div class="card-h"><h2>创建分析任务</h2><span class="hint">PDF / Word / 文本 · 单文件 ≤ 10MB</span></div>
+                  <div class="card-h"><h2>创建分析任务</h2><span class="hint">选择招标工作台已解析的项目文件 · 无需重复上传</span></div>
                   <div class="card-b">
-                    <form method="post" action="/workbench/tasks" enctype="multipart/form-data">
+                    <form method="post" action="/workbench/tasks">
                       <input type="hidden" name="__CSRF_PARAM__" value="__CSRF_TOKEN__">
                       <div class="form3">
                         <div>
-                          <label for="file">提交/接收文件 <span class="hint">PDF / Word / 文本</span></label>
-                          <input id="file" name="file" type="file"
-                            accept=".pdf,.doc,.docx,.txt,.md,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" required>
+                          <label for="documentId">项目文件 <span class="hint">已解析：READY / PARSED</span></label>
+                          <select id="documentId" name="documentId" required>__DOC_OPTIONS__</select>
                         </div>
-                        __PROJECT_FIELD__
                         <div>
                           <label for="requirements">分析要求 <span class="hint">可选</span></label>
                           <input id="requirements" name="requirements" type="text" placeholder="如：重点识别资格条件和评分标准">
@@ -3475,9 +3419,9 @@ public class WorkbenchController {
                         </div>
                       </details>
                       <div class="form-foot">
-                        <p class="hint form-note">支持 .pdf / .doc / .docx / .txt / .md；扫描件需先 OCR，生产将改为对象存储直传与病毒扫描。</p>
+                        <p class="hint form-note">仅列出招标工作台已上传并解析完成的 PDF / Word / 文本文件；Excel 文件请先转为 PDF / DOCX 后重新上传。</p>
                         <div class="actions">
-                          <a class="btn secondary" href="/workbench/tasks#submit">重置</a>
+                          <a class="btn secondary" href="__RESET_HREF__">重置</a>
                           <button class="btn primary" type="submit">提交分析任务</button>
                         </div>
                       </div>
@@ -3487,8 +3431,63 @@ public class WorkbenchController {
                 """
                 .replace("__CSRF_PARAM__", esc(token.getParameterName()))
                 .replace("__CSRF_TOKEN__", esc(token.getToken()))
-                .replace("__PROJECT_FIELD__", projectField)
-                .replace("__MODEL_OPTIONS__", modelProviderOptions(user));
+                .replace("__DOC_OPTIONS__", options)
+                .replace("__MODEL_OPTIONS__", modelProviderOptions(user))
+                .replace("__RESET_HREF__", esc(resetHref));
+    }
+
+    private static String analysisDocumentOptions(List<Map<String, Object>> docs, String selected,
+            boolean groupByProject) {
+        if (!groupByProject) {
+            StringBuilder sb = new StringBuilder();
+            for (Map<String, Object> doc : docs) {
+                sb.append(analysisDocumentOption(doc, selected));
+            }
+            return sb.toString();
+        }
+        Map<String, List<Map<String, Object>>> groups = new LinkedHashMap<>();
+        for (Map<String, Object> doc : docs) {
+            String projectId = str(doc.get("projectId"));
+            groups.computeIfAbsent(projectId, key -> new ArrayList<>()).add(doc);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, List<Map<String, Object>>> entry : groups.entrySet()) {
+            Map<String, Object> first = entry.getValue().get(0);
+            String projectName = str(first.get("projectName")).trim();
+            String label = projectName.isEmpty() ? entry.getKey() : projectName + "（" + entry.getKey() + "）";
+            sb.append("<optgroup label=\"").append(esc(label)).append("\">");
+            for (Map<String, Object> doc : entry.getValue()) {
+                sb.append(analysisDocumentOption(doc, selected));
+            }
+            sb.append("</optgroup>");
+        }
+        return sb.toString();
+    }
+
+    private static String analysisDocumentOption(Map<String, Object> doc, String selected) {
+        String documentId = str(doc.get("documentId"));
+        StringBuilder label = new StringBuilder(str(doc.get("filename")));
+        label.append(" · ").append(bidKindLabel(str(doc.get("kind"))));
+        String subject = str(doc.get("subject")).trim();
+        if (!subject.isEmpty()) {
+            label.append(" · ").append(subject);
+        }
+        String version = str(doc.get("version")).trim();
+        if (!version.isEmpty()) {
+            label.append(" · ").append(version);
+        }
+        return "<option value=\"" + esc(documentId) + "\""
+                + (documentId.equals(selected == null ? "" : selected) ? " selected" : "") + ">"
+                + esc(label.toString()) + "</option>";
+    }
+
+    private static String bidKindLabel(String kind) {
+        if (kind == null || kind.isBlank()) {
+            return "文件";
+        }
+        int index = BidConstants.DOC_KINDS.indexOf(kind);
+        return index >= 0 && index < BidConstants.DOC_KIND_LABELS.size()
+                ? BidConstants.DOC_KIND_LABELS.get(index) : kind;
     }
 
     private String modelProviderOptions(PilotUserPrincipal user) {
@@ -3780,7 +3779,11 @@ public class WorkbenchController {
     }
 
     private String result(Map<String, Object> snapshot) {
-        Object result = snapshot.get("result");
+        return renderResultHtml(snapshot.get("result"));
+    }
+
+    /** 任务结果结构化渲染，供任务详情与招标工作台项目文件页共用。 */
+    public static String renderResultHtml(Object result) {
         if (result == null) {
             return "<p class=\"empty\">任务尚未产出结果。</p>";
         }
@@ -3792,7 +3795,7 @@ public class WorkbenchController {
         }
         try {
             return "<pre data-result-ready=\"true\">"
-                    + esc(mapper.writerWithDefaultPrettyPrinter().writeValueAsString(result)) + "</pre>";
+                    + esc(RESULT_MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(result)) + "</pre>";
         } catch (Exception e) {
             return "<p class=\"msg error\" data-result-ready=\"true\">结果无法序列化："
                     + esc(e.getMessage()) + "</p>";
@@ -3818,7 +3821,7 @@ public class WorkbenchController {
     }
 
     /** 行业方案/通用域结果信封（summary/decision/next_steps/risk_notes/citations/issues）可读化渲染。 */
-    private String solutionEnvelope(Map<?, ?> map) {
+    private static String solutionEnvelope(Map<?, ?> map) {
         Map<?, ?> data = asMap(map.get("data"));
         StringBuilder sb = new StringBuilder("<div class=\"analysis solution-result\" data-result-ready=\"true\">");
         String status = str(map.get("status")).trim();
@@ -3913,7 +3916,7 @@ public class WorkbenchController {
         return String.valueOf(entry).trim();
     }
 
-    private String tenderAnalysis(Map<?, ?> map) {
+    private static String tenderAnalysis(Map<?, ?> map) {
         StringBuilder sb = new StringBuilder("<div class=\"analysis\" data-result-ready=\"true\">");
         String summary = str(map.get("summary")).trim();
         if (!summary.isEmpty()) {
@@ -4346,7 +4349,9 @@ public class WorkbenchController {
                 <head>
                   <meta charset="utf-8">
                   <meta name="viewport" content="width=device-width, initial-scale=1">
+                  <link rel="icon" href="data:,">
                   <title>业务工作台 · INLOE 试点</title>
+                  __HEAD__
                   <style>__STYLE__</style>
                 </head>
                 <body>
@@ -4359,7 +4364,7 @@ public class WorkbenchController {
         for (Map.Entry<String, String> entry : values.entrySet()) {
             html = html.replace(entry.getKey(), entry.getValue() == null ? "" : entry.getValue());
         }
-        return html;
+        return html.replace("__HEAD__", "");
     }
 
     static Map<String, String> values(String... pairs) {

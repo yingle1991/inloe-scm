@@ -226,25 +226,152 @@ function normalizeClarifications(raw) {
     .slice(0, MAX_ITEMS);
 }
 
+function normalizeLogicSeverity(value) {
+  const s = text(value, 40).toLowerCase();
+  if (/致命|阻断|critical|fatal/.test(s)) return '🔴致命';
+  if (/严重|高|high|major/.test(s)) return '🟠严重';
+  if (/建议|提示|低|low|minor|suggest/.test(s)) return '🟢建议';
+  return '🟡一般';
+}
+
+function normalizeLogicEvidence(item) {
+  const raw = item.evidence ?? item.evidences ?? item.evidenceList ?? item.sources;
+  const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  return list
+    .map((entry) => {
+      const e = asObject(entry);
+      const page = e.page ?? e.pageNo;
+      return {
+        section: text(e.section ?? e.clause ?? e.chapter ?? e.location, 80),
+        page: page == null ? '' : text(page, 20),
+        quote: text(e.quote ?? e.content ?? e.text ?? e.snippet, MAX_SHORT),
+      };
+    })
+    .filter(hasEvidence)
+    .slice(0, 4);
+}
+
+function normalizeLogicIssues(source) {
+  const raw = source.logicIssues
+    ?? source.generalLogicIssues
+    ?? source.logicFindings
+    ?? asObject(source.checklist).logicIssues;
+  const seen = new Set();
+  const issues = [];
+  for (const entry of asList(raw)) {
+    const item = asObject(entry);
+    const title = text(item.title ?? item.summary ?? item.name, 80);
+    const description = text(item.description ?? item.detail ?? item.content ?? item.note, MAX_SHORT);
+    if (!title && !description) continue;
+    const type = text(item.type ?? item.category, 40) || '其他';
+    const key = title || description;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    issues.push({
+      id: text(item.id, 20) || `L${issues.length + 1}`,
+      type,
+      severity: normalizeLogicSeverity(item.severity ?? item.level),
+      title: title || description,
+      description: description || title,
+      basis: text(item.basis ?? item.reason ?? item.rule, MAX_SHORT),
+      suggestion: text(item.suggestion ?? item.advice ?? item.fix, MAX_SHORT),
+      evidence: normalizeLogicEvidence(item),
+    });
+    if (issues.length >= 40) break;
+  }
+  return issues;
+}
+
 function checklistVerdict(value) {
   const s = text(value, 20).toLowerCase();
   if (['hit', '命中', 'covered', '已覆盖', '符合'].includes(s)) return 'hit';
   if (['miss', 'missed', 'missing', '未命中', '未覆盖', '不符合'].includes(s)) return 'miss';
   if (['na', 'n/a', 'not-applicable', '不适用', '无适用'].includes(s)) return 'na';
+  if (['unjudged', '未判定', '待人工复核', '无法判断', '存疑'].includes(s)) return 'unjudged';
   return null;
 }
 
+function extractItemIds(value) {
+  const ids = [];
+  const push = (raw) => {
+    const id = text(raw, 26);
+    if (id) ids.push(id);
+  };
+  for (const entry of asList(value)) {
+    if (typeof entry === 'string') {
+      entry.split(/[,\s，、;；]+/).forEach(push);
+    } else {
+      const item = asObject(entry);
+      push(item.itemId ?? item.id);
+    }
+  }
+  return ids;
+}
+
+function normalizeTenderProfile(source) {
+  const raw = asObject(source.tenderProfile ?? source.tenderInfo ?? asObject(source.checklist).tenderProfile);
+  if (!Object.keys(raw).length) return null;
+  const profile = {
+    tenderType: text(raw.tenderType ?? raw.bidType ?? raw.procurementMethod, 40),
+    procurementCategory: text(raw.procurementCategory ?? raw.category, 20),
+    evaluationMethod: text(raw.evaluationMethod ?? raw.reviewMethod, 40),
+    projectName: text(raw.projectName ?? raw.project, 120),
+    budget: text(raw.budget ?? raw.budgetAmount, 60),
+    matchingBasis: text(raw.matchingBasis ?? raw.basis, 240),
+  };
+  return Object.values(profile).some(Boolean) ? profile : null;
+}
+
+const METHOD_SPECIFIC_ITEMS = [
+  { pattern: /单一来源.*适用情形/, methods: ['single_source'] },
+  { pattern: /直接采购.*适用情形/, methods: ['direct'] },
+  { pattern: /竞争性谈判.*适用情形/, methods: ['negotiation'] },
+  { pattern: /询比价.*竞价.*条件/, methods: ['inquiry'] },
+];
+
+function procurementMethodsOf(profile) {
+  const tenderType = text(profile?.tenderType, 80);
+  const type = tenderType || text(profile?.matchingBasis, 240).split(/[；;。]/)[0];
+  if (!type) return null;
+  const methods = new Set();
+  if (/公开招标|邀请招标/.test(type)) methods.add('tender');
+  if (/单一来源/.test(type)) methods.add('single_source');
+  if (/直接采购/.test(type)) methods.add('direct');
+  if (/竞争性谈判|竞争性磋商|谈判|磋商/.test(type)) methods.add('negotiation');
+  if (/询比价|询价|竞价/.test(type)) methods.add('inquiry');
+  return methods.size ? methods : null;
+}
+
+function skipMethodSpecificMismatches(snapshotItems, judged, skippedIds, profile) {
+  const methods = procurementMethodsOf(profile);
+  if (!methods) return;
+  for (const item of snapshotItems) {
+    const rule = METHOD_SPECIFIC_ITEMS.find((r) => r.pattern.test(text(item.content, MAX_TEXT)));
+    if (!rule || rule.methods.some((method) => methods.has(method))) continue;
+    judged.delete(item.itemId);
+    skippedIds.add(item.itemId);
+  }
+}
+
 /**
- * 清单覆盖率：以任务下发快照为全集，模型未判定/未知 ID 一律计入 unjudged，
- * 不因模型漏输出而抬高覆盖率。
+ * 清单覆盖率：以任务下发快照为全集；模型明确跳过的无关项不参与判定，
+ * 相关项中未输出/未知 ID 一律计入 unjudged，不因模型漏输出而抬高覆盖率。
+ * 发布前检查（defaultMiss）采用异常项显式输出口径：未列入 skipped 与 findings
+ * 的相关项视为已核验且未发现，避免 113 条清单因模型漏枚举产生大量假未判定。
  */
-function normalizeChecklist(source, snapshot) {
+function normalizeChecklist(source, snapshot, { defaultMiss = false } = {}) {
   const snapshotItems = Array.isArray(snapshot?.items) ? snapshot.items : [];
   if (!snapshotItems.length) return null;
   const itemMap = new Map(snapshotItems.map((item) => [item.itemId, item]));
   const raw = source.checklistFindings
     ?? asObject(source.checklist).findings
     ?? source.checklistItems;
+  const skippedIds = new Set(extractItemIds(
+    source.skippedItemIds ?? asObject(source.checklist).skippedItemIds,
+  ).filter((id) => itemMap.has(id)));
+  const missIds = extractItemIds(
+    source.missItemIds ?? asObject(source.checklist).missItemIds,
+  ).filter((id) => itemMap.has(id));
   const judged = new Map();
   for (const entry of asList(raw)) {
     const item = asObject(entry);
@@ -257,7 +384,43 @@ function normalizeChecklist(source, snapshot) {
       evidence: evidenceOf(item),
     });
   }
-  const findings = snapshotItems.map((item) => {
+  for (const entry of asList(source.violations ?? asObject(source.checklist).violations)) {
+    const item = asObject(entry);
+    const itemId = text(item.itemId ?? item.id, 26);
+    if (!itemMap.has(itemId)) continue;
+    judged.set(itemId, {
+      verdict: 'hit',
+      note: text(item.note ?? item.reason ?? item.fact, MAX_SHORT),
+      evidence: evidenceOf(item),
+    });
+  }
+  for (const entry of asList(source.unjudged ?? asObject(source.checklist).unjudged)) {
+    const item = typeof entry === 'string' ? { itemId: entry } : asObject(entry);
+    const itemId = text(item.itemId ?? item.id, 26);
+    if (!itemMap.has(itemId) || judged.has(itemId)) continue;
+    judged.set(itemId, {
+      verdict: 'unjudged',
+      note: text(item.note ?? item.reason, MAX_SHORT),
+      evidence: { section: '', page: '', quote: '' },
+    });
+  }
+  for (const itemId of missIds) {
+    if (!judged.has(itemId)) {
+      judged.set(itemId, { verdict: 'miss', note: '', evidence: { section: '', page: '', quote: '' } });
+    }
+  }
+  const tenderProfile = normalizeTenderProfile(source);
+  skipMethodSpecificMismatches(snapshotItems, judged, skippedIds, tenderProfile);
+  const matchedItems = [];
+  const skippedItems = [];
+  for (const item of snapshotItems) {
+    if (skippedIds.has(item.itemId) && !judged.has(item.itemId)) {
+      skippedItems.push(item);
+    } else {
+      matchedItems.push(item);
+    }
+  }
+  const findings = matchedItems.map((item) => {
     const found = judged.get(item.itemId);
     return {
       itemId: item.itemId,
@@ -265,7 +428,7 @@ function normalizeChecklist(source, snapshot) {
       clause: text(item.clause, 64),
       content: text(item.content, MAX_TEXT),
       consequence: text(item.consequence, 128),
-      verdict: found?.verdict ?? 'unjudged',
+      verdict: found?.verdict ?? (defaultMiss ? 'miss' : 'unjudged'),
       note: found?.note ?? '',
       evidence: found?.evidence ?? { section: '', page: '', quote: '' },
     };
@@ -280,6 +443,9 @@ function normalizeChecklist(source, snapshot) {
     profileId: text(snapshot.profileId, 26),
     version: number(snapshot.version),
     total,
+    sourceTotal: snapshotItems.length,
+    skipped: skippedItems.length,
+    skippedItemIds: skippedItems.map((item) => item.itemId),
     covered,
     missed,
     notApplicable,
@@ -287,6 +453,7 @@ function normalizeChecklist(source, snapshot) {
     coverageRate,
     threshold: DEFAULT_COVERAGE_THRESHOLD,
     needsManualReview: coverageRate < DEFAULT_COVERAGE_THRESHOLD,
+    tenderProfile,
     findings,
   };
 }
@@ -407,7 +574,12 @@ export function normalizeTenderAnalysis(raw, { task, sourceText } = {}) {
   let keyTerms = failed ? [] : normalizeKeyTerms(source);
   let risks = failed ? [] : normalizeRisks(source);
   let clarifications = failed ? [] : normalizeClarifications(source);
-  let checklist = failed ? null : normalizeChecklist(source, task?.input?.checklist);
+  let logicIssues = failed ? [] : normalizeLogicIssues(source);
+  let checklist = failed
+    ? null
+    : normalizeChecklist(source, task?.input?.checklist, {
+        defaultMiss: task?.taskType === 'BID_TENDER_CHECK',
+      });
   let quality = null;
 
   if (!failed) {
@@ -435,6 +607,7 @@ export function normalizeTenderAnalysis(raw, { task, sourceText } = {}) {
     keyTerms,
     risks,
     clarifications,
+    logicIssues,
     checklist,
     quality,
     promptVersion: text(source.promptVersion ?? meta.promptVersion, 40),

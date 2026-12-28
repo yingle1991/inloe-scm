@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "INLOE × DSH POC API",
-    "version": "1.8.0",
-    "description": "INLOE 招采数字员工可行性 POC 的接口契约。\n\n新增行业方案数字员工（router_agent solution_templates 迁移，`sol-*`，10 个，统一结果信封 {status,data:{summary,decision,next_steps,risk_notes},issues}；另含 1 个绑定单一千帆知识库的「数科/信息公司经理经营分析助手」）。\n\n包含两层：\n1. `/internal/**`：DSH 集成网关内部 API（Node，默认 8090），供 Java 业务侧调用。\n2. `/api/tasks/**`：Java 业务 API（默认 8080），供前端/业务系统调用，负责权限、落库、审批审计与事件投影。\n\n统一约定：\n- 任务状态为九态封闭状态机：CREATED → AUTHORIZED → QUEUED → RUNNING ⇄ WAITING_APPROVAL → COMPLETED，另有 FAILED / CANCELLED / TIMEOUT 终态；终态不可迁出，迟到结果被丢弃。\n- 建任务 `clientRequestId` 幂等；审批 `approvalId` 幂等；重复请求返回 `replayed: true`。\n- 错误统一为 `{\"error\":{\"code\",\"message\"}}`，HTTP 状态码随错误语义返回。\n- 事件流 `seq` 单调连续，支持 `Last-Event-ID` 续传；事件体不含模型思维链。\n- 任务超时：建任务可传 `context.deadlineAt`（ISO 8601，须晚于当前且不超过 24h），否则按 `INLOE_TASK_TIMEOUT_MS`（默认 300s）；到期转 `TIMEOUT` 并在途审批自动拒绝。每任务独立 DSH 子进程，超时/取消先拒绝未决审批并落终态，再 `SIGTERM` 终止所属进程，3s 未退出升级 `SIGKILL`；迟到事件、审批帧与结果文件全部丢弃，`gw_task_execution.cancel_requested_at/process_exited_at/exit_code` 记录真实取消时延。审批超时：`INLOE_APPROVAL_TIMEOUT_MINUTES`（默认 0 关闭）开启后，进入待审批按 min(timeoutAt, requestedAt+N) 计时；到期自动拒绝未决审批（reviewer=SYSTEM、reason=APPROVAL_TIMEOUT），任务转 TIMEOUT（GW_APPROVAL_TIMEOUT）并写 SYSTEM 审计。网关重启时扫描未终结任务：QUEUED 未过期则重新入队、过期转 TIMEOUT；RUNNING 转 FAILED（GW_RECOVERED_ORPHAN），不自动重跑；待审批任务在审批超时开启时沿用落库时间继续等待，否则按原行为转 FAILED。\n- 进程池：`INLOE_DSH_MAX_PROCESSES`（默认 8）、`INLOE_DSH_MAX_PROCESSES_PER_TENANT`（默认 4）限制并发，超出 FIFO 排队；`INLOE_DSH_QUEUE_TIMEOUT_MS`（默认 30s）排队超时任务失败并标记 `GW_QUEUE_TIMEOUT`（进程池内部 `GW_DSH_QUEUE_TIMEOUT` 统一映射）；启动失败/握手超时/异常退出映射 GW_DSH_SPAWN_FAILED / GW_DSH_STARTUP_TIMEOUT / GW_DSH_HANDSHAKE_FAILED / GW_DSH_PROCESS_EXITED。\n- 配额：租户活跃任务超限返回 429 `GW_QUOTA_EXCEEDED`（按 `gw_task` 非终态计数，多副本口径一致）；单任务工具调用超限报 `GW_TOOL_QUOTA_EXCEEDED`。\n- 状态外置故障：`INLOE_STATE_STORE=mysql` 时数据库不可用返回 503 `GW_DB_UNAVAILABLE`（不静默成功）；Redis 仅做实时通知，不可用时降级为按 `seq` 从 MySQL 回放，事件不丢。\n\nPOC 已知边界（生产需补）：文件归属仅绑定租户，尚未绑定项目；除建任务与审批待办外的内部读取接口依赖内网可信，未逐请求校验租户。\n\n主要错误码：GW_BAD_REQUEST / GW_BAD_JSON / GW_INVALID_FILENAME / GW_FILE_TOO_LARGE / GW_FILE_FORBIDDEN / GW_FILE_OWNER_WRITE_FAILED / GW_PAYLOAD_TOO_LARGE / GW_TENANT_MISMATCH / GW_PROJECT_FORBIDDEN / GW_TOOL_NOT_ALLOWED / GW_AGENT_PROFILE_UNKNOWN / GW_INVALID_DEADLINE / GW_QUOTA_EXCEEDED / GW_TOOL_QUOTA_EXCEEDED / GW_TASK_NOT_FOUND / GW_STATE_CONFLICT / GW_TASK_TERMINAL / GW_APPROVAL_NOT_FOUND / GW_SESSION_NOT_FOUND / GW_TASK_TIMEOUT / GW_APPROVAL_TIMEOUT / GW_QUEUE_TIMEOUT / GW_RECOVERED_ORPHAN / GW_DB_UNAVAILABLE / GW_DSH_QUEUE_TIMEOUT / GW_DSH_STARTUP_TIMEOUT / GW_DSH_SPAWN_FAILED / GW_DSH_HANDSHAKE_FAILED / GW_DSH_PROCESS_EXITED / GW_UPSTREAM_ERROR / GW_UNREACHABLE / SANDBOX_INVALID_FILE_ID / SANDBOX_FILE_NOT_FOUND。业务侧错误码：AUTH_REQUIRED / FORBIDDEN / BAD_REQUEST / TASK_NOT_FOUND / GW_UNREACHABLE / PROJECT_REQUIRED / FILE_NAME_INVALID / FILE_TOO_LARGE / FILE_TYPE_UNSUPPORTED / DOCUMENT_NOT_FOUND / DOCUMENT_STATE_CONFLICT / OBJECT_KEY_INVALID / OBJECT_NOT_FOUND / OBJECT_TOO_LARGE / OBJECT_SIZE_MISMATCH / OBJECT_CONTENT_TYPE_MISMATCH / OBJECT_HASH_MISMATCH / SCOPE_DENIED。招采工具内部通道错误码：BID_TOOL_NOT_FOUND / BID_TOOL_PARAM_INVALID / BID_TOOL_PARAM_UNKNOWN / BID_TOOL_FORBIDDEN / BID_TOOL_EXEC_FAILED / INTERNAL_TOKEN_MISSING / INTERNAL_TOKEN_INVALID / INTERNAL_TOKEN_EXPIRED；解析登记类：BID_DOCUMENT_NOT_FOUND / BID_DOCUMENT_NOT_READY / BID_PARSE_UNSUPPORTED / BID_PARSE_EMPTY / BID_PARSE_FAILED / BID_STORAGE_UNAVAILABLE；归口索引类：BID_CLAUSE_NOT_FOUND；评标结论类：BID_FINDING_NOT_FOUND；导出产物类：BID_ARTIFACT_NOT_FOUND。契约冻结：v1.0.0（2026-12-05），此后接口、枚举与错误码变更须同步本文件并通过 npm run openapi:check。 新增千帆知识库对接：Java `/api/knowledge-bases`（知识库列表）与 `/api/knowledge-bases/query`（知识库检索），错误码 QIANFAN_KB_UNAVAILABLE / QIANFAN_KB_INVALID / QIANFAN_KB_AUTH_FAILED / QIANFAN_KB_TIMEOUT / QIANFAN_KB_REJECTED / QIANFAN_KB_ERROR。 新增标书评标流程编排：Java `/api/bid-eval-flows`（定义、创建、详情、确认评分表、取消、JSON/HTML 评标报告），参照 BBMG 五阶段/九个数字员工，错误码 FLOW_NOT_FOUND / FLOW_NO_DOCUMENTS / FLOW_NO_BIDDERS / FLOW_NO_RUBRIC / FLOW_RUBRIC_EMPTY / FLOW_RUBRIC_INVALID / FLOW_GATE_INVALID / FLOW_NOT_AWAITING_RUBRIC / FLOW_NOT_CANCELLABLE / FLOW_REPORT_NOT_READY / FLOW_CONFLICT / FLOW_CANCELLED / FLOW_STEP_FAILED / FLOW_STEP_ERROR / FLOW_STATE_CONFLICT / FLOW_INTERNAL_ERROR / FLOW_TEMPLATE_NOT_FOUND / FLOW_TEMPLATE_INVALID / FLOW_REQUIRED_STEP / VALIDATION_ERROR。 新增轻量流程模板画布：`/api/bid-eval-flows/templates`（租户级模板列表/详情/保存，仅管理员可保存，固定五阶段 + 九数字员工启停/单步超时/评分项上限，人工确认评分表关卡锁定不可关闭）；模板定义在管理端 `/workbench/settings/flow-templates` 页面维护，招标工作台仅选择模板发起流程；创建流程可传 templateId 并快照模板配置。 新增视频知识模块：Java `/api/videos`（视频上传预签名/完成校验、解析管线状态与转写/关键帧/结论读取、人工修订与确认、混合知识切片、跨视频检索、视频问答、千帆知识库切片直接写入/JSONL 同步包导出/登记/推送），错误码 DISABLED / TYPE_UNSUPPORTED / TOO_LARGE / UPLOAD_INVALID / NOT_FOUND / ANALYSIS_NOT_READY / ANALYSIS_CONFIRMED / ANALYSIS_REQUIRED / STATE_CONFLICT / KB_REGISTER_INVALID / KB_SYNC_NOT_FOUND / KB_PUSH_UNCONFIGURED / KB_PUSH_FAILED / KB_QIANFAN_INVALID / KB_QIANFAN_DOCUMENT_REQUIRED / KB_QIANFAN_DOCUMENT_INVALID / KB_QIANFAN_UNCONFIGURED / KB_QIANFAN_SYNC_FAILED / QA_INVALID / STORAGE_UNAVAILABLE。"
+    "version": "1.10.0",
+    "description": "INLOE 招采数字员工可行性 POC 的接口契约。\n\n新增行业方案数字员工（router_agent solution_templates 迁移，`sol-*`，10 个，统一结果信封 {status,data:{summary,decision,next_steps,risk_notes},issues}；另含 1 个绑定单一千帆知识库的「数科/信息公司经理经营分析助手」）。\n\n包含两层：\n1. `/internal/**`：DSH 集成网关内部 API（Node，默认 8090），供 Java 业务侧调用。\n2. `/api/tasks/**`：Java 业务 API（默认 8080），供前端/业务系统调用，负责权限、落库、审批审计与事件投影。\n\n统一约定：\n- 任务状态为九态封闭状态机：CREATED → AUTHORIZED → QUEUED → RUNNING ⇄ WAITING_APPROVAL → COMPLETED，另有 FAILED / CANCELLED / TIMEOUT 终态；终态不可迁出，迟到结果被丢弃。\n- 建任务 `clientRequestId` 幂等；审批 `approvalId` 幂等；重复请求返回 `replayed: true`。\n- 错误统一为 `{\"error\":{\"code\",\"message\"}}`，HTTP 状态码随错误语义返回。\n- 事件流 `seq` 单调连续，支持 `Last-Event-ID` 续传；事件体不含模型思维链。\n- 任务超时：建任务可传 `context.deadlineAt`（ISO 8601，须晚于当前且不超过 24h），否则按 `INLOE_TASK_TIMEOUT_MS`（默认 300s）；到期转 `TIMEOUT` 并在途审批自动拒绝。每任务独立 DSH 子进程，超时/取消先拒绝未决审批并落终态，再 `SIGTERM` 终止所属进程，3s 未退出升级 `SIGKILL`；迟到事件、审批帧与结果文件全部丢弃，`gw_task_execution.cancel_requested_at/process_exited_at/exit_code` 记录真实取消时延。审批超时：`INLOE_APPROVAL_TIMEOUT_MINUTES`（默认 0 关闭）开启后，进入待审批按 min(timeoutAt, requestedAt+N) 计时；到期自动拒绝未决审批（reviewer=SYSTEM、reason=APPROVAL_TIMEOUT），任务转 TIMEOUT（GW_APPROVAL_TIMEOUT）并写 SYSTEM 审计。网关重启时扫描未终结任务：QUEUED 未过期则重新入队、过期转 TIMEOUT；RUNNING 转 FAILED（GW_RECOVERED_ORPHAN），不自动重跑；待审批任务在审批超时开启时沿用落库时间继续等待，否则按原行为转 FAILED。\n- 进程池：`INLOE_DSH_MAX_PROCESSES`（默认 8）、`INLOE_DSH_MAX_PROCESSES_PER_TENANT`（默认 4）限制并发，超出 FIFO 排队；`INLOE_DSH_QUEUE_TIMEOUT_MS`（默认 30s）排队超时任务失败并标记 `GW_QUEUE_TIMEOUT`（进程池内部 `GW_DSH_QUEUE_TIMEOUT` 统一映射）；启动失败/握手超时/异常退出映射 GW_DSH_SPAWN_FAILED / GW_DSH_STARTUP_TIMEOUT / GW_DSH_HANDSHAKE_FAILED / GW_DSH_PROCESS_EXITED。\n- 配额：租户活跃任务超限返回 429 `GW_QUOTA_EXCEEDED`（按 `gw_task` 非终态计数，多副本口径一致）；单任务工具调用超限报 `GW_TOOL_QUOTA_EXCEEDED`。\n- 状态外置故障：`INLOE_STATE_STORE=mysql` 时数据库不可用返回 503 `GW_DB_UNAVAILABLE`（不静默成功）；Redis 仅做实时通知，不可用时降级为按 `seq` 从 MySQL 回放，事件不丢。\n\nPOC 已知边界（生产需补）：文件归属仅绑定租户，尚未绑定项目；除建任务与审批待办外的内部读取接口依赖内网可信，未逐请求校验租户。\n\n主要错误码：GW_BAD_REQUEST / GW_BAD_JSON / GW_INVALID_FILENAME / GW_FILE_TOO_LARGE / GW_FILE_FORBIDDEN / GW_FILE_OWNER_WRITE_FAILED / GW_PAYLOAD_TOO_LARGE / GW_TENANT_MISMATCH / GW_PROJECT_FORBIDDEN / GW_TOOL_NOT_ALLOWED / GW_AGENT_PROFILE_UNKNOWN / GW_INVALID_DEADLINE / GW_QUOTA_EXCEEDED / GW_TOOL_QUOTA_EXCEEDED / GW_TASK_NOT_FOUND / GW_STATE_CONFLICT / GW_TASK_TERMINAL / GW_APPROVAL_NOT_FOUND / GW_SESSION_NOT_FOUND / GW_TASK_TIMEOUT / GW_APPROVAL_TIMEOUT / GW_QUEUE_TIMEOUT / GW_RECOVERED_ORPHAN / GW_DB_UNAVAILABLE / GW_DSH_QUEUE_TIMEOUT / GW_DSH_STARTUP_TIMEOUT / GW_DSH_SPAWN_FAILED / GW_DSH_HANDSHAKE_FAILED / GW_DSH_PROCESS_EXITED / GW_UPSTREAM_ERROR / GW_UNREACHABLE / SANDBOX_INVALID_FILE_ID / SANDBOX_FILE_NOT_FOUND。业务侧错误码：AUTH_REQUIRED / FORBIDDEN / BAD_REQUEST / TASK_NOT_FOUND / GW_UNREACHABLE / PROJECT_REQUIRED / FILE_NAME_INVALID / FILE_TOO_LARGE / FILE_TYPE_UNSUPPORTED / DOCUMENT_NOT_FOUND / DOCUMENT_STATE_CONFLICT / OBJECT_KEY_INVALID / OBJECT_NOT_FOUND / OBJECT_TOO_LARGE / OBJECT_SIZE_MISMATCH / OBJECT_CONTENT_TYPE_MISMATCH / OBJECT_HASH_MISMATCH / SCOPE_DENIED。招采工具内部通道错误码：BID_TOOL_NOT_FOUND / BID_TOOL_PARAM_INVALID / BID_TOOL_PARAM_UNKNOWN / BID_TOOL_FORBIDDEN / BID_TOOL_EXEC_FAILED / INTERNAL_TOKEN_MISSING / INTERNAL_TOKEN_INVALID / INTERNAL_TOKEN_EXPIRED；解析登记类：BID_DOCUMENT_NOT_FOUND / BID_DOCUMENT_NOT_READY / BID_PARSE_UNSUPPORTED / BID_PARSE_EMPTY / BID_PARSE_FAILED / BID_STORAGE_UNAVAILABLE；归口索引类：BID_CLAUSE_NOT_FOUND；评标结论类：BID_FINDING_NOT_FOUND；导出产物类：BID_ARTIFACT_NOT_FOUND。契约冻结：v1.0.0（2026-12-05），此后接口、枚举与错误码变更须同步本文件并通过 npm run openapi:check。 新增千帆知识库对接：Java `/api/knowledge-bases`（知识库列表）与 `/api/knowledge-bases/query`（知识库检索），错误码 QIANFAN_KB_UNAVAILABLE / QIANFAN_KB_INVALID / QIANFAN_KB_AUTH_FAILED / QIANFAN_KB_TIMEOUT / QIANFAN_KB_REJECTED / QIANFAN_KB_ERROR。 新增标书评标流程编排：Java `/api/bid-eval-flows`（定义、创建、详情、确认评分表、取消、JSON/HTML 评标报告），参照 BBMG 五阶段/九个数字员工，错误码 FLOW_NOT_FOUND / FLOW_NO_DOCUMENTS / FLOW_NO_BIDDERS / FLOW_NO_RUBRIC / FLOW_RUBRIC_EMPTY / FLOW_RUBRIC_INVALID / FLOW_GATE_INVALID / FLOW_NOT_AWAITING_RUBRIC / FLOW_NOT_CANCELLABLE / FLOW_REPORT_NOT_READY / FLOW_CONFLICT / FLOW_CANCELLED / FLOW_STEP_FAILED / FLOW_STEP_ERROR / FLOW_STATE_CONFLICT / FLOW_INTERNAL_ERROR / FLOW_TEMPLATE_NOT_FOUND / FLOW_TEMPLATE_INVALID / FLOW_REQUIRED_STEP / VALIDATION_ERROR。 新增轻量流程模板画布：`/api/bid-eval-flows/templates`（租户级模板列表/详情/保存，仅管理员可保存，固定五阶段 + 九数字员工启停/单步超时/评分项上限，人工确认评分表关卡锁定不可关闭）；模板定义在管理端 `/workbench/settings/flow-templates` 页面维护，招标工作台仅选择模板发起流程；创建流程可传 templateId 并快照模板配置。 新增视频知识模块：Java `/api/videos`（视频上传预签名/完成校验、解析管线状态与转写/关键帧/结论读取、人工修订与确认、混合知识切片、跨视频检索、视频问答、千帆知识库切片直接写入/JSONL 同步包导出/登记/推送），错误码 DISABLED / TYPE_UNSUPPORTED / TOO_LARGE / UPLOAD_INVALID / NOT_FOUND / ANALYSIS_NOT_READY / ANALYSIS_CONFIRMED / ANALYSIS_REQUIRED / STATE_CONFLICT / KB_REGISTER_INVALID / KB_SYNC_NOT_FOUND / KB_PUSH_UNCONFIGURED / KB_PUSH_FAILED / KB_QIANFAN_INVALID / KB_QIANFAN_DOCUMENT_REQUIRED / KB_QIANFAN_DOCUMENT_INVALID / KB_QIANFAN_UNCONFIGURED / KB_QIANFAN_SYNC_FAILED / QA_INVALID / STORAGE_UNAVAILABLE。 新增令牌认证（Java 统一认证源）：Java `/api/auth/token/login`、`/api/auth/token/verify`、`/api/auth/token/logout`（不创建浏览器会话、不依赖 CSRF）与内部校验 `POST /internal/auth/verify`（调用方以 `X-Internal-Token` 头携带 `inloe.internal.token-secret`），错误码 TOKEN_INVALID / NO_APP_PERMISSION / AUTH_UNAVAILABLE。 新增科技部通知公告数字员工（sol-gov-notice-assistant）：Java `/api/most-notices`（公告列表/详情、统计、定时配置读取与更新、立即爬取、执行记录），数据表 inloe_most_notice 由内置爬虫按 Spring 6 位 Cron（默认 `0 0 8 * * *`，Asia/Shanghai）定时或管理员手工抓取；数字员工只读工具 `inloe_most_notice_query`。错误码 MOST_NOTICE_NOT_FOUND / MOST_NOTICE_CRAWL_RUNNING / MOST_NOTICE_UNAVAILABLE。"
   },
   "servers": [
     {
@@ -95,6 +95,18 @@
     {
       "name": "business-video",
       "description": "视频知识模块：视频资产上传与解析、结构化结论人工复核、带时间点的混合知识切片检索问答、千帆知识库切片直接写入与同步包导出（仅内部人员，按租户/组织/密级过滤）"
+    },
+    {
+      "name": "internal-auth",
+      "description": "Java 内部令牌校验（introspection），供网关等服务端调用"
+    },
+    {
+      "name": "business-most-notice",
+      "description": "科技部通知公告数字员工（sol-gov-notice-assistant）：inloe_most_notice 数据表浏览/检索（登录用户只读），定时爬取配置与立即爬取（仅 ADMIN，写操作留审计）。数据由 inloe-api 内置爬虫写入，错误码 MOST_NOTICE_NOT_FOUND / MOST_NOTICE_CRAWL_RUNNING / MOST_NOTICE_UNAVAILABLE / BAD_REQUEST / FORBIDDEN。"
+    },
+    {
+      "name": "business-notice-site",
+      "description": "公开公示网站爬虫维护：站点清单维护（名称/抓取地址/启停/条数上限/通道）、单站与批量爬取、执行记录、抓取内容浏览、定时配置（仅 ADMIN 可写，写操作留审计，登录用户只读浏览）"
     }
   ],
   "paths": {
@@ -929,6 +941,179 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/auth/token/login": {
+      "servers": [
+        {
+          "url": "http://127.0.0.1:8080",
+          "description": "Java 业务 API"
+        }
+      ],
+      "post": {
+        "tags": [
+          "business-auth"
+        ],
+        "operationId": "loginWithToken",
+        "summary": "令牌登录（插件/服务端）",
+        "description": "账号密码登录并签发不透明令牌，供 Inloe 插件等服务端调用。不创建浏览器会话，不依赖 CSRF；服务端只保存令牌的 SHA-256 摘要，明文令牌仅在本次响应返回一次。与浏览器登录共用失败计数、锁定与审计（审计来源 api-token）。app 可选，默认 inloe；ADMIN 获得 admin 权限，其余试点角色获得 viewer 权限。",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenLoginRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "登录成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenLoginResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "description": "账号或密码错误、账号锁定或停用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "BAD_CREDENTIALS",
+                    "message": "账号或密码错误"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/api/auth/token/verify": {
+      "servers": [
+        {
+          "url": "http://127.0.0.1:8080",
+          "description": "Java 业务 API"
+        }
+      ],
+      "post": {
+        "tags": [
+          "business-auth"
+        ],
+        "operationId": "verifyToken",
+        "summary": "校验令牌",
+        "description": "校验令牌并返回当前身份、权限与剩余有效期；身份与权限取自用户当前状态，不使用登录时的角色快照。令牌未知、过期、已吊销或用户已不存在返回 401 TOKEN_INVALID，账号停用返回 401 ACCOUNT_DISABLED，当前角色无权限返回 403 NO_APP_PERMISSION。登录失败锁定不影响已签发的令牌。",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "令牌有效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenVerifyResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "description": "令牌无效（TOKEN_INVALID）或账号停用（ACCOUNT_DISABLED）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "TOKEN_INVALID",
+                    "message": "登录已失效，请重新登录"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/api/auth/token/logout": {
+      "servers": [
+        {
+          "url": "http://127.0.0.1:8080",
+          "description": "Java 业务 API"
+        }
+      ],
+      "post": {
+        "tags": [
+          "business-auth"
+        ],
+        "operationId": "logoutToken",
+        "summary": "吊销令牌",
+        "description": "吊销令牌并写 LOGOUT 审计（来源 api-token）。未知、已过期或已吊销的令牌同样返回成功，不区分令牌是否存在。",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已吊销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenLogoutResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
           }
         }
       }
@@ -4102,6 +4287,74 @@
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/internal/auth/verify": {
+      "servers": [
+        {
+          "url": "http://127.0.0.1:8080",
+          "description": "Java 业务 API"
+        }
+      ],
+      "post": {
+        "tags": [
+          "internal-auth"
+        ],
+        "operationId": "introspectToken",
+        "summary": "内部令牌校验（introspection）",
+        "description": "供 DSH 网关等服务端把用户令牌换成当前身份与权限，仅内网可达。调用方须在 X-Internal-Token 头携带 inloe.internal.token-secret；未携带返回 401 INTERNAL_TOKEN_MISSING，不正确返回 401 INTERNAL_TOKEN_INVALID，此时不校验用户令牌。令牌本身的校验结果与 `/api/auth/token/verify` 相同。",
+        "security": [
+          {
+            "internalCallerToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "令牌有效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenVerifyResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "description": "调用方凭证缺失或不正确（INTERNAL_TOKEN_MISSING / INTERNAL_TOKEN_INVALID），或令牌无效（TOKEN_INVALID）、账号停用（ACCOUNT_DISABLED）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "INTERNAL_TOKEN_INVALID",
+                    "message": "内部调用凭证不正确"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           },
           "503": {
             "$ref": "#/components/responses/ServiceUnavailable"
@@ -8935,6 +9188,1881 @@
           }
         }
       }
+    },
+    "/api/most-notices": {
+      "get": {
+        "tags": [
+          "business-most-notice"
+        ],
+        "operationId": "listMostNotices",
+        "summary": "分页查询科技部通知公告",
+        "description": "登录用户只读。按发布日期倒序（publishDate DESC, id DESC）；keyword 匹配标题/来源/正文（LIKE）；source 匹配来源单位；dateFrom/dateTo 为 YYYY-MM-DD 且 dateFrom 不得晚于 dateTo。page 默认 1；size 默认 20、上限 100。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "keyword",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "description": "关键词（标题/来源/正文模糊匹配）"
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "description": "来源单位关键词"
+          },
+          {
+            "name": "dateFrom",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "起始发布日期 YYYY-MM-DD"
+          },
+          {
+            "name": "dateTo",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "结束发布日期 YYYY-MM-DD"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "公告列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MostNoticeListResponse"
+                },
+                "example": {
+                  "total": 425,
+                  "page": 1,
+                  "size": 20,
+                  "items": [
+                    {
+                      "id": 421,
+                      "title": "关于发布“创新生物药”重点专项2026年度项目申报指南的通知",
+                      "url": "https://service.most.gov.cn/kjjh_tztg_all/20261210/5888.html",
+                      "publishDate": "2026-12-10",
+                      "source": "科技部",
+                      "excerpt": "为贯彻落实党中央、国务院关于科技创新的决策部署……",
+                      "contentLength": 3821,
+                      "external": false,
+                      "firstCrawledAt": "2026-12-25 10:31:05",
+                      "lastCrawledAt": "2026-12-25 10:31:05"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "日期格式非法或 dateFrom 晚于 dateTo（BAD_REQUEST）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "BAD_REQUEST",
+                    "message": "开始日期不能晚于结束日期"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "503": {
+            "description": "数据表未初始化或不可用（MOST_NOTICE_UNAVAILABLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "MOST_NOTICE_UNAVAILABLE",
+                    "message": "科技部通知公告数据表尚未初始化或暂不可用，请先执行 db/migrations/20261236_most_notice.sql"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/most-notices/stats": {
+      "get": {
+        "tags": [
+          "business-most-notice"
+        ],
+        "operationId": "getMostNoticeStats",
+        "summary": "查看通知公告数据统计、运行状态与定时配置",
+        "description": "登录用户只读。包含总条数、外链条数、发布日期范围、最近抓取时间、当前是否运行中、定时配置、最近一次执行与最近一次成功执行。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "统计与状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MostNoticeStatsResponse"
+                },
+                "example": {
+                  "total": 425,
+                  "externalCount": 4,
+                  "earliestPublishDate": "2026-01-05",
+                  "latestPublishDate": "2026-12-10",
+                  "lastCrawledAt": "2026-12-25 10:33:12",
+                  "running": false,
+                  "runningRunId": null,
+                  "schedule": {
+                    "enabled": true,
+                    "cron": "0 0 8 * * *",
+                    "nextRunAt": "2026-12-26 08:00:00",
+                    "updatedBy": "usr_admin",
+                    "updatedAt": "2026-12-25 10:30:00"
+                  },
+                  "lastRun": {
+                    "id": 12,
+                    "triggerType": "MANUAL",
+                    "mode": "INCREMENTAL",
+                    "status": "SUCCEEDED",
+                    "pagesTotal": 43,
+                    "listTotal": 425,
+                    "inserted": 425,
+                    "updated": 0,
+                    "detailFailed": 0,
+                    "external": 4,
+                    "errorMessage": null,
+                    "operator": "usr_admin",
+                    "startedAt": "2026-12-25 10:31:00",
+                    "finishedAt": "2026-12-25 10:33:12"
+                  },
+                  "lastSuccess": {
+                    "id": 12,
+                    "triggerType": "MANUAL",
+                    "mode": "INCREMENTAL",
+                    "status": "SUCCEEDED",
+                    "pagesTotal": 43,
+                    "listTotal": 425,
+                    "inserted": 425,
+                    "updated": 0,
+                    "detailFailed": 0,
+                    "external": 4,
+                    "errorMessage": null,
+                    "operator": "usr_admin",
+                    "startedAt": "2026-12-25 10:31:00",
+                    "finishedAt": "2026-12-25 10:33:12"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "503": {
+            "description": "数据表未初始化或不可用（MOST_NOTICE_UNAVAILABLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "MOST_NOTICE_UNAVAILABLE",
+                    "message": "科技部通知公告数据表尚未初始化或暂不可用，请先执行 db/migrations/20261236_most_notice.sql"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/most-notices/schedule": {
+      "get": {
+        "tags": [
+          "business-most-notice"
+        ],
+        "operationId": "getMostNoticeSchedule",
+        "summary": "查看通知公告定时爬取配置",
+        "description": "登录用户只读。定时配置为单行记录（inloe_most_notice_schedule id=1）；记录缺失时返回 enabled=false、默认 cron 与 nextRunAt=null。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "定时配置",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MostNoticeSchedule"
+                },
+                "example": {
+                  "enabled": true,
+                  "cron": "0 0 8 * * *",
+                  "nextRunAt": "2026-12-26 08:00:00",
+                  "updatedBy": "usr_admin",
+                  "updatedAt": "2026-12-25 10:30:00"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "503": {
+            "description": "数据表未初始化或不可用（MOST_NOTICE_UNAVAILABLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "MOST_NOTICE_UNAVAILABLE",
+                    "message": "科技部通知公告数据表尚未初始化或暂不可用，请先执行 db/migrations/20261236_most_notice.sql"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "business-most-notice"
+        ],
+        "operationId": "updateMostNoticeSchedule",
+        "summary": "更新通知公告定时爬取配置（仅管理员）",
+        "description": "仅 ADMIN；写操作需 CSRF 令牌并记录审计 MOST_NOTICE_SCHEDULE_UPDATED。cron 为 Spring 6 位表达式（秒 分 时 日 月 周，Asia/Shanghai），为空时沿用当前值；enabled=true 时校验表达式可触发并计算 nextRunAt。默认 0 0 8 * * *。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MostNoticeScheduleRequest"
+              },
+              "example": {
+                "enabled": true,
+                "cron": "0 0 8 * * *"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "更新后的定时配置",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MostNoticeSchedule"
+                },
+                "example": {
+                  "enabled": true,
+                  "cron": "0 0 8 * * *",
+                  "nextRunAt": "2026-12-26 08:00:00",
+                  "updatedBy": "usr_admin",
+                  "updatedAt": "2026-12-25 10:30:00"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "缺少 enabled、cron 非法或不会触发（BAD_REQUEST）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "BAD_REQUEST",
+                    "message": "cron 表达式应为 6 位（秒 分 时 日 月 周）：0 0 8 * * *"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "description": "数据表未初始化或不可用（MOST_NOTICE_UNAVAILABLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "MOST_NOTICE_UNAVAILABLE",
+                    "message": "科技部通知公告数据表尚未初始化或暂不可用，请先执行 db/migrations/20261236_most_notice.sql"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/most-notices/crawl": {
+      "post": {
+        "tags": [
+          "business-most-notice"
+        ],
+        "operationId": "startMostNoticeCrawl",
+        "summary": "立即触发通知公告爬取（仅管理员）",
+        "description": "仅 ADMIN；写操作需 CSRF 令牌并记录审计 MOST_NOTICE_CRAWL_STARTED。异步执行并返回 202 与 runId，进度与结果通过 /api/most-notices/runs 与 /api/most-notices/stats 查询；已有爬取任务运行时返回 409 MOST_NOTICE_CRAWL_RUNNING（附当前 runId）。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MostNoticeCrawlRequest"
+              },
+              "example": {
+                "mode": "incremental"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "已开始爬取",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MostNoticeCrawlStartResponse"
+                },
+                "example": {
+                  "runId": 12,
+                  "mode": "INCREMENTAL",
+                  "triggerType": "MANUAL",
+                  "status": "RUNNING"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "mode 非法（BAD_REQUEST）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "BAD_REQUEST",
+                    "message": "mode 仅支持 incremental 或 full"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "description": "已有爬取任务正在运行（MOST_NOTICE_CRAWL_RUNNING）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "MOST_NOTICE_CRAWL_RUNNING",
+                    "message": "已有通知公告爬取任务正在运行（runId=11）"
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据表未初始化或不可用（MOST_NOTICE_UNAVAILABLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "MOST_NOTICE_UNAVAILABLE",
+                    "message": "科技部通知公告数据表尚未初始化或暂不可用，请先执行 db/migrations/20261236_most_notice.sql"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/most-notices/runs": {
+      "get": {
+        "tags": [
+          "business-most-notice"
+        ],
+        "operationId": "listMostNoticeRuns",
+        "summary": "查看通知公告爬取执行记录",
+        "description": "登录用户只读。按开始时间倒序返回最近执行记录（RUNNING/SUCCEEDED/FAILED）。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 10
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "执行记录列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MostNoticeRunListResponse"
+                },
+                "example": {
+                  "items": [
+                    {
+                      "id": 12,
+                      "triggerType": "MANUAL",
+                      "mode": "INCREMENTAL",
+                      "status": "SUCCEEDED",
+                      "pagesTotal": 43,
+                      "listTotal": 425,
+                      "inserted": 425,
+                      "updated": 0,
+                      "detailFailed": 0,
+                      "external": 4,
+                      "errorMessage": null,
+                      "operator": "usr_admin",
+                      "startedAt": "2026-12-25 10:31:00",
+                      "finishedAt": "2026-12-25 10:33:12"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "503": {
+            "description": "数据表未初始化或不可用（MOST_NOTICE_UNAVAILABLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "MOST_NOTICE_UNAVAILABLE",
+                    "message": "科技部通知公告数据表尚未初始化或暂不可用，请先执行 db/migrations/20261236_most_notice.sql"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/most-notices/{id}": {
+      "get": {
+        "tags": [
+          "business-most-notice"
+        ],
+        "operationId": "getMostNoticeDetail",
+        "summary": "查看单条通知公告详情（含正文）",
+        "description": "登录用户只读。外链公告（external=true）仅返回列表元信息，content 为空。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "公告 ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "公告详情",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MostNoticeDetail"
+                },
+                "example": {
+                  "id": 421,
+                  "title": "关于发布“创新生物药”重点专项2026年度项目申报指南的通知",
+                  "url": "https://service.most.gov.cn/kjjh_tztg_all/20261210/5888.html",
+                  "publishDate": "2026-12-10",
+                  "source": "科技部",
+                  "content": "各有关单位：\n为贯彻落实党中央、国务院关于科技创新的决策部署……",
+                  "contentLength": 3821,
+                  "external": false,
+                  "firstCrawledAt": "2026-12-25 10:31:05",
+                  "lastCrawledAt": "2026-12-25 10:31:05"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "公告不存在（MOST_NOTICE_NOT_FOUND）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "MOST_NOTICE_NOT_FOUND",
+                    "message": "通知公告不存在：id=99999"
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据表未初始化或不可用（MOST_NOTICE_UNAVAILABLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "MOST_NOTICE_UNAVAILABLE",
+                    "message": "科技部通知公告数据表尚未初始化或暂不可用，请先执行 db/migrations/20261236_most_notice.sql"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notice-sites": {
+      "get": {
+        "tags": [
+          "business-notice-site"
+        ],
+        "operationId": "listNoticeSites",
+        "summary": "分页查询公开公示网站清单",
+        "description": "登录用户只读。支持层级/地区/分类/启用状态/抓取状态筛选与关键词模糊搜索（网站名称/机构/地区/分类/抓取地址/重点公开领域/备注）。按国家级→省级→地市级及种子顺序排序；附带每站已抓文章数。page 默认 1；size 默认 20、上限 100。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            },
+            "description": "页码"
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            },
+            "description": "每页条数"
+          },
+          {
+            "name": "level",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "层级精确筛选，如 国家级/省级/地市级"
+          },
+          {
+            "name": "region",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "地区精确筛选，如 全国/北京市"
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "机构类别精确筛选，如 发展改革/工业和信息化"
+          },
+          {
+            "name": "keyword",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "关键词模糊匹配（网站名称/机构/地区/分类/抓取地址/重点公开领域/备注）"
+          },
+          {
+            "name": "enabled",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "description": "启用状态：true/false"
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "NEVER",
+                "RUNNING",
+                "SUCCEEDED",
+                "FAILED"
+              ]
+            },
+            "description": "最近抓取状态"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "站点分页列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoticeSiteListResponse"
+                },
+                "example": {
+                  "total": 146,
+                  "page": 1,
+                  "size": 20,
+                  "items": [
+                    {
+                      "id": 1,
+                      "siteKey": "s1_001",
+                      "level": "国家级",
+                      "region": "全国",
+                      "category": "发展改革",
+                      "institution": "国家发展和改革委员会",
+                      "siteName": "国家发展和改革委员会-通知公告",
+                      "homepageUrl": "https://www.ndrc.gov.cn/",
+                      "crawlUrl": "https://www.ndrc.gov.cn/xwdt/tzgg/",
+                      "focusAreas": "政策文件、通知公告",
+                      "remark": "",
+                      "channelType": "GENERIC",
+                      "enabled": true,
+                      "maxItems": 10,
+                      "lastStatus": "SUCCEEDED",
+                      "lastError": null,
+                      "lastCrawlAt": "2026-12-25 11:02:10",
+                      "lastNewCount": 8,
+                      "articleCount": 36,
+                      "updatedAt": "2026-12-25 10:00:00"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "筛选参数不合法（BAD_REQUEST）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "BAD_REQUEST",
+                    "message": "status 仅支持 NEVER/RUNNING/SUCCEEDED/FAILED"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "503": {
+            "description": "数据表未初始化或不可用（NOTICE_SITE_UNAVAILABLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "NOTICE_SITE_UNAVAILABLE",
+                    "message": "公开公示网站数据表尚未初始化或暂不可用，请先执行 db/migrations/20261237_notice_sites.sql"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notice-sites/overview": {
+      "get": {
+        "tags": [
+          "business-notice-site"
+        ],
+        "operationId": "getNoticeSiteOverview",
+        "summary": "获取公开公示网站统计概览、筛选项与最近执行状态",
+        "description": "登录用户只读。返回站点/内容统计、层级/地区/分类筛选项、定时配置、当前运行中的批量任务（如有）、最近一次批量任务统计与最近一条运行记录，供维护界面顶部统计和进度展示。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "统计概览",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoticeSiteOverviewResponse"
+                },
+                "example": {
+                  "stats": {
+                    "totalSites": 146,
+                    "enabledSites": 146,
+                    "crawledSites": 0,
+                    "failedSites": 0,
+                    "totalArticles": 0,
+                    "latestPublishDate": null,
+                    "lastCrawledAt": null
+                  },
+                  "facets": {
+                    "levels": [
+                      "国家级",
+                      "省级",
+                      "地市级"
+                    ],
+                    "regions": [
+                      "全国",
+                      "北京市"
+                    ],
+                    "categories": [
+                      "发展改革",
+                      "工业和信息化"
+                    ]
+                  },
+                  "schedule": {
+                    "enabled": true,
+                    "cron": "0 30 8 * * *",
+                    "nextRunAt": "2026-12-26 08:30:00",
+                    "updatedBy": "admin",
+                    "updatedAt": "2026-12-25 10:00:00"
+                  },
+                  "activeBatch": null,
+                  "lastBatch": {
+                    "batchId": "B1766632000000-1a2b",
+                    "total": 132,
+                    "queued": 10,
+                    "running": 4,
+                    "succeeded": 116,
+                    "failed": 2,
+                    "startedAt": "2026-12-25 11:02:00",
+                    "finishedAt": "2026-12-25 11:09:40"
+                  },
+                  "lastRun": {
+                    "id": 12,
+                    "batchId": "B1766632000000-1a2b",
+                    "siteId": 1,
+                    "siteName": "国家发展和改革委员会-通知公告",
+                    "region": "全国",
+                    "category": "发展改革",
+                    "crawlUrl": "https://www.ndrc.gov.cn/xwdt/tzgg/",
+                    "triggerType": "MANUAL",
+                    "mode": "INCREMENTAL",
+                    "status": "SUCCEEDED",
+                    "pagesTotal": 1,
+                    "listTotal": 10,
+                    "inserted": 8,
+                    "updated": 2,
+                    "detailFailed": 0,
+                    "external": 0,
+                    "errorMessage": null,
+                    "operator": "admin",
+                    "startedAt": "2026-12-25 11:02:01",
+                    "finishedAt": "2026-12-25 11:02:10",
+                    "createdAt": "2026-12-25 11:02:00"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "503": {
+            "description": "数据表未初始化或不可用（NOTICE_SITE_UNAVAILABLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "NOTICE_SITE_UNAVAILABLE",
+                    "message": "公开公示网站数据表尚未初始化或暂不可用，请先执行 db/migrations/20261237_notice_sites.sql"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notice-sites/{id}": {
+      "put": {
+        "tags": [
+          "business-notice-site"
+        ],
+        "operationId": "updateNoticeSite",
+        "summary": "维护单个公开公示网站的抓取配置",
+        "description": "仅 ADMIN；写操作需 CSRF 令牌并记录审计 NOTICE_SITE_UPDATED。可维护网站名称、抓取地址（http/https，上限 768 字符）、启用状态、单次抓取条数上限（1-50）、解析通道（GENERIC/MOST_KJJH）；未传字段保持原值。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "站点 id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NoticeSiteUpdateRequest"
+              },
+              "example": {
+                "siteName": "国家发展和改革委员会-通知公告",
+                "crawlUrl": "https://www.ndrc.gov.cn/xwdt/tzgg/",
+                "enabled": true,
+                "maxItems": 10,
+                "channelType": "GENERIC"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "更新后的站点",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoticeSite"
+                },
+                "example": {
+                  "id": 1,
+                  "siteKey": "s1_001",
+                  "level": "国家级",
+                  "region": "全国",
+                  "category": "发展改革",
+                  "institution": "国家发展和改革委员会",
+                  "siteName": "国家发展和改革委员会-通知公告",
+                  "homepageUrl": "https://www.ndrc.gov.cn/",
+                  "crawlUrl": "https://www.ndrc.gov.cn/xwdt/tzgg/",
+                  "focusAreas": "政策文件、通知公告",
+                  "remark": "",
+                  "channelType": "GENERIC",
+                  "enabled": true,
+                  "maxItems": 10,
+                  "lastStatus": "SUCCEEDED",
+                  "lastError": null,
+                  "lastCrawlAt": "2026-12-25 11:02:10",
+                  "lastNewCount": 8,
+                  "articleCount": 36,
+                  "updatedAt": "2026-12-25 10:00:00"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求参数不合法（BAD_REQUEST）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "BAD_REQUEST",
+                    "message": "抓取地址需为 http/https 链接"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "非管理员操作（FORBIDDEN）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "FORBIDDEN",
+                    "message": "只有管理员可以维护公开公示网站或触发爬取"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "站点不存在（NOTICE_SITE_NOT_FOUND）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "NOTICE_SITE_NOT_FOUND",
+                    "message": "站点不存在：id=99999"
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据表未初始化或不可用（NOTICE_SITE_UNAVAILABLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "NOTICE_SITE_UNAVAILABLE",
+                    "message": "公开公示网站数据表尚未初始化或暂不可用，请先执行 db/migrations/20261237_notice_sites.sql"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notice-sites/{id}/crawl": {
+      "post": {
+        "tags": [
+          "business-notice-site"
+        ],
+        "operationId": "crawlNoticeSite",
+        "summary": "立即爬取单个公开公示网站",
+        "description": "仅 ADMIN；写操作需 CSRF 令牌并记录审计 NOTICE_SITE_CRAWL_STARTED。异步执行并返回 202 与 runId，进度通过 /api/notice-sites/runs 与 /api/notice-sites/overview 查询。同一站点已有任务运行时返回 409 NOTICE_SITE_CRAWL_RUNNING（附 siteId/runId）。mode 支持 incremental（默认，已存在条目仅更新元信息）与 full（重抓全部详情）。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "站点 id"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NoticeSiteCrawlRequest"
+              },
+              "example": {
+                "mode": "incremental"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "已受理爬取任务",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoticeSiteCrawlStartResponse"
+                },
+                "example": {
+                  "runId": 13,
+                  "siteId": 1,
+                  "mode": "INCREMENTAL",
+                  "triggerType": "MANUAL",
+                  "status": "RUNNING"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（BAD_REQUEST）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "BAD_REQUEST",
+                    "message": "mode 仅支持 incremental 或 full"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "非管理员操作（FORBIDDEN）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "FORBIDDEN",
+                    "message": "只有管理员可以维护公开公示网站或触发爬取"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "站点不存在（NOTICE_SITE_NOT_FOUND）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "NOTICE_SITE_NOT_FOUND",
+                    "message": "站点不存在：id=99999"
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "站点已有爬取任务运行（NOTICE_SITE_CRAWL_RUNNING）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "NOTICE_SITE_CRAWL_RUNNING",
+                    "message": "该站点已有爬取任务正在执行（runId=12）",
+                    "siteId": 1,
+                    "runId": 12
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据表未初始化或不可用（NOTICE_SITE_UNAVAILABLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "NOTICE_SITE_UNAVAILABLE",
+                    "message": "公开公示网站数据表尚未初始化或暂不可用，请先执行 db/migrations/20261237_notice_sites.sql"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notice-sites/crawl": {
+      "post": {
+        "tags": [
+          "business-notice-site"
+        ],
+        "operationId": "crawlNoticeSites",
+        "summary": "批量爬取公开公示网站",
+        "description": "仅 ADMIN；写操作需 CSRF 令牌并记录审计 NOTICE_SITE_BATCH_STARTED。默认爬取全部已启用站点，也可传 siteIds 指定子集；异步执行并返回 202 与 batchId。全局同一时刻只允许一个批量任务，已有批量任务运行时返回 409 NOTICE_SITE_BATCH_RUNNING（附 batchId）；正在单独爬取的站点会被跳过；没有可爬站点时返回 400。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NoticeSiteBatchCrawlRequest"
+              },
+              "example": {
+                "mode": "incremental",
+                "siteIds": [
+                  1,
+                  2,
+                  3
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "已受理批量爬取",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoticeSiteBatchStartResponse"
+                },
+                "example": {
+                  "batchId": "B1766632000000-1a2b",
+                  "total": 3,
+                  "mode": "INCREMENTAL",
+                  "triggerType": "MANUAL",
+                  "status": "QUEUED"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（BAD_REQUEST）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "BAD_REQUEST",
+                    "message": "没有可爬取的站点（请检查站点启用状态或是否正在爬取）"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "非管理员操作（FORBIDDEN）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "FORBIDDEN",
+                    "message": "只有管理员可以维护公开公示网站或触发爬取"
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "已有批量任务运行（NOTICE_SITE_BATCH_RUNNING）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "NOTICE_SITE_BATCH_RUNNING",
+                    "message": "已有批量爬取任务正在执行（batchId=B1766632000000-1a2b）",
+                    "batchId": "B1766632000000-1a2b"
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据表未初始化或不可用（NOTICE_SITE_UNAVAILABLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "NOTICE_SITE_UNAVAILABLE",
+                    "message": "公开公示网站数据表尚未初始化或暂不可用，请先执行 db/migrations/20261237_notice_sites.sql"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notice-sites/runs": {
+      "get": {
+        "tags": [
+          "business-notice-site"
+        ],
+        "operationId": "listNoticeSiteRuns",
+        "summary": "查询公开公示网站爬取执行记录",
+        "description": "登录用户只读。按创建时间倒序返回执行记录，可按站点、批次、状态筛选；limit 默认 20、上限 100。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            },
+            "description": "返回条数上限"
+          },
+          {
+            "name": "siteId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "按站点筛选"
+          },
+          {
+            "name": "batchId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "按批量任务 id 筛选"
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "QUEUED",
+                "RUNNING",
+                "SUCCEEDED",
+                "FAILED"
+              ]
+            },
+            "description": "按运行状态筛选"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "执行记录列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoticeSiteRunListResponse"
+                },
+                "example": {
+                  "items": [
+                    {
+                      "id": 12,
+                      "batchId": "B1766632000000-1a2b",
+                      "siteId": 1,
+                      "siteName": "国家发展和改革委员会-通知公告",
+                      "region": "全国",
+                      "category": "发展改革",
+                      "crawlUrl": "https://www.ndrc.gov.cn/xwdt/tzgg/",
+                      "triggerType": "MANUAL",
+                      "mode": "INCREMENTAL",
+                      "status": "SUCCEEDED",
+                      "pagesTotal": 1,
+                      "listTotal": 10,
+                      "inserted": 8,
+                      "updated": 2,
+                      "detailFailed": 0,
+                      "external": 0,
+                      "errorMessage": null,
+                      "operator": "admin",
+                      "startedAt": "2026-12-25 11:02:01",
+                      "finishedAt": "2026-12-25 11:02:10",
+                      "createdAt": "2026-12-25 11:02:00"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "筛选参数不合法（BAD_REQUEST）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "BAD_REQUEST",
+                    "message": "status 仅支持 QUEUED/RUNNING/SUCCEEDED/FAILED"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "503": {
+            "description": "数据表未初始化或不可用（NOTICE_SITE_UNAVAILABLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "NOTICE_SITE_UNAVAILABLE",
+                    "message": "公开公示网站数据表尚未初始化或暂不可用，请先执行 db/migrations/20261237_notice_sites.sql"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notice-sites/articles": {
+      "get": {
+        "tags": [
+          "business-notice-site"
+        ],
+        "operationId": "listNoticeSiteArticles",
+        "summary": "分页查询已抓取的公开公示内容",
+        "description": "登录用户只读。按发布日期倒序（publishDate DESC, id DESC）；keyword 匹配标题/来源/正文摘要；source 匹配来源单位；dateFrom/dateTo 为 YYYY-MM-DD 且 dateFrom 不得晚于 dateTo。page 默认 1；size 默认 20、上限 100。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            },
+            "description": "页码"
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            },
+            "description": "每页条数"
+          },
+          {
+            "name": "siteId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "按站点筛选"
+          },
+          {
+            "name": "keyword",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "关键词（标题/来源/正文模糊匹配）"
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "来源单位关键词"
+          },
+          {
+            "name": "dateFrom",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "起始发布日期 YYYY-MM-DD"
+          },
+          {
+            "name": "dateTo",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "结束发布日期 YYYY-MM-DD"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "内容分页列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoticeSiteArticleListResponse"
+                },
+                "example": {
+                  "total": 1,
+                  "page": 1,
+                  "size": 20,
+                  "items": [
+                    {
+                      "id": 101,
+                      "siteId": 1,
+                      "siteName": "国家发展和改革委员会-通知公告",
+                      "title": "关于深入贯彻民营经济促进法实施法治护航行动的通知",
+                      "url": "https://www.ndrc.gov.cn/xwdt/tzgg/202612/t20261223_1410811.html",
+                      "publishDate": "2026-12-23",
+                      "source": "国家发展和改革委员会",
+                      "excerpt": "为深入贯彻落实民营经济促进法，现就实施法治护航行动有关事项通知如下……",
+                      "contentLength": 2360,
+                      "external": false,
+                      "firstCrawledAt": "2026-12-25 11:02:05",
+                      "lastCrawledAt": "2026-12-25 11:02:05"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "日期格式非法或 dateFrom 晚于 dateTo（BAD_REQUEST）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "BAD_REQUEST",
+                    "message": "开始日期不能晚于结束日期"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "503": {
+            "description": "数据表未初始化或不可用（NOTICE_SITE_UNAVAILABLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "NOTICE_SITE_UNAVAILABLE",
+                    "message": "公开公示网站数据表尚未初始化或暂不可用，请先执行 db/migrations/20261237_notice_sites.sql"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notice-sites/articles/{id}": {
+      "get": {
+        "tags": [
+          "business-notice-site"
+        ],
+        "operationId": "getNoticeSiteArticle",
+        "summary": "获取单条已抓取内容详情",
+        "description": "登录用户只读。返回正文、原文链接及所属站点信息；内容不存在返回 404 NOTICE_ARTICLE_NOT_FOUND。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "抓取内容 id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "内容详情",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoticeSiteArticleDetail"
+                },
+                "example": {
+                  "id": 101,
+                  "siteId": 1,
+                  "siteName": "国家发展和改革委员会-通知公告",
+                  "institution": "国家发展和改革委员会",
+                  "region": "全国",
+                  "category": "发展改革",
+                  "crawlUrl": "https://www.ndrc.gov.cn/xwdt/tzgg/",
+                  "homepageUrl": "https://www.ndrc.gov.cn/",
+                  "title": "关于深入贯彻民营经济促进法实施法治护航行动的通知",
+                  "url": "https://www.ndrc.gov.cn/xwdt/tzgg/202612/t20261223_1410811.html",
+                  "publishDate": "2026-12-23",
+                  "source": "国家发展和改革委员会",
+                  "content": "各省、自治区、直辖市及计划单列市、新疆生产建设兵团发展改革委：\n为深入贯彻落实民营经济促进法……",
+                  "contentLength": 2360,
+                  "external": false,
+                  "firstCrawledAt": "2026-12-25 11:02:05",
+                  "lastCrawledAt": "2026-12-25 11:02:05"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "内容不存在（NOTICE_ARTICLE_NOT_FOUND）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "NOTICE_ARTICLE_NOT_FOUND",
+                    "message": "抓取内容不存在：id=99999"
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据表未初始化或不可用（NOTICE_SITE_UNAVAILABLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "NOTICE_SITE_UNAVAILABLE",
+                    "message": "公开公示网站数据表尚未初始化或暂不可用，请先执行 db/migrations/20261237_notice_sites.sql"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notice-sites/schedule": {
+      "get": {
+        "tags": [
+          "business-notice-site"
+        ],
+        "operationId": "getNoticeSiteSchedule",
+        "summary": "读取公开公示网站定时爬取配置",
+        "description": "登录用户只读。返回是否启用、6 位 Spring Cron 表达式（秒 分 时 日 月 周，Asia/Shanghai）、下次执行时间、最近更新人与时间。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "定时配置",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoticeSiteSchedule"
+                },
+                "example": {
+                  "enabled": true,
+                  "cron": "0 30 8 * * *",
+                  "nextRunAt": "2026-12-26 08:30:00",
+                  "updatedBy": "admin",
+                  "updatedAt": "2026-12-25 10:00:00"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "503": {
+            "description": "数据表未初始化或不可用（NOTICE_SITE_UNAVAILABLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "NOTICE_SITE_UNAVAILABLE",
+                    "message": "公开公示网站数据表尚未初始化或暂不可用，请先执行 db/migrations/20261237_notice_sites.sql"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "business-notice-site"
+        ],
+        "operationId": "updateNoticeSiteSchedule",
+        "summary": "更新公开公示网站定时爬取配置",
+        "description": "仅 ADMIN；写操作需 CSRF 令牌并记录审计 NOTICE_SITE_SCHEDULE_UPDATED。enabled 启用时必须提供合法 6 位 Spring Cron（默认 0 30 8 * * *），启用后按 nextRunAt 触发一次全量已启用站点的增量批量爬取；停用后不再自动触发。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NoticeSiteScheduleUpdateRequest"
+              },
+              "example": {
+                "enabled": true,
+                "cron": "0 30 8 * * *"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "更新后的定时配置",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoticeSiteSchedule"
+                },
+                "example": {
+                  "enabled": true,
+                  "cron": "0 30 8 * * *",
+                  "nextRunAt": "2026-12-26 08:30:00",
+                  "updatedBy": "admin",
+                  "updatedAt": "2026-12-25 10:00:00"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（BAD_REQUEST）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "BAD_REQUEST",
+                    "message": "cron 表达式不会触发任何执行时间: 99 99 99 * * *"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "非管理员操作（FORBIDDEN）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "FORBIDDEN",
+                    "message": "只有管理员可以维护公开公示网站或触发爬取"
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据表未初始化或不可用（NOTICE_SITE_UNAVAILABLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "NOTICE_SITE_UNAVAILABLE",
+                    "message": "公开公示网站数据表尚未初始化或暂不可用，请先执行 db/migrations/20261237_notice_sites.sql"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -8955,6 +11083,12 @@
         "type": "http",
         "scheme": "bearer",
         "description": "任务级内部令牌，格式 v1.<b64url(payload)>.<b64url(hmacSHA256)>，载荷含 tenantId/projectId/taskId/role/exp；与 Java 侧 inloe.internal.token-secret 共享密钥。仅限内网服务间调用，不适用于浏览器。"
+      },
+      "internalCallerToken": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Internal-Token",
+        "description": "内部调用凭证，取值为 Java 与网关共享的 inloe.internal.token-secret。仅限内网服务间调用。"
       }
     },
     "parameters": {
@@ -10113,6 +12247,13 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/TenderClarification"
+            }
+          },
+          "logicIssues": {
+            "type": "array",
+            "description": "独立于标注清单的全文一般逻辑校验问题（分值合计、前后表述矛盾、日期金额、程序评审等），无问题时为空数组；status=failed 时为空数组",
+            "items": {
+              "$ref": "#/components/schemas/TenderLogicIssue"
             }
           },
           "promptVersion": {
@@ -12009,6 +14150,57 @@
           },
           "evidence": {
             "$ref": "#/components/schemas/TenderEvidence"
+          }
+        }
+      },
+      "TenderLogicIssue": {
+        "type": "object",
+        "description": "招标文件一般逻辑校验问题（独立于标注清单；多处原文证据交叉比对）",
+        "required": [
+          "id",
+          "type",
+          "severity",
+          "title",
+          "description",
+          "basis",
+          "suggestion",
+          "evidence"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 20
+          },
+          "type": {
+            "type": "string",
+            "description": "问题类型：分值合计/前后矛盾/日期时限/金额数量/资格条件/程序评审/项目信息/引用定义/其他"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "🔴致命",
+              "🟠严重",
+              "🟡一般",
+              "🟢建议"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "basis": {
+            "type": "string"
+          },
+          "suggestion": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TenderEvidence"
+            }
           }
         }
       },
@@ -14595,6 +16787,1303 @@
               "type": "string"
             },
             "description": "当前角色可用能力标签"
+          }
+        }
+      },
+      "TokenLoginRequest": {
+        "type": "object",
+        "required": [
+          "username",
+          "password"
+        ],
+        "properties": {
+          "username": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "登录名",
+            "example": "admin1"
+          },
+          "password": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "密码",
+            "example": "secret"
+          },
+          "app": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "登录应用标识，可选，默认 inloe；其他应用返回 403 NO_APP_PERMISSION",
+            "example": "inloe"
+          }
+        }
+      },
+      "TokenRequest": {
+        "type": "object",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "登录时返回的令牌"
+          }
+        }
+      },
+      "TokenIdentity": {
+        "type": "object",
+        "required": [
+          "username",
+          "user_id",
+          "name",
+          "dept",
+          "role",
+          "tenant_id",
+          "project_id"
+        ],
+        "properties": {
+          "username": {
+            "type": "string",
+            "example": "admin1"
+          },
+          "user_id": {
+            "type": "string",
+            "example": "usr_0123456789abcdef012345"
+          },
+          "name": {
+            "type": "string",
+            "description": "显示名称",
+            "example": "管理员"
+          },
+          "dept": {
+            "type": "string",
+            "description": "所属组织名称；无组织时为组织 ID 或空字符串",
+            "example": "研发部"
+          },
+          "role": {
+            "type": "string",
+            "description": "试点角色：ADMIN / SUBMITTER / APPROVER / ANALYST / SUPPLIER",
+            "example": "ADMIN"
+          },
+          "tenant_id": {
+            "type": "string",
+            "example": "tenant_001"
+          },
+          "project_id": {
+            "type": "string",
+            "description": "绑定的项目；未绑定项目时为 null，可空",
+            "nullable": true
+          }
+        }
+      },
+      "TokenLoginResponse": {
+        "type": "object",
+        "required": [
+          "ok",
+          "identity",
+          "permissions",
+          "session"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "example": true
+          },
+          "identity": {
+            "$ref": "#/components/schemas/TokenIdentity"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "example": "admin"
+            },
+            "description": "应用权限：ADMIN 为 [admin]，其余试点角色为 [viewer]"
+          },
+          "session": {
+            "type": "object",
+            "required": [
+              "token",
+              "expires_in"
+            ],
+            "properties": {
+              "token": {
+                "type": "string",
+                "description": "不透明令牌，仅此一次返回",
+                "example": "<43 位 base64url>"
+              },
+              "expires_in": {
+                "type": "integer",
+                "description": "剩余有效期（秒）",
+                "example": 28800
+              }
+            }
+          }
+        }
+      },
+      "TokenVerifyResponse": {
+        "type": "object",
+        "required": [
+          "ok",
+          "identity",
+          "permissions",
+          "session"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "example": true
+          },
+          "identity": {
+            "$ref": "#/components/schemas/TokenIdentity"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "example": "admin"
+            },
+            "description": "应用权限：ADMIN 为 [admin]，其余试点角色为 [viewer]"
+          },
+          "session": {
+            "type": "object",
+            "required": [
+              "expires_in",
+              "expires_at"
+            ],
+            "properties": {
+              "expires_in": {
+                "type": "integer",
+                "description": "剩余有效期（秒）",
+                "example": 28800
+              },
+              "expires_at": {
+                "type": "string",
+                "format": "date-time",
+                "example": "2026-12-20T08:00:00Z"
+              }
+            }
+          }
+        }
+      },
+      "TokenLogoutResponse": {
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "example": true
+          }
+        }
+      },
+      "MostNoticeItem": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "url",
+          "publishDate",
+          "source",
+          "excerpt",
+          "contentLength",
+          "external",
+          "firstCrawledAt",
+          "lastCrawledAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "publishDate": {
+            "type": "string",
+            "nullable": true,
+            "description": "发布日期 YYYY-MM-DD"
+          },
+          "source": {
+            "type": "string",
+            "nullable": true,
+            "description": "来源单位"
+          },
+          "excerpt": {
+            "type": "string",
+            "nullable": true,
+            "description": "正文前 240 字摘要"
+          },
+          "contentLength": {
+            "type": "integer",
+            "description": "正文字符数（外链为 0）"
+          },
+          "external": {
+            "type": "boolean",
+            "description": "是否外链公告（仅抓取列表元信息，无正文）"
+          },
+          "firstCrawledAt": {
+            "type": "string",
+            "description": "首次抓取时间 yyyy-MM-dd HH:mm:ss"
+          },
+          "lastCrawledAt": {
+            "type": "string",
+            "description": "最近抓取时间 yyyy-MM-dd HH:mm:ss"
+          }
+        }
+      },
+      "MostNoticeListResponse": {
+        "type": "object",
+        "required": [
+          "total",
+          "page",
+          "size",
+          "items"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer"
+          },
+          "page": {
+            "type": "integer"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MostNoticeItem"
+            }
+          }
+        }
+      },
+      "MostNoticeDetail": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "url",
+          "publishDate",
+          "source",
+          "content",
+          "contentLength",
+          "external",
+          "firstCrawledAt",
+          "lastCrawledAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "publishDate": {
+            "type": "string",
+            "nullable": true
+          },
+          "source": {
+            "type": "string",
+            "nullable": true
+          },
+          "content": {
+            "type": "string",
+            "nullable": true,
+            "description": "正文纯文本（外链为空）"
+          },
+          "contentLength": {
+            "type": "integer"
+          },
+          "external": {
+            "type": "boolean"
+          },
+          "firstCrawledAt": {
+            "type": "string"
+          },
+          "lastCrawledAt": {
+            "type": "string"
+          }
+        }
+      },
+      "MostNoticeSchedule": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "cron",
+          "nextRunAt"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "cron": {
+            "type": "string",
+            "description": "Spring 6 位 Cron（秒 分 时 日 月 周），时区 Asia/Shanghai",
+            "example": "0 0 8 * * *"
+          },
+          "nextRunAt": {
+            "type": "string",
+            "nullable": true,
+            "description": "下次触发时间 yyyy-MM-dd HH:mm:ss（停用时为 null）"
+          },
+          "updatedBy": {
+            "type": "string",
+            "nullable": true
+          },
+          "updatedAt": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "MostNoticeScheduleRequest": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "是否启用定时爬取"
+          },
+          "cron": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Spring 6 位 Cron；为空时沿用当前值"
+          }
+        }
+      },
+      "MostNoticeRun": {
+        "type": "object",
+        "required": [
+          "id",
+          "triggerType",
+          "mode",
+          "status",
+          "pagesTotal",
+          "listTotal",
+          "inserted",
+          "updated",
+          "detailFailed",
+          "external",
+          "errorMessage",
+          "operator",
+          "startedAt",
+          "finishedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "triggerType": {
+            "type": "string",
+            "enum": [
+              "MANUAL",
+              "SCHEDULE"
+            ]
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "INCREMENTAL",
+              "FULL"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "RUNNING",
+              "SUCCEEDED",
+              "FAILED"
+            ]
+          },
+          "pagesTotal": {
+            "type": "integer"
+          },
+          "listTotal": {
+            "type": "integer"
+          },
+          "inserted": {
+            "type": "integer"
+          },
+          "updated": {
+            "type": "integer"
+          },
+          "detailFailed": {
+            "type": "integer"
+          },
+          "external": {
+            "type": "integer"
+          },
+          "errorMessage": {
+            "type": "string",
+            "nullable": true
+          },
+          "operator": {
+            "type": "string",
+            "nullable": true
+          },
+          "startedAt": {
+            "type": "string"
+          },
+          "finishedAt": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "MostNoticeRunListResponse": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MostNoticeRun"
+            }
+          }
+        }
+      },
+      "MostNoticeStatsResponse": {
+        "type": "object",
+        "required": [
+          "total",
+          "externalCount",
+          "earliestPublishDate",
+          "latestPublishDate",
+          "lastCrawledAt",
+          "running",
+          "runningRunId",
+          "schedule",
+          "lastRun",
+          "lastSuccess"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer"
+          },
+          "externalCount": {
+            "type": "integer"
+          },
+          "earliestPublishDate": {
+            "type": "string",
+            "nullable": true
+          },
+          "latestPublishDate": {
+            "type": "string",
+            "nullable": true
+          },
+          "lastCrawledAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "runningRunId": {
+            "type": "integer",
+            "nullable": true
+          },
+          "schedule": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MostNoticeSchedule"
+              }
+            ],
+            "nullable": true
+          },
+          "lastRun": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MostNoticeRun"
+              }
+            ],
+            "nullable": true
+          },
+          "lastSuccess": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MostNoticeRun"
+              }
+            ],
+            "nullable": true
+          }
+        }
+      },
+      "MostNoticeCrawlRequest": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "incremental",
+              "full"
+            ],
+            "default": "incremental",
+            "description": "incremental 仅抓取新增条目详情；full 重新抓取全部详情"
+          }
+        }
+      },
+      "MostNoticeCrawlStartResponse": {
+        "type": "object",
+        "required": [
+          "runId",
+          "mode",
+          "triggerType",
+          "status"
+        ],
+        "properties": {
+          "runId": {
+            "type": "integer"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "INCREMENTAL",
+              "FULL"
+            ]
+          },
+          "triggerType": {
+            "type": "string",
+            "enum": [
+              "MANUAL",
+              "SCHEDULE"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "RUNNING"
+            ]
+          }
+        }
+      },
+      "NoticeSite": {
+        "type": "object",
+        "required": [
+          "id",
+          "siteKey",
+          "level",
+          "region",
+          "category",
+          "institution",
+          "siteName",
+          "homepageUrl",
+          "crawlUrl",
+          "focusAreas",
+          "remark",
+          "channelType",
+          "enabled",
+          "maxItems",
+          "lastStatus",
+          "articleCount"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "siteKey": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "institution": {
+            "type": "string"
+          },
+          "siteName": {
+            "type": "string"
+          },
+          "homepageUrl": {
+            "type": "string",
+            "nullable": true
+          },
+          "crawlUrl": {
+            "type": "string"
+          },
+          "focusAreas": {
+            "type": "string"
+          },
+          "remark": {
+            "type": "string"
+          },
+          "channelType": {
+            "type": "string",
+            "enum": [
+              "GENERIC",
+              "MOST_KJJH"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "maxItems": {
+            "type": "integer"
+          },
+          "lastStatus": {
+            "type": "string",
+            "enum": [
+              "NEVER",
+              "RUNNING",
+              "SUCCEEDED",
+              "FAILED"
+            ]
+          },
+          "lastError": {
+            "type": "string",
+            "nullable": true
+          },
+          "lastCrawlAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "lastNewCount": {
+            "type": "integer"
+          },
+          "articleCount": {
+            "type": "integer"
+          },
+          "updatedAt": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "NoticeSiteListResponse": {
+        "type": "object",
+        "required": [
+          "total",
+          "page",
+          "size",
+          "items"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer"
+          },
+          "page": {
+            "type": "integer"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NoticeSite"
+            }
+          }
+        }
+      },
+      "NoticeSiteUpdateRequest": {
+        "type": "object",
+        "properties": {
+          "siteName": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "crawlUrl": {
+            "type": "string",
+            "maxLength": 768
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "maxItems": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          },
+          "channelType": {
+            "type": "string",
+            "enum": [
+              "GENERIC",
+              "MOST_KJJH"
+            ]
+          }
+        }
+      },
+      "NoticeSiteCrawlRequest": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "incremental",
+              "full",
+              "INCREMENTAL",
+              "FULL"
+            ]
+          }
+        }
+      },
+      "NoticeSiteBatchCrawlRequest": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "incremental",
+              "full",
+              "INCREMENTAL",
+              "FULL"
+            ]
+          },
+          "siteIds": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      },
+      "NoticeSiteCrawlStartResponse": {
+        "type": "object",
+        "required": [
+          "runId",
+          "siteId",
+          "mode",
+          "triggerType",
+          "status"
+        ],
+        "properties": {
+          "runId": {
+            "type": "integer"
+          },
+          "siteId": {
+            "type": "integer"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "INCREMENTAL",
+              "FULL"
+            ]
+          },
+          "triggerType": {
+            "type": "string",
+            "enum": [
+              "MANUAL",
+              "SCHEDULE"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "RUNNING"
+            ]
+          }
+        }
+      },
+      "NoticeSiteBatchStartResponse": {
+        "type": "object",
+        "required": [
+          "batchId",
+          "total",
+          "mode",
+          "triggerType",
+          "status"
+        ],
+        "properties": {
+          "batchId": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "INCREMENTAL",
+              "FULL"
+            ]
+          },
+          "triggerType": {
+            "type": "string",
+            "enum": [
+              "MANUAL",
+              "SCHEDULE"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "QUEUED"
+            ]
+          }
+        }
+      },
+      "NoticeSiteRun": {
+        "type": "object",
+        "required": [
+          "id",
+          "siteId",
+          "siteName",
+          "region",
+          "category",
+          "crawlUrl",
+          "triggerType",
+          "mode",
+          "status",
+          "pagesTotal",
+          "listTotal",
+          "inserted",
+          "updated",
+          "detailFailed",
+          "external"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "batchId": {
+            "type": "string",
+            "nullable": true
+          },
+          "siteId": {
+            "type": "integer"
+          },
+          "siteName": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "crawlUrl": {
+            "type": "string"
+          },
+          "triggerType": {
+            "type": "string",
+            "enum": [
+              "MANUAL",
+              "SCHEDULE"
+            ]
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "INCREMENTAL",
+              "FULL"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "QUEUED",
+              "RUNNING",
+              "SUCCEEDED",
+              "FAILED"
+            ]
+          },
+          "pagesTotal": {
+            "type": "integer"
+          },
+          "listTotal": {
+            "type": "integer"
+          },
+          "inserted": {
+            "type": "integer"
+          },
+          "updated": {
+            "type": "integer"
+          },
+          "detailFailed": {
+            "type": "integer"
+          },
+          "external": {
+            "type": "integer"
+          },
+          "errorMessage": {
+            "type": "string",
+            "nullable": true
+          },
+          "operator": {
+            "type": "string",
+            "nullable": true
+          },
+          "startedAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "finishedAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "createdAt": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "NoticeSiteRunListResponse": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NoticeSiteRun"
+            }
+          }
+        }
+      },
+      "NoticeSiteBatchStats": {
+        "type": "object",
+        "required": [
+          "batchId",
+          "total",
+          "queued",
+          "running",
+          "succeeded",
+          "failed"
+        ],
+        "properties": {
+          "batchId": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "queued": {
+            "type": "integer"
+          },
+          "running": {
+            "type": "integer"
+          },
+          "succeeded": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          },
+          "startedAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "finishedAt": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "NoticeSiteSchedule": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "cron"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "cron": {
+            "type": "string"
+          },
+          "nextRunAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "updatedBy": {
+            "type": "string",
+            "nullable": true
+          },
+          "updatedAt": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "NoticeSiteScheduleUpdateRequest": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "cron": {
+            "type": "string",
+            "maxLength": 64
+          }
+        }
+      },
+      "NoticeSiteOverviewResponse": {
+        "type": "object",
+        "required": [
+          "stats",
+          "facets",
+          "schedule",
+          "activeBatch",
+          "lastBatch",
+          "lastRun"
+        ],
+        "properties": {
+          "stats": {
+            "type": "object",
+            "required": [
+              "totalSites",
+              "enabledSites",
+              "crawledSites",
+              "failedSites",
+              "totalArticles"
+            ],
+            "properties": {
+              "totalSites": {
+                "type": "integer"
+              },
+              "enabledSites": {
+                "type": "integer"
+              },
+              "crawledSites": {
+                "type": "integer"
+              },
+              "failedSites": {
+                "type": "integer"
+              },
+              "totalArticles": {
+                "type": "integer"
+              },
+              "latestPublishDate": {
+                "type": "string",
+                "nullable": true
+              },
+              "lastCrawledAt": {
+                "type": "string",
+                "nullable": true
+              }
+            }
+          },
+          "facets": {
+            "type": "object",
+            "required": [
+              "levels",
+              "regions",
+              "categories"
+            ],
+            "properties": {
+              "levels": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "regions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "categories": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "schedule": {
+            "$ref": "#/components/schemas/NoticeSiteSchedule"
+          },
+          "activeBatch": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/NoticeSiteBatchStats"
+              }
+            ],
+            "nullable": true
+          },
+          "lastBatch": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/NoticeSiteBatchStats"
+              }
+            ],
+            "nullable": true
+          },
+          "lastRun": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/NoticeSiteRun"
+              }
+            ],
+            "nullable": true
+          }
+        }
+      },
+      "NoticeSiteArticleSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "siteId",
+          "siteName",
+          "title",
+          "url",
+          "source",
+          "excerpt",
+          "contentLength",
+          "external"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "siteId": {
+            "type": "integer"
+          },
+          "siteName": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "publishDate": {
+            "type": "string",
+            "nullable": true
+          },
+          "source": {
+            "type": "string"
+          },
+          "excerpt": {
+            "type": "string"
+          },
+          "contentLength": {
+            "type": "integer"
+          },
+          "external": {
+            "type": "boolean"
+          },
+          "firstCrawledAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "lastCrawledAt": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "NoticeSiteArticleListResponse": {
+        "type": "object",
+        "required": [
+          "total",
+          "page",
+          "size",
+          "items"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer"
+          },
+          "page": {
+            "type": "integer"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NoticeSiteArticleSummary"
+            }
+          }
+        }
+      },
+      "NoticeSiteArticleDetail": {
+        "type": "object",
+        "required": [
+          "id",
+          "siteId",
+          "siteName",
+          "institution",
+          "region",
+          "category",
+          "title",
+          "url",
+          "source",
+          "content",
+          "contentLength",
+          "external"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "siteId": {
+            "type": "integer"
+          },
+          "siteName": {
+            "type": "string"
+          },
+          "institution": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "crawlUrl": {
+            "type": "string"
+          },
+          "homepageUrl": {
+            "type": "string",
+            "nullable": true
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "publishDate": {
+            "type": "string",
+            "nullable": true
+          },
+          "source": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "contentLength": {
+            "type": "integer"
+          },
+          "external": {
+            "type": "boolean"
+          },
+          "firstCrawledAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "lastCrawledAt": {
+            "type": "string",
+            "nullable": true
           }
         }
       }

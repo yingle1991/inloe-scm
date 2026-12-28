@@ -101,5 +101,14 @@ public class JdbcDocumentStore implements DocumentStore {
                 taskId,
                 runtimeFileId,
                 documentId);
+        jdbc.update(
+                """
+                INSERT INTO bid_document_task (tenant_id, project_id, document_id, task_id, created_by)
+                SELECT tenant_id, project_id, document_id, ?, created_by
+                FROM bid_document WHERE document_id = ?
+                ON DUPLICATE KEY UPDATE created_by = VALUES(created_by)
+                """,
+                taskId,
+                documentId);
     }
 }

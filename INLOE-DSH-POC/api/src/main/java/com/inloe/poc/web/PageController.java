@@ -39,49 +39,44 @@ public class PageController {
                 <head>
                   <meta charset="utf-8">
                   <meta name="viewport" content="width=device-width, initial-scale=1">
+                  <link rel="icon" href="data:,">
                   <title>登录 · INLOE 试点</title>
                   <style>
                     :root { color-scheme: light;
-                      --bg:#F5F7FB; --line:#E4E9F2; --ink:#0F172A; --ink2:#475569; --ink3:#64748B;
-                      --brand:#2563EB; --brand-strong:#1D4ED8; --brandsoft:#EFF4FF; --redsoft:#FCEAE8; --red:#C4382D;
-                      --tealsoft:#E3F6F2; --teal:#0E9484; --ambersoft:#FDF3E1; --amber:#A96A0B;
-                      --shadow:0 1px 2px rgba(15,23,42,.05), 0 24px 60px rgba(15,23,42,.12); }
+                      --bg:#F5F6F8; --ink:#0F1115; --ink2:#61666B; --ink3:#9AA4B2;
+                      --line:#E2E7F0; --field:#D7DEEA; --primary:#0F1115; --primary-hover:#43454A;
+                      --redsoft:#FEF2F2; --redline:#F6D5DA; --red:#A2263B;
+                      --greensoft:#EFFAF3; --greenline:#C9EBD6; --green:#1D7A46;
+                      --ambersoft:#FFF7E8; --amberline:#F0E0BF; --amber:#8A5B0A; }
                     * { box-sizing: border-box; }
                     body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--ink);
-                      font-family: "Inter","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",system-ui,-apple-system,"Segoe UI",sans-serif;
-                      font-size: 13px; line-height: 1.55; -webkit-font-smoothing: antialiased;
-                      background-image:
-                        radial-gradient(900px 420px at 15% -10%, #DDE7FB 0%, rgba(245,247,251,0) 60%),
-                        radial-gradient(700px 380px at 105% 108%, #E8EEFB 0%, rgba(245,247,251,0) 55%),
-                        linear-gradient(rgba(37,99,235,.035) 1px, transparent 1px),
-                        linear-gradient(90deg, rgba(37,99,235,.035) 1px, transparent 1px);
-                      background-size: auto, auto, 28px 28px, 28px 28px; }
-                    .card { width: min(412px, calc(100vw - 32px)); background: #fff; border: 1px solid var(--line);
-                      border-radius: 16px; padding: 32px 32px 26px; box-shadow: var(--shadow); }
-                    .brand { display: flex; align-items: center; gap: 10px; }
-                    .logo { width: 36px; height: 36px; border-radius: 10px; flex: 0 0 36px;
-                      background: linear-gradient(140deg,#4C86F5,#1238A6); color: #fff; display: flex; align-items: center;
-                      justify-content: center; font-weight: 700; font-size: 12.5px; letter-spacing: .5px;
-                      box-shadow: 0 4px 14px rgba(37,99,235,.3); }
-                    .brand b { display: block; font-size: 14px; letter-spacing: .7px; line-height: 1.2; }
-                    .brand span { display: block; font-size: 10.5px; color: var(--ink3); margin-top: 2px; }
-                    h1 { margin: 22px 0 6px; font-size: 21px; letter-spacing: -.2px; }
-                    .sub { margin: 0 0 20px; color: var(--ink2); font-size: 12px; line-height: 1.7; }
-                    label { display: block; font-size: 12px; color: var(--ink2); margin: 14px 0 6px; }
-                    input { width: 100%; height: 42px; padding: 0 12px; border: 1px solid #D6DEEB; border-radius: 9px;
-                      font-size: 13.5px; color: var(--ink); background: #fff; outline: none; font-family: inherit;
-                      transition: border-color .16s ease, box-shadow .16s ease; }
-                    input:focus { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(37,99,235,.16); }
-                    button { width: 100%; height: 43px; margin-top: 22px; border: 1px solid var(--brand); border-radius: 9px;
-                      cursor: pointer; background: var(--brand); color: #fff; font-size: 13.5px; font-weight: 500;
-                      letter-spacing: .3em; font-family: inherit; transition: background-color .16s ease, box-shadow .16s ease; }
-                    button:hover { background: var(--brand-strong); }
-                    :where(button,a,input):focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
-                    .banner { border-radius: 9px; padding: 9px 12px; font-size: 12px; border: 1px solid; margin-bottom: 10px; }
-                    .banner.bad { background: var(--redsoft); border-color: #F4CFCA; color: #8F2A20; }
-                    .banner.ok { background: var(--tealsoft); border-color: #C9EBE4; color: #0A6B5E; }
-                    .banner.warn { background: var(--ambersoft); border-color: #F0DCB4; color: #7A4E08; }
-                    .foot { margin-top: 18px; font-size: 11px; color: var(--ink3); line-height: 1.7; }
+                      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
+                      font-size: 14px; line-height: 1.55; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
+                    .card { width: min(400px, calc(100vw - 32px)); background: #fff; border: 1px solid var(--line);
+                      border-radius: 16px; padding: 36px 32px 28px; box-shadow: 0 12px 40px #0f111514; }
+                    .brand { display: flex; align-items: center; gap: 12px; }
+                    .logo { width: 48px; height: 48px; border-radius: 14px; flex: 0 0 48px;
+                      background: var(--primary); color: #fff; display: flex; align-items: center;
+                      justify-content: center; font-weight: 700; font-size: 16px; letter-spacing: .5px; }
+                    .brand b { display: block; font-size: 15px; letter-spacing: .2px; line-height: 1.2; }
+                    .brand span { display: block; font-size: 12px; color: var(--ink2); margin-top: 2px; }
+                    h1 { margin: 24px 0 8px; font-size: 24px; font-weight: 700; letter-spacing: -.3px; }
+                    .sub { margin: 0 0 26px; color: #697386; font-size: 14px; line-height: 1.6; }
+                    label { display: block; font-size: 13px; font-weight: 600; margin: 16px 0 7px; }
+                    input { width: 100%; padding: 10px 11px; border: 1px solid var(--field); border-radius: 8px;
+                      font-size: 14px; color: var(--ink); background: #fff; outline: none; font-family: inherit;
+                      transition: border-color .16s ease; }
+                    input:focus { border-color: var(--primary); outline: 2px solid #0f11152e; outline-offset: 0; }
+                    button { width: 100%; margin-top: 24px; padding: 11px 0; border: 0; border-radius: 9px;
+                      cursor: pointer; background: var(--primary); color: #fff; font-size: 14px; font-weight: 600;
+                      letter-spacing: .3em; font-family: inherit; transition: background-color .16s ease; }
+                    button:hover { background: var(--primary-hover); }
+                    :where(button,a,input):focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+                    .banner { border-radius: 8px; padding: 9px 12px; font-size: 13px; border: 1px solid; margin-bottom: 10px; }
+                    .banner.bad { background: var(--redsoft); border-color: var(--redline); color: var(--red); }
+                    .banner.ok { background: var(--greensoft); border-color: var(--greenline); color: var(--green); }
+                    .banner.warn { background: var(--ambersoft); border-color: var(--amberline); color: var(--amber); }
+                    .foot { margin: 18px 0 0; text-align: center; font-size: 12px; color: var(--ink3); line-height: 1.7; }
                   </style>
                 </head>
                 <body>

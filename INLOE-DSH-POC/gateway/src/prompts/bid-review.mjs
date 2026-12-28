@@ -147,7 +147,7 @@ const CHECKLIST_PROMPT_BUDGET = (() => {
   return Number.isInteger(n) && n > 0 ? n : 24000
 })()
 
-function renderChecklist(checklist) {
+export function renderChecklist(checklist) {
   const items = checklist?.items ?? []
   if (!items.length) return ''
   const header = [

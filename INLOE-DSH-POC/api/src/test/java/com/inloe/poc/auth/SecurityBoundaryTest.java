@@ -1,5 +1,6 @@
 package com.inloe.poc.auth;
 
+import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -10,6 +11,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.time.Instant;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -32,6 +34,9 @@ class SecurityBoundaryTest {
 
     @MockBean
     private LogoutAuditHandler logoutAuditHandler;
+
+    @MockBean
+    private AuthTokenService authTokenService;
 
     @Test
     void unauthenticatedApiReturns401Json() throws Exception {
@@ -74,6 +79,27 @@ class SecurityBoundaryTest {
     void authenticatedReadPasses() throws Exception {
         mvc.perform(get("/api/probe").with(user(principal("APPROVER"))))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void bearerTokenWriteWithoutCsrfPasses() throws Exception {
+        when(authTokenService.authenticate("good-token"))
+                .thenReturn(new AuthTokenService.TokenAuth(
+                        principal("SUBMITTER"), List.of("viewer"), 3600, Instant.now().plusSeconds(3600)));
+
+        mvc.perform(post("/api/probe").header("Authorization", "Bearer good-token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true));
+    }
+
+    @Test
+    void invalidBearerTokenReturns401Json() throws Exception {
+        when(authTokenService.authenticate("bad-token"))
+                .thenThrow(new TokenLoginException(401, "TOKEN_INVALID", "登录已失效，请重新登录"));
+
+        mvc.perform(post("/api/probe").header("Authorization", "Bearer bad-token"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error.code").value("TOKEN_INVALID"));
     }
 
     private static PilotUserPrincipal principal(String role) {

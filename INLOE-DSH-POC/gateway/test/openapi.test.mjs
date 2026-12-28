@@ -38,9 +38,13 @@ const EXPECTED_OPERATIONS = [
   'get /internal/agent/profiles/{agentProfile}/skills/usage',
   'get /internal/bid/tools/schema',
   'post /internal/bid/tools/{toolName}',
+  'post /internal/auth/verify',
   'get /api/auth/me',
   'get /api/auth/csrf',
   'post /api/auth/login',
+  'post /api/auth/token/login',
+  'post /api/auth/token/verify',
+  'post /api/auth/token/logout',
   'get /api/tasks',
   'post /api/tasks',
   'get /api/tasks/{taskId}',
@@ -125,6 +129,23 @@ const EXPECTED_OPERATIONS = [
   'post /api/videos/{assetId}/kb-sync',
   'get /api/videos/{assetId}/kb-sync/{syncId}',
   'post /api/videos/{assetId}/qa',
+  'get /api/most-notices',
+  'get /api/most-notices/stats',
+  'get /api/most-notices/schedule',
+  'put /api/most-notices/schedule',
+  'post /api/most-notices/crawl',
+  'get /api/most-notices/runs',
+  'get /api/most-notices/{id}',
+  'get /api/notice-sites',
+  'get /api/notice-sites/overview',
+  'put /api/notice-sites/{id}',
+  'post /api/notice-sites/{id}/crawl',
+  'post /api/notice-sites/crawl',
+  'get /api/notice-sites/runs',
+  'get /api/notice-sites/articles',
+  'get /api/notice-sites/articles/{id}',
+  'get /api/notice-sites/schedule',
+  'put /api/notice-sites/schedule',
 ];
 
 const EVENT_TYPES = [
@@ -206,8 +227,8 @@ async function javaRoutes() {
     const base = source.match(/@RequestMapping\("([^"]*)"\)/)?.[1] ?? '';
     for (const m of source.matchAll(/@(Get|Post|Put|Delete|Patch)Mapping(?:\(\s*(?:value\s*=\s*)?"([^"]*)"\s*\))?/g)) {
       const path = `${base}${m[2] ?? ''}`.replace(/\/+/g, '/') || '/';
-      // 网关内部路由与 Java 招采工具内部通道是不同进程实现，二者都需与契约对齐
-      if (path.startsWith('/api') || path.startsWith('/internal/bid')) routes.add(routeKey(m[1], path));
+      // 网关内部路由由 Node 实现，不在 Java 源码里；Java 的业务接口与内部通道（/internal/**）都要与契约对齐
+      if (path.startsWith('/api') || path.startsWith('/internal/')) routes.add(routeKey(m[1], path));
     }
   }
   return routes;

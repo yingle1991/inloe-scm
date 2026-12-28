@@ -7,6 +7,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DSH_SKILL_NAME_PATTERN, solutionProfile } from './solutions.mjs';
 import { bidAskSkillProfile } from './bidAskProfile.mjs';
+import { appBuilderSkillProfile, isAppBuilderProfile } from './appBuilderProfile.mjs';
 
 export const CUSTOM_SKILL_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 const MAX_INSTRUCTIONS_CHARS = 60_000;
@@ -159,6 +160,7 @@ export function skillProfileFor(agentProfile) {
   const solution = solutionProfile(agentProfile);
   if (solution) return solution;
   if (agentProfile === 'bid-ask') return bidAskSkillProfile();
+  if (isAppBuilderProfile(agentProfile)) return appBuilderSkillProfile();
   return null;
 }
 

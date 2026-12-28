@@ -20,6 +20,9 @@ public interface ObjectStorageClient {
 
     PresignedUrl presignGet(String key);
 
+    /** 服务端内部组件（如 ASR/OCR 能力服务）下载用：按内网 endpoint 签名。 */
+    PresignedUrl presignGetInternal(String key);
+
     /** 服务端写入小对象（导出件等）；大文件仍走预签名直传。 */
     void put(String key, byte[] content, String contentType);
 

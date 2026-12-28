@@ -25,7 +25,7 @@
 - 未建任务：`{tenantId}/{projectId}/_incoming/{fileId}`
 - 拒绝：跨租户/项目前缀、`..`、`//`、`\`、前导 `/`（`SCOPE_DENIED` / `OBJECT_KEY_INVALID`）
 - 校验失败码：`OBJECT_SIZE_MISMATCH`、`OBJECT_CONTENT_TYPE_MISMATCH`、`OBJECT_HASH_MISMATCH`，失败即删除对象
-- 预签名有效期默认 600s（`INLOE_OBJECT_STORAGE_PRESIGN_TTL_SECONDS`），单对象上限默认 20MB
+- 预签名有效期默认 600s（`INLOE_OBJECT_STORAGE_PRESIGN_TTL_SECONDS`），单对象上限默认 100MB
 
 ## 3. 配置（密钥只走环境变量）
 
@@ -39,7 +39,7 @@
 | `INLOE_OBJECT_STORAGE_ACCESS_KEY` / `_SECRET_KEY` | 空 | 必填；不得写入仓库 |
 | `INLOE_OBJECT_STORAGE_PATH_STYLE` | `true` | 路径风格（MinIO） |
 | `INLOE_OBJECT_STORAGE_PRESIGN_TTL_SECONDS` | `600` | 预签名有效期 |
-| `INLOE_OBJECT_STORAGE_MAX_BYTES` | `20971520` | 单对象上限 |
+| `INLOE_OBJECT_STORAGE_MAX_BYTES` | `104857600` | 单对象上限 |
 
 首次预签名会懒创建桶（已存在视为成功），本地 compose 无需手工建桶；staging 由 D1 预先创建并配置策略。
 

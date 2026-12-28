@@ -102,7 +102,10 @@ def run_asr(payload):
         model = get_model()
         with _transcribe_lock:
             kwargs = dict(language=lang, beam_size=5, vad_filter=False,
-                          condition_on_previous_text=(lang == "zh"), temperature=0.0)
+                          condition_on_previous_text=False,
+                          no_repeat_ngram_size=3, repetition_penalty=1.1,
+                          compression_ratio_threshold=2.0,
+                          temperature=[0.0, 0.2, 0.4])
             if lang == "zh" and INITIAL_PROMPT:
                 kwargs["initial_prompt"] = INITIAL_PROMPT
             segments_iter, info = model.transcribe(wav, **kwargs)

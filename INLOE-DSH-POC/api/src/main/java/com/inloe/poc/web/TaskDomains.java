@@ -13,7 +13,8 @@ final class TaskDomains {
     }
 
     static boolean isGeneralProfile(String agentProfileOrTaskType) {
-        return agentProfileOrTaskType != null && agentProfileOrTaskType.startsWith("sol-");
+        return agentProfileOrTaskType != null
+                && (agentProfileOrTaskType.startsWith("sol-") || "inloe-app-builder".equals(agentProfileOrTaskType));
     }
 
     /** 新任务写入哨兵项目，历史通用域任务可能仍保留原 projectId，按任务类型一并判定。 */

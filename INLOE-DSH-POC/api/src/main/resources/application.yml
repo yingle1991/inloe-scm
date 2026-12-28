@@ -14,8 +14,8 @@ spring:
     name: inloe-api
   servlet:
     multipart:
-      max-file-size: 32MB
-      max-request-size: 40MB
+      max-file-size: 120MB
+      max-request-size: 128MB
   datasource:
     url: ${INLOE_DB_URL:jdbc:mysql://127.0.0.1:3306/inloe?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true}
     username: ${INLOE_DB_USER:root}
@@ -41,7 +41,7 @@ inloe:
     secret-key: ${INLOE_OBJECT_STORAGE_SECRET_KEY:}
     path-style: ${INLOE_OBJECT_STORAGE_PATH_STYLE:true}
     presign-ttl-seconds: ${INLOE_OBJECT_STORAGE_PRESIGN_TTL_SECONDS:600}
-    max-object-bytes: ${INLOE_OBJECT_STORAGE_MAX_BYTES:20971520}
+    max-object-bytes: ${INLOE_OBJECT_STORAGE_MAX_BYTES:104857600}
   bid-assist:
     enabled: ${INLOE_BID_ASSIST_ENABLED:true}
     timeout-seconds: ${INLOE_BID_ASSIST_TIMEOUT_SECONDS:20}
@@ -128,6 +128,17 @@ inloe:
     mock-duration-seconds: ${INLOE_VIDEO_MOCK_DURATION_SECONDS:180}
     kb-sync-push-url: ${INLOE_VIDEO_KB_PUSH_URL:}
     kb-sync-push-token: ${INLOE_VIDEO_KB_PUSH_TOKEN:}
+  notice-site:
+    delay-ms: ${INLOE_NOTICE_SITE_DELAY_MS:200}
+    timeout-seconds: ${INLOE_NOTICE_SITE_TIMEOUT_SECONDS:12}
+    retries: ${INLOE_NOTICE_SITE_RETRIES:2}
+    workers: ${INLOE_NOTICE_SITE_WORKERS:4}
+    default-max-items: ${INLOE_NOTICE_SITE_DEFAULT_MAX_ITEMS:10}
+    scheduler-enabled: ${INLOE_NOTICE_SITE_SCHEDULER_ENABLED:true}
+    # 宿主机 Playwright 渲染服务（最后兜底）；未配置时保持纯 HTTP 抓取
+    browser-renderer-url: ${INLOE_NOTICE_SITE_BROWSER_RENDERER_URL:}
+    browser-renderer-token: ${INLOE_NOTICE_SITE_BROWSER_RENDERER_TOKEN:}
+    browser-timeout-seconds: ${INLOE_NOTICE_SITE_BROWSER_TIMEOUT_SECONDS:25}
   internal:
     # 与 DSH 网关共享的 HMAC 密钥；未配置时启动使用随机密钥，仅单进程可用
     token-secret: ${INLOE_INTERNAL_TOKEN_SECRET:}

@@ -34,6 +34,12 @@ public class ObjectStorageService {
         return client.presignGet(key);
     }
 
+    /** 服务端内部组件（ASR/OCR）下载地址：走内网 endpoint，Pod 间可达。 */
+    public ObjectStorageClient.PresignedUrl presignGetInternal(String tenantId, String projectId, String key) {
+        ObjectKeys.requireScoped(tenantId, projectId, key);
+        return client.presignGetInternal(key);
+    }
+
     public void put(String tenantId, String projectId, String key, byte[] content, String contentType) {
         ObjectKeys.requireScoped(tenantId, projectId, key);
         client.put(key, content, contentType);

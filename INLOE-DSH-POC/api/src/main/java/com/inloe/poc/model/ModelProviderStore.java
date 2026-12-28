@@ -25,6 +25,7 @@ public class ModelProviderStore {
     public static final String PROTOCOL_OPENAI = "openai-completions";
     public static final String PROTOCOL_DEEPSEEK = "deepseek-official";
     public static final String OFFICIAL_PROVIDER_ID = "deepseek-official";
+    public static final String DEEPSEEK_KEY_REF = "DEEPSEEK_API_KEY";
 
     private static final Set<String> PROTOCOLS = Set.of(PROTOCOL_OPENAI, PROTOCOL_DEEPSEEK);
 
@@ -63,6 +64,91 @@ public class ModelProviderStore {
             views.add(view(row));
         }
         return views;
+    }
+
+    /**
+     * Inloe 插件受管模型段：由启用中的模型服务商自动派生为 DSH 设置补丁与凭据引用，
+     * 经 zc-mcp-gateway 下发给插件，不再单独维护第二份模型配置。
+     */
+    public Map<String, Object> managedSection(String tenantId) {
+        List<Map<String, Object>> settings = new ArrayList<>();
+        List<Map<String, Object>> credentials = new ArrayList<>();
+        Map<String, Object> piProviders = new LinkedHashMap<>();
+        boolean deepseekOfficial = false;
+        List<Provider> active = jdbc.query(
+                "SELECT * FROM inloe_model_provider WHERE tenant_id = ? AND enabled = 1"
+                        + " ORDER BY is_default DESC, provider_id",
+                (rs, i) -> map(rs), tenantId);
+        for (Provider provider : active) {
+            String plainKey = null;
+            try {
+                plainKey = decryptKey(provider);
+            } catch (RuntimeException e) {
+                // 密钥轮换/密文损坏导致无法解密：仍下发路由但省略凭据，等待管理员重新保存 Key
+            }
+            if (PROTOCOL_DEEPSEEK.equals(provider.apiProtocol())) {
+                deepseekOfficial = true;
+                if (plainKey != null && !plainKey.isBlank()) {
+                    credentials.add(credentialEntry(DEEPSEEK_KEY_REF, plainKey));
+                }
+                continue;
+            }
+            String keyRef = providerKeyRef(provider.providerId());
+            Map<String, Object> profile = new LinkedHashMap<>();
+            profile.put("displayName", provider.displayName());
+            profile.put("api", PROTOCOL_OPENAI);
+            profile.put("baseURL", provider.baseUrl());
+            List<Map<String, Object>> models = new ArrayList<>();
+            for (String model : provider.models()) {
+                Map<String, Object> entry = new LinkedHashMap<>();
+                entry.put("id", model);
+                entry.put("name", model);
+                models.add(entry);
+            }
+            profile.put("models", models);
+            profile.put("apiKeyEnv", keyRef);
+            piProviders.put(provider.providerId(), profile);
+            if (plainKey != null && !plainKey.isBlank()) {
+                credentials.add(credentialEntry(keyRef, plainKey));
+            }
+        }
+        if (!piProviders.isEmpty()) {
+            Map<String, Object> patch = new LinkedHashMap<>();
+            patch.put("providers", piProviders);
+            settings.add(settingEntry("llm-pi-ai", patch));
+        }
+        if (deepseekOfficial) {
+            Map<String, Object> patch = new LinkedHashMap<>();
+            patch.put("apiKeyEnv", DEEPSEEK_KEY_REF);
+            settings.add(settingEntry("llm-deepseek", patch));
+        }
+        Map<String, Object> section = new LinkedHashMap<>();
+        section.put("managed", !settings.isEmpty());
+        section.put("label", "INLOE 管理端「模型配置」自动下发");
+        section.put("settings", settings);
+        section.put("credentials", credentials);
+        section.put("hidden_sections", List.of());
+        return section;
+    }
+
+    /** DSH 凭据引用名：大写字母/数字/下划线，供客户端 credentials.set 使用。 */
+    public static String providerKeyRef(String providerId) {
+        return "INLOE_PROVIDER_KEY_"
+                + providerId.toUpperCase(java.util.Locale.ROOT).replaceAll("[^A-Z0-9]", "_");
+    }
+
+    private static Map<String, Object> settingEntry(String ns, Map<String, Object> patch) {
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("ns", ns);
+        entry.put("patch", patch);
+        return entry;
+    }
+
+    private static Map<String, Object> credentialEntry(String ref, String value) {
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("ref", ref);
+        entry.put("value", value);
+        return entry;
     }
 
     public Optional<Provider> find(String tenantId, String providerId) {

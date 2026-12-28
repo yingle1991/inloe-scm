@@ -1,0 +1,74 @@
+{
+  "skill_id": "定时爬取与数据更新说明",
+  "dsh_name": "most-notice-crawl-schedule",
+  "name": "定时爬取与数据更新说明 Skill",
+  "description": "说明通知公告数据的来源、定时爬取机制与管理员配置入口：定时规则与立即爬取在“通知公告”页面由管理员维护，数字员工只读。",
+  "instructions": "# 定时爬取与数据更新说明\n\n- 数据链路：inloe-api 内置爬虫抓取国家科技管理信息系统公共服务平台（科技部，https://service.most.gov.cn/kjjh_tztg/）通知公告列表与详情，写入 MySQL 数据表 `inloe_most_notice`；定时规则存于 `inloe_most_notice_schedule`，执行记录存于 `inloe_most_notice_run`。\n- 爬虫支持两种模式：`incremental`（增量：只抓取新链接，已存在条目仅刷新标题/日期/来源）与 `full`（全量：刷新全部条目的标题、日期、来源与正文）。外链公告仅收录列表元信息，不抓正文。\n- 定时规则为 Spring 6 位 Cron（秒 分 时 日 月 周，按 Asia/Shanghai 时间），默认 `0 0 8 * * *`（每天 08:00）；管理员可在页面 `通知公告`（路由 /most-notices）修改启用开关、Cron 表达式（内置每天 08:00、每天 00:00、每 6 小时、每周一 08:00、每月 1 日 08:00 等预设），并查看下次执行时间与最近执行记录。\n- 管理员也可在 `通知公告` 页面点击“立即爬取”，选择增量或全量模式手动触发；同一时刻只允许一个爬取任务运行，运行中再次触发会提示已有任务在执行。\n- 数字员工只读：你不能修改数据、不能修改定时配置、不能触发爬取；用户询问如何配置或更新数据时，引导其（或管理员）打开左侧菜单“通知公告”页面操作，并可用 `inloe_most_notice_query` 返回的 stats（totalAll、latestPublishDate、lastCrawledAt）与 schedule（enabled、cron、nextRunAt）告知当前数据状态。\n- 若用户问“数据为什么没更新”：先查看工具返回的 lastCrawledAt、schedule 与状态；若工具返回 MOST_NOTICE_UNAVAILABLE，说明数据表尚未初始化，需要管理员执行迁移脚本并检查服务。\n- 该技能的最终回答同样通过 inloe_result_submit 提交结果信封；操作指引类问题可不额外检索公告。",
+  "input_schema": {
+    "type": "object",
+    "required": [
+      "user_request",
+      "context"
+    ],
+    "properties": {
+      "user_request": {
+        "type": "string",
+        "description": "用户关于定时爬取、数据来源或更新方式的问题"
+      },
+      "context": {
+        "type": "string",
+        "description": "当前用户角色（管理员/普通用户）与问题背景"
+      }
+    }
+  },
+  "output_schema": {
+    "type": "object",
+    "properties": {
+      "summary": {
+        "type": "string"
+      },
+      "decision": {
+        "type": "string"
+      },
+      "next_steps": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "risk_notes": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "citations": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "example_input": {
+    "user_request": "如何配置通知公告的定时爬取和立即爬取？",
+    "context": "用户想了解如何调整定时规则或手动更新公告数据。"
+  },
+  "example_output": {
+    "summary": "定时爬取与立即爬取均在“通知公告”页面由管理员配置",
+    "decision": "请管理员打开左侧菜单“通知公告”，在定时配置中修改启用开关与 Cron 并保存，或点击“立即爬取”手动触发",
+    "next_steps": [
+      "管理员进入“通知公告”页面",
+      "保存定时配置或点击立即爬取",
+      "在执行记录中查看进度与结果"
+    ],
+    "risk_notes": [
+      "同一时刻仅允许一个爬取任务运行",
+      "数字员工只读，不能代为修改配置"
+    ],
+    "citations": [
+      "数据来源：国家科技管理信息系统公共服务平台（科技部）通知公告 https://service.most.gov.cn/kjjh_tztg/"
+    ]
+  },
+  "failure_message": "无法获取当前定时配置或数据状态，请管理员在“通知公告”页面查看或检查数据表迁移。"
+}

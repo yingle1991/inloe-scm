@@ -14,6 +14,7 @@ import { rm } from 'node:fs/promises';
 import plugin from '../../../plugins/inloe-demo-plugin/src/index.mjs';
 import { LIMITS, readScopedBuffer, tryReadScopedJson } from '../../../plugins/inloe-demo-plugin/src/sandbox.mjs';
 import { PROMPT_VERSION, buildBidReviewPrompt } from '../prompts/bid-review.mjs';
+import { PROMPT_VERSION as TENDER_CHECK_PROMPT_VERSION, buildTenderCheckPrompt } from '../prompts/tender-check.mjs';
 import { PROMPT_VERSION as BID_DOMAIN_PROMPT_VERSION, buildBidDomainReviewPrompt } from '../prompts/bid-domain-review.mjs';
 import { PROMPT_VERSION as BID_ASK_PROMPT_VERSION, buildBidAskPrompt, isSkillAllowedForTools } from '../prompts/bid-ask.mjs';
 import { isBbmgTaskType, bbmgPromptVersion, buildBbmgPrompt } from '../profiles/bbmg.mjs';
@@ -23,6 +24,11 @@ import {
   solutionKnowledgeBase,
   buildSolutionPrompt,
 } from '../profiles/solutions.mjs';
+import {
+  APP_BUILDER_PROMPT_VERSION,
+  buildAppBuilderPrompt,
+  isAppBuilderTaskType,
+} from '../profiles/appBuilderProfile.mjs';
 import { mergeSolutionSkills, renderSolutionSkillDir, skillProfileFor } from '../profiles/solutionSkills.mjs';
 import { createSolutionSkillStore } from '../store/skillStore.mjs';
 import { bidRoleForAllowlist, mintBidToken } from '../bidToken.mjs';
@@ -394,6 +400,17 @@ export class DshRuntime {
         const askAnswer = ctx.task.taskType === 'bid-ask' ? parseBidAskAnswer(proc.lastAssistantText) : null;
         if (askAnswer) {
           result = normalizeBidAskResult({ ...askAnswer, taskId }, { task: ctx.task });
+        } else if (isAppBuilderTaskType(ctx.task.taskType)) {
+          // 应用工坊兜底：模型直接输出结果信封 JSON；否则包装为摘要，由 setResult 校验
+          result = parseAnalysisJson(proc.lastAssistantText) ?? {
+            taskId,
+            status: 'ok',
+            data: {
+              summary: proc.lastAssistantText.slice(0, 1200),
+              deployed: false,
+            },
+            issues: [],
+          };
         } else if (isBbmgTaskType(ctx.task.taskType) || isSolutionTaskType(ctx.task.taskType)) {
           // BBMG/行业方案兜底只接受模型直接输出的信封 JSON；结构不合法时由 setResult 校验拒绝
           result = parseAnalysisJson(proc.lastAssistantText) ?? null;
@@ -414,15 +431,19 @@ export class DshRuntime {
         );
       }
       result.promptVersion = result.promptVersion
-        ?? (ctx.task.taskType === 'bid-domain-review'
-          ? BID_DOMAIN_PROMPT_VERSION
-          : ctx.task.taskType === 'bid-ask'
-            ? BID_ASK_PROMPT_VERSION
-            : isBbmgTaskType(ctx.task.taskType)
-              ? bbmgPromptVersion(ctx.task.taskType)
-              : isSolutionTaskType(ctx.task.taskType)
-                ? solutionPromptVersion(ctx.task.taskType)
-                : PROMPT_VERSION);
+        ?? (ctx.task.taskType === 'BID_TENDER_CHECK'
+          ? TENDER_CHECK_PROMPT_VERSION
+          : ctx.task.taskType === 'bid-domain-review'
+            ? BID_DOMAIN_PROMPT_VERSION
+            : ctx.task.taskType === 'bid-ask'
+              ? BID_ASK_PROMPT_VERSION
+              : isAppBuilderTaskType(ctx.task.taskType)
+                ? APP_BUILDER_PROMPT_VERSION
+                : isBbmgTaskType(ctx.task.taskType)
+                ? bbmgPromptVersion(ctx.task.taskType)
+                : isSolutionTaskType(ctx.task.taskType)
+                  ? solutionPromptVersion(ctx.task.taskType)
+                  : PROMPT_VERSION);
       // 工具提交的结果通常不带运行时元信息，由网关补齐，契约里 generatedBy/model 不依赖模型自觉
       const meta = result.generatedBy && typeof result.generatedBy === 'object' ? result.generatedBy : {};
       result.generatedBy = {
@@ -559,6 +580,15 @@ export class DshRuntime {
   }
 
   async #buildPrompt(task, skillContext = null) {
+    if (isAppBuilderTaskType(task.taskType)) {
+      return buildAppBuilderPrompt({
+        task,
+        requirements: task.input?.requirements,
+        history: task.input?.history,
+        pageContext: task.input?.pageContext ?? null,
+        skills: skillContext?.skills ?? null,
+      });
+    }
     if (isBbmgTaskType(task.taskType)) {
       const fileId = task.input?.fileIds?.[0];
       let payloadText = '';
@@ -616,8 +646,11 @@ export class DshRuntime {
         requirements: task.input?.requirements,
       });
     }
-    const requirements =
-      task.input?.requirements ?? '完整解析招标文件：项目概况、资格条件（含否决项）、评分办法与分值、废标/合规风险、需澄清问题，并给出原文定位';
+    const tenderCheck = task.taskType === 'BID_TENDER_CHECK';
+    const requirements = task.input?.requirements
+      ?? (tenderCheck
+        ? '按标注清单逐条检查招标文件是否合规合法，并校验分值合计、前后表述一致性等一般逻辑，输出逐条判定结果与一般逻辑问题'
+        : '完整解析招标文件：项目概况、资格条件（含否决项）、评分办法与分值、废标/合规风险、需澄清问题，并给出原文定位');
     const fileId = task.input?.fileIds?.[0];
     let docText = '';
     if (fileId) {
@@ -631,13 +664,10 @@ export class DshRuntime {
         process.stderr.write(`[gateway] 文件读取被沙箱拒绝 fileId=${fileId} code=${err.code ?? 'UNKNOWN'}\n`);
       }
     }
-    return buildBidReviewPrompt({
-      task,
-      fileId,
-      docText,
-      requirements,
-      checklist: task.input?.checklist ?? null,
-    });
+    const checklist = task.input?.checklist ?? null;
+    return tenderCheck
+      ? buildTenderCheckPrompt({ task, fileId, docText, requirements, checklist })
+      : buildBidReviewPrompt({ task, fileId, docText, requirements, checklist });
   }
 
   async #loadResult(taskId) {

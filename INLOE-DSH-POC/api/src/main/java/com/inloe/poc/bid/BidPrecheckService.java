@@ -94,10 +94,21 @@ public class BidPrecheckService {
         if (clean.isEmpty()) {
             throw BidToolException.badParam("必须指定投标人（subject）才能查看响应矩阵");
         }
+        return buildMatrix(tenantId, projectId, clean, limit, true);
+    }
+
+    /** 未选择投标人时的条款底账：仅展示启用招标条款，全部为「待检查」，用于识别完成后的事前审核预览。 */
+    public Map<String, Object> baselineMatrix(String tenantId, String projectId, int limit) {
+        return buildMatrix(tenantId, projectId, "", limit, false);
+    }
+
+    private Map<String, Object> buildMatrix(String tenantId, String projectId, String clean, int limit,
+            boolean withFindings) {
         int clauseLimit = limit <= 0 ? 1000 : Math.min(limit, 5000);
         List<Map<String, Object>> baseline = clauses.listBaseline(tenantId, projectId, null, clauseLimit);
-        List<Map<String, Object>> allFindings = findings.list(tenantId, projectId, null, null, null,
-                null, null, clean, null, FINDING_SCAN_LIMIT);
+        List<Map<String, Object>> allFindings = withFindings
+                ? findings.list(tenantId, projectId, null, null, null, null, null, clean, null, FINDING_SCAN_LIMIT)
+                : List.of();
         Map<String, Map<String, Object>> latestA05 = new LinkedHashMap<>();
         List<Map<String, Object>> docIssues = new ArrayList<>();
         for (Map<String, Object> finding : allFindings) {
@@ -201,7 +212,9 @@ public class BidPrecheckService {
         result.put("bySeverity", bySeverity);
         result.put("byStatus", byStatus);
         result.put("summary", summary);
-        result.put("method", "统一条款归口底账 × 投标文件证据（A05 条款响应 + P01 文件可用性）");
+        result.put("method", withFindings
+                ? "统一条款归口底账 × 投标文件证据（A05 条款响应 + P01 文件可用性）"
+                : "启用招标条款底账（尚未选择投标人；上传并解析投标文件后运行事前审核生成 A05/P01 结论）");
         return result;
     }
 

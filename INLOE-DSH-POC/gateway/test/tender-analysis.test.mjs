@@ -145,6 +145,191 @@ test('counts missing findings as unjudged instead of covered', () => {
   assert.equal(result.checklist.coverageRate, 0);
 });
 
+test('excludes skipped irrelevant items and supports compact miss ids plus tender profile', () => {
+  const checklist = {
+    profileId: 'ann_default',
+    version: 2,
+    items: [
+      { itemId: 'ani_1', group: '资格要求', content: '利害关系' },
+      { itemId: 'ani_2', group: '评标办法', content: '评标委员会' },
+      { itemId: 'ani_3', group: '资格要求', content: '同一负责人' },
+      { itemId: 'ani_4', group: '项目需求', content: '特定品牌' },
+    ],
+  };
+  const result = normalizeTenderAnalysis(
+    {
+      status: 'succeeded',
+      tenderProfile: {
+        tenderType: '询价',
+        procurementCategory: '货物',
+        evaluationMethod: '无评标办法',
+        projectName: '办公设备采购',
+        matchingBasis: '按询价货物类筛选，跳过评标办法类清单',
+      },
+      skippedItemIds: ['ani_2', 'ani_unknown'],
+      missItemIds: ['ani_3'],
+      checklistFindings: [
+        { itemId: 'ani_1', verdict: 'hit', note: '存在利害关系', evidence: { quote: '与招标人存在利害关系' } },
+        { itemId: 'ani_4', verdict: 'unjudged', note: '原文未提供技术参数' },
+      ],
+    },
+    { task: { taskId: 'task_1', taskType: 'BID_TENDER_CHECK', input: { checklist } } },
+  );
+
+  assert.equal(result.checklist.total, 3);
+  assert.equal(result.checklist.sourceTotal, 4);
+  assert.equal(result.checklist.skipped, 1);
+  assert.deepEqual(result.checklist.skippedItemIds, ['ani_2']);
+  assert.equal(result.checklist.covered, 1);
+  assert.equal(result.checklist.missed, 1);
+  assert.equal(result.checklist.unjudged, 1);
+  assert.deepEqual(result.checklist.findings.map((f) => [f.itemId, f.verdict]), [
+    ['ani_1', 'hit'],
+    ['ani_3', 'miss'],
+    ['ani_4', 'unjudged'],
+  ]);
+  assert.equal(result.checklist.findings[1].note, '');
+  assert.equal(result.checklist.findings[2].note, '原文未提供技术参数');
+  assert.equal(result.checklist.tenderProfile.tenderType, '询价');
+  assert.equal(result.checklist.tenderProfile.procurementCategory, '货物');
+  assert.equal(result.checklist.tenderProfile.evaluationMethod, '无评标办法');
+});
+
+test('tender check defaults omitted relevant items to miss while excluding skipped items', () => {
+  const checklist = {
+    profileId: 'ann_default',
+    version: 2,
+    items: [
+      { itemId: 'ani_1', group: '资格要求', content: '利害关系' },
+      { itemId: 'ani_2', group: '评标办法', content: '评标委员会' },
+      { itemId: 'ani_3', group: '合同条款', content: '付款比例' },
+      { itemId: 'ani_4', group: '资格要求', content: '同一负责人' },
+    ],
+  };
+  const result = normalizeTenderAnalysis(
+    {
+      status: 'succeeded',
+      tenderProfile: { tenderType: '询价', procurementCategory: '货物' },
+      skippedItemIds: ['ani_2'],
+      checklistFindings: [
+        { itemId: 'ani_1', verdict: 'hit', note: '存在利害关系', evidence: { quote: '与招标人存在利害关系' } },
+        { itemId: 'ani_3', verdict: 'unjudged', note: '未提供付款条款' },
+      ],
+    },
+    { task: { taskId: 'task_1', taskType: 'BID_TENDER_CHECK', input: { checklist } } },
+  );
+
+  assert.equal(result.checklist.sourceTotal, 4);
+  assert.equal(result.checklist.total, 3);
+  assert.equal(result.checklist.skipped, 1);
+  assert.deepEqual(result.checklist.skippedItemIds, ['ani_2']);
+  assert.equal(result.checklist.covered, 1);
+  assert.equal(result.checklist.unjudged, 1);
+  assert.equal(result.checklist.missed, 1);
+  assert.deepEqual(result.checklist.findings.map((f) => [f.itemId, f.verdict]), [
+    ['ani_1', 'hit'],
+    ['ani_3', 'unjudged'],
+    ['ani_4', 'miss'],
+  ]);
+  assert.equal(result.checklist.findings[1].note, '未提供付款条款');
+});
+
+test('tender check reads violations and unjudged arrays with default miss for omitted items', () => {
+  const checklist = {
+    profileId: 'ann_default',
+    version: 2,
+    items: [
+      { itemId: 'ani_1', group: '资格要求', content: '利害关系' },
+      { itemId: 'ani_2', group: '评标办法', content: '评标委员会' },
+      { itemId: 'ani_3', group: '合同条款', content: '付款比例' },
+      { itemId: 'ani_4', group: '资格要求', content: '同一负责人' },
+    ],
+  };
+  const result = normalizeTenderAnalysis(
+    {
+      status: 'succeeded',
+      tenderProfile: { tenderType: '询价', procurementCategory: '货物' },
+      skippedItemIds: ['ani_2'],
+      violations: [
+        { itemId: 'ani_1', note: '存在利害关系', evidence: { quote: '与招标人存在利害关系' } },
+      ],
+      unjudged: [
+        { itemId: 'ani_3', note: '原文未载明付款比例' },
+      ],
+    },
+    { task: { taskId: 'task_1', taskType: 'BID_TENDER_CHECK', input: { checklist } } },
+  );
+
+  assert.equal(result.checklist.total, 3);
+  assert.equal(result.checklist.skipped, 1);
+  assert.deepEqual(result.checklist.findings.map((f) => [f.itemId, f.verdict]), [
+    ['ani_1', 'hit'],
+    ['ani_3', 'unjudged'],
+    ['ani_4', 'miss'],
+  ]);
+  assert.equal(result.checklist.findings[0].note, '存在利害关系');
+  assert.equal(result.checklist.findings[0].evidence.quote, '与招标人存在利害关系');
+  assert.equal(result.checklist.findings[1].note, '原文未载明付款比例');
+});
+
+test('skips procurement-method-specific checklist items that do not match tender type', () => {
+  const checklist = {
+    profileId: 'ann_default',
+    version: 2,
+    items: [
+      { itemId: 'ani_1', group: '合规-采购方式', clause: '1.4.3', content: '竞争性谈判/磋商适用情形不符合规定' },
+      { itemId: 'ani_2', group: '合规-采购方式', clause: '1.4.4', content: '单一来源适用情形不符合规定' },
+      { itemId: 'ani_3', group: '合规-采购方式', clause: '1.4.5', content: '直接采购适用情形不符合规定' },
+      { itemId: 'ani_4', group: '合规-采购方式', clause: '1.4.6', content: '询比价/竞价条件不满足仍采用' },
+      { itemId: 'ani_5', group: '合规-采购方式', clause: '1.4.1', content: '应公开招标却采用其他方式规避' },
+    ],
+  };
+  const result = normalizeTenderAnalysis(
+    {
+      status: 'succeeded',
+      tenderProfile: { tenderType: '公开招标（框架协议）', procurementCategory: '服务' },
+      skippedItemIds: [],
+      violations: [
+        { itemId: 'ani_1', note: '采用公开竞争性招标却套用竞争性谈判法定情形条款' },
+        { itemId: 'ani_2', note: '采用公开招标却套用单一来源法定情形条款' },
+        { itemId: 'ani_3', note: '采用公开招标却套用直接采购法定情形条款' },
+        { itemId: 'ani_4', note: '采用公开招标却套用询比价条款' },
+        { itemId: 'ani_5', note: '应公开招标却采用其他方式规避' },
+      ],
+    },
+    { task: { taskId: 'task_1', taskType: 'BID_TENDER_CHECK', input: { checklist } } },
+  );
+
+  assert.equal(result.checklist.sourceTotal, 5);
+  assert.equal(result.checklist.total, 1);
+  assert.equal(result.checklist.skipped, 4);
+  assert.deepEqual(result.checklist.skippedItemIds, ['ani_1', 'ani_2', 'ani_3', 'ani_4']);
+  assert.deepEqual(result.checklist.findings.map((f) => [f.itemId, f.verdict]), [['ani_5', 'hit']]);
+});
+
+test('keeps single-source method items when tender type is single source', () => {
+  const checklist = {
+    profileId: 'ann_default',
+    version: 2,
+    items: [
+      { itemId: 'ani_1', group: '合规-采购方式', clause: '1.4.3', content: '竞争性谈判/磋商适用情形不符合规定' },
+      { itemId: 'ani_2', group: '合规-采购方式', clause: '1.4.4', content: '单一来源适用情形不符合规定' },
+    ],
+  };
+  const result = normalizeTenderAnalysis(
+    {
+      status: 'succeeded',
+      tenderProfile: { tenderType: '单一来源', procurementCategory: '服务' },
+      violations: [{ itemId: 'ani_2', note: '未履行决策程序' }],
+    },
+    { task: { taskId: 'task_1', taskType: 'BID_TENDER_CHECK', input: { checklist } } },
+  );
+
+  assert.equal(result.checklist.skipped, 1);
+  assert.deepEqual(result.checklist.skippedItemIds, ['ani_1']);
+  assert.deepEqual(result.checklist.findings.map((f) => [f.itemId, f.verdict]), [['ani_2', 'hit']]);
+});
+
 test('checklist is null when task has no snapshot', () => {
   const result = normalizeTenderAnalysis({ status: 'succeeded' }, { task: { taskId: 't' } });
   assert.equal(result.checklist, null);
@@ -228,4 +413,74 @@ test('deduplicates without evidence fields when source is unavailable', () => {
   assert.equal(result.quality.sourceChecked, false);
   assert.equal(result.quality.evidence, undefined);
   assert.equal(result.quality.duplicatesRemoved.risks, 1);
+});
+
+test('normalizes general logic issues with multi-point evidence and severity', () => {
+  const result = normalizeTenderAnalysis({
+    status: 'succeeded',
+    logicIssues: [
+      {
+        type: '分值合计',
+        severity: '严重',
+        title: '商务分与技术分合计不足100分',
+        description: '商务分30分，技术分50分，合计80分，与总分100分不符。',
+        basis: '各分项满分之和应等于总分100分',
+        evidence: [
+          { section: '第三章 评分办法', page: 18, quote: '商务分30分，技术分50分，满分100分' },
+          { section: '评分表', quote: '价格分另计' },
+        ],
+        suggestion: '核对各大项分值并补足至100分',
+      },
+      {
+        title: '商务分与技术分合计不足100分', // duplicate title is dropped
+        description: '重复条目',
+      },
+      {
+        type: '前后矛盾',
+        severity: '提示',
+        title: '工期前后不一致',
+        description: '投标人须知写30日历天，合同条款写60日历天',
+        evidence: { section: '合同条款', page: '25', quote: '工期60日历天' },
+      },
+      { title: '   ', description: '' },
+    ],
+  });
+
+  assert.equal(result.logicIssues.length, 2);
+  assert.deepEqual(result.logicIssues[0], {
+    id: 'L1',
+    type: '分值合计',
+    severity: '🟠严重',
+    title: '商务分与技术分合计不足100分',
+    description: '商务分30分，技术分50分，合计80分，与总分100分不符。',
+    basis: '各分项满分之和应等于总分100分',
+    suggestion: '核对各大项分值并补足至100分',
+    evidence: [
+      { section: '第三章 评分办法', page: '18', quote: '商务分30分，技术分50分，满分100分' },
+      { section: '评分表', page: '', quote: '价格分另计' },
+    ],
+  });
+  assert.equal(result.logicIssues[1].severity, '🟢建议');
+  assert.deepEqual(result.logicIssues[1].evidence, [
+    { section: '合同条款', page: '25', quote: '工期60日历天' },
+  ]);
+});
+
+test('defaults logic issues to empty and clears them on failed status', () => {
+  const normal = normalizeTenderAnalysis({ status: 'succeeded', summary: 'ok' });
+  assert.deepEqual(normal.logicIssues, []);
+
+  const failed = normalizeTenderAnalysis({
+    status: 'failed',
+    summary: '失败',
+    logicIssues: [{ title: '不应保留', description: '失败任务不保留逻辑问题' }],
+  });
+  assert.deepEqual(failed.logicIssues, []);
+
+  const alias = normalizeTenderAnalysis({
+    status: 'succeeded',
+    generalLogicIssues: [{ title: '别名兼容', description: '兼容 generalLogicIssues', severity: 'critical' }],
+  });
+  assert.equal(alias.logicIssues[0].title, '别名兼容');
+  assert.equal(alias.logicIssues[0].severity, '🔴致命');
 });

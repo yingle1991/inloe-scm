@@ -34,7 +34,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class SupplierMaterialService {
 
-    private static final long DEFAULT_MAX_BYTES = 20L * 1024 * 1024;
+    private static final long DEFAULT_MAX_BYTES = 100L * 1024 * 1024;
     private static final int MAX_CHUNK_CHARS = 4000;
     private static final int MAX_PARSED_TEXT_CHARS = 1_000_000;
 

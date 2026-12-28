@@ -1,0 +1,34 @@
+[
+  {
+    "question": "科技部最近发布了哪些通知公告？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "搜索和国家重点研发计划相关的通知公告。",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "江苏省科学技术厅最近发布了哪些项目申报指南？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "2026年12月有哪些新的科技部通知公告？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "帮我总结最近几期通知公告的主要内容要点。",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "按发布日期列出最近 10 条通知公告的标题和来源。",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "有哪些通知和“创新生物药”重点专项相关？",
+    "source_type": "template_recommended"
+  },
+  {
+    "question": "如何配置通知公告的定时爬取和立即爬取？",
+    "source_type": "template_recommended"
+  }
+]

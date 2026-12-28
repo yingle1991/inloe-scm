@@ -9,7 +9,7 @@ import { queryProject } from '../../inloe-demo-plugin/src/tools/project-query.mj
 import { parseDocument } from '../../inloe-demo-plugin/src/tools/parse-document.mjs'
 import { submitResult } from '../../inloe-demo-plugin/src/tools/result-submit.mjs'
 import { TASK_ID_PATTERN, loadTaskScope } from '../../inloe-demo-plugin/src/sandbox.mjs'
-import { ASSISTANT_TOOLS, DATAHUB_TOOLS, HR_ONTOLOGY_TOOLS, INLOE_TOOLS, LEDGER_QUERY_TOOLS, LEGACY_TOOL_ALLOWLIST, PROCUREMENT_ONTOLOGY_TOOLS, QIANFAN_DB_QUERY_TOOLS } from '../../inloe-demo-plugin/src/bid-catalog.mjs'
+import { APP_BUILDER_TOOLS, ASSISTANT_TOOLS, DATAHUB_TOOLS, HR_ONTOLOGY_TOOLS, INLOE_TOOLS, LEDGER_QUERY_TOOLS, LEGACY_TOOL_ALLOWLIST, PROCUREMENT_ONTOLOGY_TOOLS, QIANFAN_DB_QUERY_TOOLS } from '../../inloe-demo-plugin/src/bid-catalog.mjs'
 import {
   assertTaskToolAllowed,
   bidToolsRequested,
@@ -30,6 +30,8 @@ export const inject = ['tools']
 
 const TASK_ALLOWLIST = taskToolAllowlist()
 const BID_TASK = bidToolsRequested(TASK_ALLOWLIST)
+const APP_TASK = Array.isArray(TASK_ALLOWLIST) && TASK_ALLOWLIST.some((name) => name.startsWith('inloe_app_'))
+const APP_FILES_REQUIRE_APPROVAL = process.env.INLOE_APP_FILES_REQUIRE_APPROVAL === 'true'
 
 // 每任务工具调用配额：DSH 插件树内的调用不经过网关 ctx.tool，需在本层独立计数
 const MAX_TOOL_CALLS = Number(process.env.INLOE_MAX_TOOL_CALLS_PER_TASK) > 0
@@ -129,7 +131,9 @@ export function apply(ctx) {
   if (shouldRegister('inloe_result_submit')) {
     ctx.tools.register(defineTool({
       name: 'inloe_result_submit',
-      description: '把结构化分析结果一次性回传 INLOE 业务侧（写入结果目录）。写操作，执行前需要人工审批；每任务只提交一次，提交后任务即可结束。',
+      description: APP_TASK
+        ? '把本次应用工坊的交付摘要（appId、名称、版本、部署状态、访问 URL）回传 INLOE 应用工坊；每任务只提交一次。'
+        : '把结构化分析结果一次性回传 INLOE 业务侧（写入结果目录）。写操作，执行前需要人工审批；每任务只提交一次，提交后任务即可结束。',
       parameters: {
         taskId: { type: 'string', required: true, description: '任务 ID（来自用户消息）' },
         result: {
@@ -143,8 +147,11 @@ export function apply(ctx) {
         chargeToolCall(exec)
         assertTaskToolAllowed('inloe_result_submit')
         const scope = await scopeOf(exec)
-        await requestWriteApproval(ctx, exec, 'inloe_result_submit',
-          'T3 业务写入：分析结果将落盘并供业务侧读回')
+        // 应用工坊的 T3 副作用（部署/访问/删除等）已逐项审批，最终交付摘要不再二次审批
+        if (!APP_TASK) {
+          await requestWriteApproval(ctx, exec, 'inloe_result_submit',
+            'T3 业务写入：分析结果将落盘并供业务侧读回')
+        }
         return submitResult({ taskId: args.taskId, result: args.result }, { scope, approvalResolved: true })
       },
     }))
@@ -170,6 +177,34 @@ export function apply(ctx) {
         if (tool.level !== 'T1') {
           await requestWriteApproval(ctx, exec, tool.name,
             `T3 写操作：${tool.title}（${tool.name}）执行前需业务确认`)
+        }
+        return invokeBidTool(tool.name, args?.params ?? {}, { signal: exec.signal })
+      },
+    }))
+  }
+
+  for (const tool of APP_BUILDER_TOOLS) {
+    if (!shouldRegister(tool.name)) continue
+    ctx.tools.register(defineTool({
+      name: tool.name,
+      description: `[${tool.level}] ${tool.title}：${tool.description}`,
+      parameters: {
+        params: {
+          type: 'object',
+          required: true,
+          additionalProperties: true,
+          description: `应用工坊工具参数对象：${tool.params}`,
+        },
+      },
+      output: jsonOutput(),
+      async execute(args, exec) {
+        chargeToolCall(exec)
+        assertTaskToolAllowed(tool.name)
+        const needsApproval = tool.level === 'T3'
+          || (tool.level === 'T2' && APP_FILES_REQUIRE_APPROVAL)
+        if (needsApproval) {
+          await requestWriteApproval(ctx, exec, tool.name,
+            `T3 应用操作：${tool.title}（${tool.name}）执行前需用户确认`)
         }
         return invokeBidTool(tool.name, args?.params ?? {}, { signal: exec.signal })
       },

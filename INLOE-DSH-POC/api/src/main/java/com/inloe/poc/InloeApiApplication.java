@@ -11,6 +11,8 @@ import com.inloe.poc.data.DataMcpProperties;
 import com.inloe.poc.hr.HrBridgeProperties;
 import com.inloe.poc.knowledge.QianfanAppProperties;
 import com.inloe.poc.knowledge.QianfanKnowledgeProperties;
+import com.inloe.poc.notice.MostNoticeProperties;
+import com.inloe.poc.notice.NoticeSiteProperties;
 import com.inloe.poc.storage.ObjectStorageProperties;
 import com.inloe.poc.video.VideoProperties;
 import org.springframework.boot.SpringApplication;
@@ -26,7 +28,8 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
         ObjectStorageProperties.class, InternalApiProperties.class, BidAssistProperties.class,
         DataMcpProperties.class, HrBridgeProperties.class, AskProperties.class,
         QianfanKnowledgeProperties.class, QianfanAppProperties.class,
-        BidEvalFlowProperties.class, BidWritingProperties.class, VideoProperties.class})
+        BidEvalFlowProperties.class, BidWritingProperties.class, VideoProperties.class,
+        MostNoticeProperties.class, NoticeSiteProperties.class})
 public class InloeApiApplication {
 
     public static void main(String[] args) {

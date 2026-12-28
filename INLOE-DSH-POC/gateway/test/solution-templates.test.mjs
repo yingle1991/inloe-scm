@@ -38,11 +38,13 @@ const LEGAL = 'sol-legal-contract-assistant';
 const OPS = 'sol-info-company-ops-manager-assistant';
 const OPS_TEMPLATE = 'info_company_ops_manager_assistant';
 const OPS_KB = '133ce878-2fc0-41ca-925e-5f26cb40b1c9';
+const NOTICE = 'sol-gov-notice-assistant';
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function expectedAllowlist(profile) {
   if (profile === 'sol-hr-employee-service-assistant') return ['inloe_result_submit', ...HR_ALLOWLIST];
   if (profile === OPS) return ['inloe_result_submit', 'inloe_kb_query', 'inloe_ledger_query', 'inloe_db_query'];
+  if (profile === NOTICE) return ['inloe_result_submit', 'inloe_most_notice_query'];
   return ['inloe_result_submit'];
 }
 
@@ -121,9 +123,9 @@ function createPayload(taskType, extra = {}) {
   };
 }
 
-test('11 套行业方案模板全部注册为 sol-* 数字员工，仅 HR 额外允许 HR 工具、经营分析方案额外允许单库检索与只读数据库下钻', () => {
-  assert.equal(SOLUTION_AGENT_PROFILES.length, 11);
-  assert.equal(Object.keys(SOLUTION_TASK_PROFILES).length, 11);
+test('12 套行业方案模板全部注册为 sol-* 数字员工，仅 HR 额外允许 HR 工具、经营分析方案额外允许单库检索与只读数据库下钻、通知公告方案额外允许通知检索', () => {
+  assert.equal(SOLUTION_AGENT_PROFILES.length, 12);
+  assert.equal(Object.keys(SOLUTION_TASK_PROFILES).length, 12);
   const HR = 'sol-hr-employee-service-assistant';
   for (const profile of SOLUTION_AGENT_PROFILES) {
     const expected = expectedAllowlist(profile);
@@ -133,7 +135,9 @@ test('11 套行业方案模板全部注册为 sol-* 数字员工，仅 HR 额外
     assert.deepEqual(PROFILE_TOOL_ALLOWLIST[profile], expected);
     assert.deepEqual(solutionToolAllowlist(profile), profile === OPS
       ? ['inloe_result_submit', 'inloe_kb_query', 'inloe_ledger_query', 'inloe_db_query']
-      : ['inloe_result_submit']);
+      : profile === NOTICE
+        ? ['inloe_result_submit', 'inloe_most_notice_query']
+        : ['inloe_result_submit']);
     assert.equal(assertTaskProfile(profile, profile), true);
     assert.throws(
       () => resolveToolAllowlist(['inloe_project_query'], profile),
@@ -168,9 +172,17 @@ test('11 套行业方案模板全部注册为 sol-* 数字员工，仅 HR 额外
     resolveToolAllowlist(['inloe_kb_query', 'inloe_ledger_query', 'inloe_db_query', 'inloe_result_submit'], OPS),
     ['inloe_kb_query', 'inloe_ledger_query', 'inloe_db_query', 'inloe_result_submit'],
   );
-  assert.deepEqual(
-    resolveToolAllowlist(['inloe_kb_query', 'inloe_ledger_query'], OPS),
+  assert.deepEqual(resolveToolAllowlist(['inloe_kb_query', 'inloe_ledger_query'], OPS),
     ['inloe_kb_query', 'inloe_ledger_query'],
+  );
+  assert.deepEqual(resolveToolAllowlist(['inloe_most_notice_query'], NOTICE), ['inloe_most_notice_query']);
+  assert.throws(
+    () => resolveToolAllowlist(['inloe_kb_query'], NOTICE),
+    (err) => err.code === 'GW_TOOL_NOT_ALLOWED',
+  );
+  assert.throws(
+    () => resolveToolAllowlist(['inloe_most_notice_query'], LEGAL),
+    (err) => err.code === 'GW_TOOL_NOT_ALLOWED',
   );
   assert.throws(
     () => resolveToolAllowlist(['inloe_kb_list'], OPS),
@@ -197,7 +209,12 @@ test('11 套行业方案模板全部注册为 sol-* 数字员工，仅 HR 额外
 test('每套迁移模板都包含知识库、Skills、工作流与校验用例', () => {
   for (const taskType of SOLUTION_AGENT_PROFILES) {
     const profile = solutionProfile(taskType);
-    if (taskType === OPS) {
+    if (taskType === NOTICE) {
+      assert.equal(profile.knowledgeDocs.length, 0, '通知公告方案不绑本地知识文档与外部知识库');
+      assert.equal(profile.knowledgeBase, null);
+      assert.equal(profile.templateId, 'gov_notice_assistant');
+      assert.deepEqual(profile.toolAllowlist, ['inloe_result_submit', 'inloe_most_notice_query']);
+    } else if (taskType === OPS) {
       assert.equal(profile.knowledgeDocs.length, 0, '单库方案不得注入本地知识文档');
       assert.equal(profile.knowledgeBase.provider, 'qianfan');
       assert.equal(profile.knowledgeBase.mode, 'only');
@@ -280,12 +297,12 @@ test('数科/信息公司经理经营分析数字员工提示词与技能强约�
   }
 });
 
-test('内部能力目录返回 11 个行业方案数字员工及方案元数据', async (t) => {
+test('内部能力目录返回 12 个行业方案数字员工及方案元数据', async (t) => {
   const { sock, headers } = await boot(t, 'solution-profiles');
   const res = await request({ socketPath: sock, path: '/internal/agent/profiles', headers });
   assert.equal(res.status, 200);
   const solutions = res.json.profiles.filter((p) => p.family === 'solution');
-  assert.equal(solutions.length, 11);
+  assert.equal(solutions.length, 12);
   for (const p of solutions) {
     assert.equal(p.taskType, p.agentProfile);
     assert.equal(p.domain, 'general');
@@ -455,6 +472,51 @@ test('HR 内置技能自定义指令透传并渲染到 SKILL.md', async (t) => {
   const policyMd = await readFile(path.join(root, 'policy-qa', 'SKILL.md'), 'utf8');
   assert.ok(policyMd.includes('不调用任何 HR 数据工具'));
   assert.ok(policyMd.includes('inloe_result_submit'));
+});
+
+test('科技部通知公告数字员工提示词与技能约束只读查询 inloe_most_notice 数据表', async (t) => {
+  const profile = solutionProfile(NOTICE);
+  assert.equal(profile.label, '科技部通知公告助手');
+  assert.equal(profile.knowledgeDocs.length, 0);
+  assert.equal(profile.knowledgeBase, null);
+  assert.deepEqual(profile.skills.map((s) => s.dshName), [
+    'most-notice-citation-policy',
+    'most-notice-crawl-schedule',
+    'most-notice-digest',
+    'most-notice-query',
+  ]);
+  const prompt = buildSolutionPrompt({
+    task: { taskId: 'task_notice_prompt', taskType: NOTICE, agentProfile: NOTICE },
+    payloadText: '科技部最近发布了哪些通知公告？',
+  });
+  assert.ok(prompt.includes('科技部通知公告助手'));
+  assert.ok(prompt.includes('本方案工具白名单：inloe_result_submit（提交结果）+ inloe_most_notice_query（科技部通知公告数据表只读检索）；其他工具均不可用。'));
+  assert.ok(prompt.includes('以下为本方案的数据查询约束（科技部通知公告数据表 inloe_most_notice，必须严格遵守）：'));
+  assert.ok(prompt.includes('inloe_most_notice_query'));
+  assert.ok(prompt.includes('inloe_most_notice'));
+  assert.ok(prompt.includes('MOST_NOTICE_UNAVAILABLE'));
+  assert.ok(prompt.includes('external=true'));
+  assert.ok(prompt.includes('《公告标题》发布日期（原文链接）'));
+  assert.ok(prompt.includes('/most-notices'));
+  assert.ok(prompt.includes('most-notice-query'));
+  assert.ok(prompt.includes('most-notice-digest'));
+  assert.ok(prompt.includes('most-notice-crawl-schedule'));
+  assert.ok(prompt.includes('most-notice-citation-policy'));
+  assert.ok(!prompt.includes('以下是本方案的知识库资料'));
+  assert.ok(!prompt.includes('本方案未配置知识库'));
+  assert.ok(!prompt.includes('本方案绑定唯一千帆知识库'));
+
+  const root = path.join(tmpdir(), `inloe-notice-skill-render-${process.pid}-${Math.random().toString(36).slice(2, 6)}`);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const active = await renderSolutionSkillDir({ root, skills: mergeSolutionSkills(profile.skills, []) });
+  assert.equal(active.length, 4);
+  const queryMd = await readFile(path.join(root, 'most-notice-query', 'SKILL.md'), 'utf8');
+  assert.ok(queryMd.includes('inloe_most_notice_query'));
+  assert.ok(queryMd.includes('inloe_most_notice'));
+  const scheduleMd = await readFile(path.join(root, 'most-notice-crawl-schedule', 'SKILL.md'), 'utf8');
+  assert.ok(scheduleMd.includes('/most-notices'));
+  const citationMd = await readFile(path.join(root, 'most-notice-citation-policy', 'SKILL.md'), 'utf8');
+  assert.ok(citationMd.includes('external'));
 });
 
 test('Skills 覆盖层合并、SKILL.md 渲染与停用过滤正确', async (t) => {
@@ -706,7 +768,7 @@ test('行业方案结果信封校验接受合法结构并拒绝坏结构', () =>
   );
 });
 
-test('11 个行业方案任务结果原样落库，不被 tender-analysis 归一化', async (t) => {
+test('12 个行业方案任务结果原样落库，不被 tender-analysis 归一化', async (t) => {
   const { sock, headers } = await boot(t, 'solution-result');
   for (const taskType of SOLUTION_AGENT_PROFILES) {
     const expected = okEnvelope(taskType);
@@ -767,7 +829,7 @@ test('行业方案不允许混用其他数字员工或未授权工具', async (t
   assert.equal(badTool.json.error.code, 'GW_TOOL_NOT_ALLOWED');
 });
 
-test('11 个行业方案任务在网关 mock 运行时下链路可通', async (t) => {
+test('12 个行业方案任务在网关 mock 运行时下链路可通', async (t) => {
   const { sock, headers } = await boot(t, 'solution-mock', new MockRuntime({ stepDelayMs: 5 }));
   for (const taskType of SOLUTION_AGENT_PROFILES) {
     const created = await request({

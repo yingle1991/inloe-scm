@@ -103,14 +103,17 @@ public class BidWritingStore {
                 BidWritingStore::mapFact, draftId, factKey).stream().findFirst();
     }
 
-    /** 初始化内置事实：已存在时只刷新名称与来源，保留人工确认后的值与状态。 */
+    /** 初始化内置事实：已存在时刷新名称/来源；未确认项同步最新值，保留人工确认或忽略后的结论。 */
     public void insertFactIfAbsent(String tenantId, String projectId, String draftId, String factKey,
             String factLabel, String factValue, String source) {
         jdbc.update("""
                 INSERT INTO bid_writing_fact
                   (fact_id, draft_id, tenant_id, project_id, fact_key, fact_label, fact_value, status, source)
                 VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
-                ON DUPLICATE KEY UPDATE fact_label = VALUES(fact_label), source = VALUES(source)
+                ON DUPLICATE KEY UPDATE
+                  fact_label = VALUES(fact_label),
+                  fact_value = IF(status = 'pending', VALUES(fact_value), fact_value),
+                  source = IF(status = 'pending', VALUES(source), source)
                 """, newId("wft_"), draftId, tenantId, projectId, factKey, factLabel, factValue, source);
     }
 

@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
@@ -25,6 +26,8 @@ import com.inloe.poc.auth.PilotAuthProperties;
 import com.inloe.poc.auth.PilotUserPrincipal;
 import com.inloe.poc.auth.SecurityConfig;
 import com.inloe.poc.bid.BidClauseService;
+import com.inloe.poc.bid.BidCollusionService;
+import com.inloe.poc.bid.BidDocumentView;
 import com.inloe.poc.bid.BidDocumentRepository;
 import com.inloe.poc.bid.BidExportService;
 import com.inloe.poc.bid.BidParseService;
@@ -33,6 +36,7 @@ import com.inloe.poc.bid.BidProject;
 import com.inloe.poc.bid.BidProjectRepository;
 import com.inloe.poc.bid.BidProjectSummary;
 import com.inloe.poc.bid.BidReviewService;
+import com.inloe.poc.bid.BidTenderCheckService;
 import com.inloe.poc.bid.BidUploadService;
 import com.inloe.poc.bid.flow.BidEvalFlowDtos.ConfirmRubricRequest;
 import com.inloe.poc.bid.flow.BidEvalFlowDtos.CreateFlowRequest;
@@ -72,6 +76,9 @@ class BidWorkbenchControllerTest {
     private BidDocumentRepository documents;
 
     @MockBean
+    private com.inloe.poc.bid.BidDocumentTaskRepository documentTasks;
+
+    @MockBean
     private BidParseService parseService;
 
     @MockBean
@@ -103,6 +110,12 @@ class BidWorkbenchControllerTest {
 
     @MockBean
     private BidWritingService writing;
+
+    @MockBean
+    private BidTenderCheckService tenderCheck;
+
+    @MockBean
+    private BidCollusionService collusion;
 
     @BeforeEach
     void stubOrgScopeAndProjects() {
@@ -140,6 +153,8 @@ class BidWorkbenchControllerTest {
                 .andExpect(content().string(containsString("条款分布")))
                 .andExpect(content().string(containsString("事前审核")))
                 .andExpect(content().string(containsString("name=\"_csrf\"")))
+                .andExpect(content().string(not(containsString("新建项目"))))
+                .andExpect(content().string(not(containsString("/workbench/bid/projects/create"))))
                 .andExpect(content().string(not(containsString("<script>"))));
     }
 
@@ -164,7 +179,116 @@ class BidWorkbenchControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(content().string(containsString("项目列表")))
                 .andExpect(content().string(containsString("金隅试点项目")))
-                .andExpect(content().string(containsString("BBMG-001")));
+                .andExpect(content().string(containsString("BBMG-001")))
+                .andExpect(content().string(containsString("新建项目")))
+                .andExpect(content().string(containsString("action=\"/workbench/bid/projects/create\"")));
+    }
+
+    @Test
+    void adminSeesCreateFormWhenNoProjectsVisible() throws Exception {
+        when(documents.list(eq("tenant_001"), eq("project_001"), any(), any(), anyInt())).thenReturn(List.of());
+        when(documents.count("tenant_001", "project_001")).thenReturn(0L);
+        when(clauses.indexMatrix("tenant_001", "project_001", true))
+                .thenReturn(Map.of("themes", List.of(), "categories", List.of(), "grandTotal", 0));
+        when(reviews.listFindings(eq("tenant_001"), eq("project_001"), any(), any(), any(), any(), any(),
+                any(), any(), anyInt()))
+                .thenReturn(Map.of("findings", List.of(), "summary", Map.of("total", 0, "pendingReview", 0)));
+        when(exports.listArtifacts(eq("tenant_001"), eq("project_001"), any(), anyInt()))
+                .thenReturn(Map.of("artifacts", List.of()));
+        when(projects.findName("tenant_001", "project_001")).thenReturn(Optional.of("金隅试点项目"));
+        when(projects.listSummaries(eq("tenant_001"), isNull(), eq(50))).thenReturn(List.of());
+
+        mvc.perform(get("/workbench/bid").with(user(principal("ADMIN", "project_001"))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("新建项目")))
+                .andExpect(content().string(containsString("暂无项目")));
+    }
+
+    @Test
+    void adminOverviewSidebarAndLinksFollowSelectedProject() throws Exception {
+        when(projects.findName("tenant_001", "project_002")).thenReturn(Optional.of("其他项目"));
+        when(documents.list(eq("tenant_001"), eq("project_002"), any(), any(), anyInt())).thenReturn(List.of());
+        when(documents.count("tenant_001", "project_002")).thenReturn(0L);
+        when(clauses.indexMatrix("tenant_001", "project_002", true))
+                .thenReturn(Map.of("themes", List.of(), "categories", List.of(), "grandTotal", 0));
+        when(reviews.listFindings(eq("tenant_001"), eq("project_002"), any(), any(), any(), any(), any(),
+                any(), any(), anyInt()))
+                .thenReturn(Map.of("findings", List.of(), "summary", Map.of("total", 0, "pendingReview", 0)));
+        when(exports.listArtifacts(eq("tenant_001"), eq("project_002"), any(), anyInt()))
+                .thenReturn(Map.of("artifacts", List.of()));
+        when(projects.listSummaries(eq("tenant_001"), isNull(), eq(50))).thenReturn(List.of());
+
+        mvc.perform(get("/workbench/bid").param("projectId", "project_002")
+                        .with(user(principal("ADMIN", "project_001"))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("其他项目（project_002）")))
+                .andExpect(content().string(containsString("href=\"/workbench/tasks?projectId=project_002\"")))
+                .andExpect(content().string(containsString("href=\"/workbench/tasks?projectId=project_002#submit\"")))
+                .andExpect(content().string(containsString("href=\"/workbench/bid?projectId=project_002\"")));
+    }
+
+    @Test
+    void adminCanCreateProjectAndRedirectsToIt() throws Exception {
+        when(orgScopeService.primaryOrgId(any())).thenReturn("org_1");
+        when(projects.create("tenant_001", "org_1", "新项目", "NEW-001", "采购人", "evaluating", "备注"))
+                .thenReturn(new BidProject("prj_new", "tenant_001", "新项目", "NEW-001", "采购人",
+                        "BIDDER", null, "evaluating", "备注", java.time.LocalDateTime.of(2026, 12, 22, 10, 0),
+                        "org_1"));
+
+        mvc.perform(post("/workbench/bid/projects/create")
+                        .param("projectId", "project_001")
+                        .param("name", " 新项目 ")
+                        .param("code", "NEW-001")
+                        .param("buyer", "采购人")
+                        .param("stage", "evaluating")
+                        .param("note", "备注")
+                        .with(user(principal("ADMIN", "project_001")))
+                        .with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("/workbench/bid?projectId=prj_new"))
+                .andExpect(flash().attribute("notice", containsString("新项目")));
+
+        verify(projects).create("tenant_001", "org_1", "新项目", "NEW-001", "采购人", "evaluating", "备注");
+        verify(persistence).recordAudit(eq("tenant_001"), eq("user_001"), eq("HUMAN"),
+                eq("BID_PROJECT_CREATE"), eq("prj_new"), any());
+    }
+
+    @Test
+    void nonAdminCannotCreateProject() throws Exception {
+        mvc.perform(post("/workbench/bid/projects/create")
+                        .param("projectId", "project_001")
+                        .param("name", "越权项目")
+                        .with(user(principal("SUBMITTER", "project_001")))
+                        .with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("/workbench/bid"))
+                .andExpect(flash().attribute("error", containsString("无权执行该操作")));
+
+        verify(projects, never()).create(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void createProjectValidatesNameAndStage() throws Exception {
+        mvc.perform(post("/workbench/bid/projects/create")
+                        .param("projectId", "project_001")
+                        .param("name", "   ")
+                        .with(user(principal("ADMIN", "project_001")))
+                        .with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("/workbench/bid?projectId=project_001"))
+                .andExpect(flash().attribute("error", containsString("项目名称不能为空")));
+
+        mvc.perform(post("/workbench/bid/projects/create")
+                        .param("projectId", "project_001")
+                        .param("name", "新项目")
+                        .param("stage", "bogus")
+                        .with(user(principal("ADMIN", "project_001")))
+                        .with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("/workbench/bid?projectId=project_001"))
+                .andExpect(flash().attribute("error", containsString("项目阶段须为")));
+
+        verify(projects, never()).create(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -660,6 +784,21 @@ class BidWorkbenchControllerTest {
                         .with(user(principal("SUBMITTER", "project_001"))))
                 .andExpect(status().isOk())
                 .andExpect(content().string(containsString("/workbench/bid/precheck/findings/fnd_1/review")));
+    }
+
+    @Test
+    void precheckPageWithoutBidderShowsPendingClauseBaseline() throws Exception {
+        when(reviews.bidderList("tenant_001", "project_001")).thenReturn(Map.of("bidders", List.of()));
+        when(precheck.baselineMatrix("tenant_001", "project_001", 1000)).thenReturn(precheckMatrixWithFinding());
+
+        mvc.perform(get("/workbench/bid/precheck")
+                        .param("projectId", "project_001")
+                        .with(user(principal("SUBMITTER", "project_001"))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("投标响应矩阵")))
+                .andExpect(content().string(containsString("已识别启用招标条款")))
+                .andExpect(content().string(containsString("条款底账")));
+        verify(clauses).syncAnalysis("tenant_001", "project_001");
     }
 
     @Test
@@ -1341,6 +1480,618 @@ class BidWorkbenchControllerTest {
                         .with(user(principal("SUPPLIER", "project_001"))))
                 .andExpect(status().is3xxRedirection())
                 .andExpect(redirectedUrl("/workbench/materials"));
+    }
+
+    @Test
+    void documentsPageShowsLatestAiAnalysisResultAndEntryForParsedFiles() throws Exception {
+        com.inloe.poc.bid.BidDocumentView parsed = new com.inloe.poc.bid.BidDocumentView(
+                "doc_1", "tenant_001", "project_001", "招标文件.pdf", "tender", null, "V1.0",
+                "application/pdf", 2048L, "hash", "key", "READY", "PARSED", 5, null,
+                java.time.LocalDateTime.of(2026, 12, 22, 10, 0));
+        com.inloe.poc.bid.BidDocumentView second = new com.inloe.poc.bid.BidDocumentView(
+                "doc_2", "tenant_001", "project_001", "补遗文件.pdf", "addendum", null, "V1.0",
+                "application/pdf", 1024L, "hash2", "key2", "READY", "PARSED", 2, null,
+                java.time.LocalDateTime.of(2026, 12, 22, 11, 0));
+        when(documents.list(eq("tenant_001"), eq("project_001"), any(), any(), anyInt()))
+                .thenReturn(List.of(parsed, second));
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("schemaVersion", "tender-analysis/v1.1");
+        result.put("summary", "识别到 3 项资格要求");
+        result.put("qualifications", List.of());
+        Map<String, Object> analysis = new LinkedHashMap<>();
+        analysis.put("documentId", "doc_1");
+        analysis.put("taskId", "task_ai_1");
+        analysis.put("state", "COMPLETED");
+        analysis.put("result", result);
+        when(documentTasks.latestByDocument("tenant_001", "project_001", List.of("doc_1", "doc_2")))
+                .thenReturn(Map.of("doc_1", analysis));
+
+        mvc.perform(get("/workbench/bid/documents")
+                        .with(user(principal("SUBMITTER", "project_001"))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("AI 分析")))
+                .andExpect(content().string(containsString("已完成")))
+                .andExpect(content().string(containsString("识别到 3 项资格要求")))
+                .andExpect(content().string(containsString("查看 AI 分析结果")))
+                .andExpect(content().string(containsString("/workbench/tasks/task_ai_1")))
+                .andExpect(content().string(containsString("/workbench/tasks?documentId=doc_2")))
+                .andExpect(content().string(containsString("发起 AI 分析")))
+                .andExpect(content().string(not(containsString("<script>"))));
+    }
+
+    @Test
+    void documentsPageAnalysisDoNotShowEntryForApproverOrPendingTask() throws Exception {
+        com.inloe.poc.bid.BidDocumentView parsed = new com.inloe.poc.bid.BidDocumentView(
+                "doc_1", "tenant_001", "project_001", "招标文件.pdf", "tender", null, "V1.0",
+                "application/pdf", 2048L, "hash", "key", "READY", "PARSED", 5, null,
+                java.time.LocalDateTime.of(2026, 12, 22, 10, 0));
+        when(documents.list(eq("tenant_001"), eq("project_001"), any(), any(), anyInt()))
+                .thenReturn(List.of(parsed));
+        Map<String, Object> analysis = new LinkedHashMap<>();
+        analysis.put("documentId", "doc_1");
+        analysis.put("taskId", "task_ai_wait");
+        analysis.put("state", "WAITING_APPROVAL");
+        analysis.put("result", null);
+        when(documentTasks.latestByDocument("tenant_001", "project_001", List.of("doc_1")))
+                .thenReturn(Map.of("doc_1", analysis));
+
+        mvc.perform(get("/workbench/bid/documents")
+                        .with(user(principal("APPROVER", "project_001"))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("待审批")))
+                .andExpect(content().string(containsString("待审批通过后写入")))
+                .andExpect(content().string(not(containsString("发起 AI 分析"))))
+                .andExpect(content().string(not(containsString("再次分析"))));
+    }
+
+    @Test
+    void tenderCheckPageShowsReadyViolationsAndUnjudged() throws Exception {
+        when(tenderCheck.view("tenant_001", "project_001", "doc_1")).thenReturn(tenderCheckReadyView());
+
+        mvc.perform(get("/workbench/bid/tender-check")
+                        .param("projectId", "project_001")
+                        .param("documentId", "doc_1")
+                        .with(user(principal("SUBMITTER", "project_001"))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("招标文件发布前合规检查")))
+                .andExpect(content().string(containsString("采购文件审核负面清单")))
+                .andExpect(content().string(containsString("不通过")))
+                .andExpect(content().string(containsString("存在 1 项致命/严重违规")))
+                .andExpect(content().string(containsString("不得设置特定品牌")))
+                .andExpect(content().string(containsString("第一章")))
+                .andExpect(content().string(containsString("必须采用品牌A")))
+                .andExpect(content().string(containsString("删除品牌指定")))
+                .andExpect(content().string(containsString("待人工复核")))
+                .andExpect(content().string(containsString("一般逻辑校验（1）")))
+                .andExpect(content().string(containsString("商务分与技术分合计不足100分")))
+                .andExpect(content().string(containsString("分值合计")))
+                .andExpect(content().string(containsString("商务分30分、技术分50分")))
+                .andExpect(content().string(containsString("第三章 评分办法")))
+                .andExpect(content().string(containsString("各分项满分之和应等于总分100分")))
+                .andExpect(content().string(containsString("核对并补足分值")))
+                .andExpect(content().string(containsString("一般逻辑问题：致命 0 / 严重 1")))
+                .andExpect(content().string(containsString("按当前清单重新检查")))
+                .andExpect(content().string(containsString("action=\"/workbench/bid/tender-check/run\"")))
+                .andExpect(content().string(not(containsString("<script>"))));
+    }
+
+    @Test
+    void tenderCheckPageWithoutReadyResultShowsRunAction() throws Exception {
+        Map<String, Object> view = tenderCheckBaseView();
+        view.put("state", "NEED_RUN");
+        view.put("stateLabel", "尚未检查");
+        view.put("stateMessage", "该招标文件尚未按当前标注清单执行检查，点击「开始发布前检查」生成合规结论。");
+        view.put("ready", false);
+        when(tenderCheck.view("tenant_001", "project_001", null)).thenReturn(view);
+
+        mvc.perform(get("/workbench/bid/tender-check")
+                        .param("projectId", "project_001")
+                        .with(user(principal("SUBMITTER", "project_001"))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("尚未检查")))
+                .andExpect(content().string(containsString("开始发布前检查")));
+    }
+
+    @Test
+    void tenderCheckRunningPageAutoRefreshesAndFailedPageExplainsTimeout() throws Exception {
+        Map<String, Object> running = tenderCheckBaseView();
+        running.put("state", "RUNNING");
+        running.put("stateLabel", "检查中");
+        running.put("stateMessage", "正在按标注清单逐条检查招标文件，请稍后刷新查看结果。");
+        when(tenderCheck.view("tenant_001", "project_001", "doc_1")).thenReturn(running);
+
+        mvc.perform(get("/workbench/bid/tender-check")
+                        .param("projectId", "project_001")
+                        .param("documentId", "doc_1")
+                        .with(user(principal("SUBMITTER", "project_001"))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("<meta http-equiv=\"refresh\" content=\"5\">")))
+                .andExpect(content().string(containsString("页面每 5 秒自动刷新")));
+
+        Map<String, Object> failed = tenderCheckBaseView();
+        failed.put("state", "FAILED");
+        failed.put("stateLabel", "上次检查未完成");
+        failed.put("stateMessage", "上次检查状态为 超时（GW_TASK_TIMEOUT），请重新发起检查。");
+        failed.put("task", Map.of("taskId", "task_tc_1", "state", "TIMEOUT",
+                "stateLabel", "超时", "errorCode", "GW_TASK_TIMEOUT"));
+        when(tenderCheck.view("tenant_001", "project_001", "doc_1")).thenReturn(failed);
+
+        mvc.perform(get("/workbench/bid/tender-check")
+                        .param("projectId", "project_001")
+                        .param("documentId", "doc_1")
+                        .with(user(principal("SUBMITTER", "project_001"))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("上次检查未完成")))
+                .andExpect(content().string(containsString("超时（GW_TASK_TIMEOUT）")))
+                .andExpect(content().string(containsString("按当前清单重新检查")))
+                .andExpect(content().string(not(containsString("http-equiv=\"refresh\""))));
+    }
+
+    @Test
+    void tenderCheckPageDeniedForSupplierAndReadOnlyForApprover() throws Exception {
+        mvc.perform(get("/workbench/bid/tender-check")
+                        .param("projectId", "project_001")
+                        .with(user(principal("SUPPLIER", "project_001"))))
+                .andExpect(status().isForbidden())
+                .andExpect(content().string(containsString("不可访问招标工作台评标页面")));
+        verify(tenderCheck, never()).view(any(), any(), any());
+
+        Map<String, Object> view = tenderCheckReadyView();
+        when(tenderCheck.view("tenant_001", "project_001", null)).thenReturn(view);
+        mvc.perform(get("/workbench/bid/tender-check")
+                        .param("projectId", "project_001")
+                        .with(user(principal("APPROVER", "project_001"))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("当前角色仅可查看检查结果")))
+                .andExpect(content().string(not(containsString("action=\"/workbench/bid/tender-check/run\""))));
+    }
+
+    @Test
+    void tenderCheckRunStartsTaskAndAudits() throws Exception {
+        when(tenderCheck.start(eq("tenant_001"), eq("project_001"), eq("doc_1"), any()))
+                .thenReturn(Map.of("taskId", "task_tc_1", "documentId", "doc_1",
+                        "profileId", "ann_1", "version", 2));
+
+        mvc.perform(post("/workbench/bid/tender-check/run")
+                        .param("projectId", "project_001")
+                        .param("documentId", "doc_1")
+                        .with(user(principal("SUBMITTER", "project_001")))
+                        .with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("/workbench/bid/tender-check?documentId=doc_1"))
+                .andExpect(flash().attribute("notice", containsString("已发起招标文件发布前合规检查")));
+        verify(tenderCheck).start(eq("tenant_001"), eq("project_001"), eq("doc_1"), any());
+        verify(persistence).recordAudit(eq("tenant_001"), eq("user_001"), eq("HUMAN"),
+                eq("BID_TENDER_CHECK_RUN"), eq("doc_1"), any());
+    }
+
+    @Test
+    void tenderCheckRunRejectedForApproverAndSupplier() throws Exception {
+        mvc.perform(post("/workbench/bid/tender-check/run")
+                        .param("projectId", "project_001")
+                        .param("documentId", "doc_1")
+                        .with(user(principal("APPROVER", "project_001")))
+                        .with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(flash().attribute("error", containsString("无权执行该操作")));
+        mvc.perform(post("/workbench/bid/tender-check/run")
+                        .param("projectId", "project_001")
+                        .param("documentId", "doc_1")
+                        .with(user(principal("SUPPLIER", "project_001")))
+                        .with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(flash().attributeExists("error"));
+        verify(tenderCheck, never()).start(any(), any(), any(), any());
+    }
+
+    @Test
+    void overviewShowsThreeStagesWithAiSummariesAndActions() throws Exception {
+        when(documents.list(eq("tenant_001"), eq("project_001"), any(), any(), anyInt()))
+                .thenReturn(List.of(stageDoc("doc_1", "tender", null, "PARSED")));
+        when(documents.count("tenant_001", "project_001")).thenReturn(1L);
+        when(clauses.indexMatrix("tenant_001", "project_001", true))
+                .thenReturn(Map.of("themes", List.of(), "categories", List.of(), "grandTotal", 12));
+        when(reviews.listFindings(eq("tenant_001"), eq("project_001"), any(), any(), any(), any(), any(),
+                any(), any(), anyInt()))
+                .thenReturn(Map.of("findings", List.of(), "summary", Map.of("total", 4, "pendingReview", 2)));
+        when(exports.listArtifacts(eq("tenant_001"), eq("project_001"), any(), anyInt()))
+                .thenReturn(Map.of("artifacts", List.of()));
+        when(projects.findName("tenant_001", "project_001")).thenReturn(Optional.of("金隅试点项目"));
+        when(tenderCheck.view("tenant_001", "project_001", null)).thenReturn(tenderCheckReadyView());
+        when(reviews.bidderList("tenant_001", "project_001")).thenReturn(Map.of("bidders",
+                List.of(stageBidder("甲供应商"), stageBidder("乙供应商"))));
+        when(collusion.scan("tenant_001", "project_001")).thenReturn(collusionReadyView(false));
+        when(flows.list(any(), eq("project_001"), eq(100))).thenReturn(Map.of("flows",
+                List.of(flowRow("flw_1", "COMPLETED", "已完成"))));
+
+        mvc.perform(get("/workbench/bid").with(user(principal("SUBMITTER", "project_001"))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("招标工作台")))
+                .andExpect(content().string(containsString("① 招标文件审查")))
+                .andExpect(content().string(containsString("② 响应与围串标")))
+                .andExpect(content().string(containsString("③ 供应商评标")))
+                .andExpect(content().string(containsString("stage-grid")))
+                .andExpect(content().string(containsString("AI 分析")))
+                .andExpect(content().string(containsString("AI 合规审查")))
+                .andExpect(content().string(containsString("重新 AI 合规审查")))
+                .andExpect(content().string(containsString("存在高关注线索")))
+                .andExpect(content().string(containsString("联系电话交叉一致")))
+                .andExpect(content().string(containsString("一般逻辑：商务分与技术分合计不足100分")))
+                .andExpect(content().string(containsString("AI 核验响应与围串标")))
+                .andExpect(content().string(containsString("评标报告：")))
+                .andExpect(content().string(containsString("name=\"_csrf\"")))
+                .andExpect(content().string(not(containsString("<script>"))));
+    }
+
+    @Test
+    void overviewWithoutBiddersShowsStageTwoAndThreeEmptyStates() throws Exception {
+        when(documents.list(eq("tenant_001"), eq("project_001"), any(), any(), anyInt())).thenReturn(List.of());
+        when(documents.count("tenant_001", "project_001")).thenReturn(0L);
+        when(clauses.indexMatrix("tenant_001", "project_001", true))
+                .thenReturn(Map.of("themes", List.of(), "categories", List.of(), "grandTotal", 0));
+        when(reviews.listFindings(eq("tenant_001"), eq("project_001"), any(), any(), any(), any(), any(),
+                any(), any(), anyInt()))
+                .thenReturn(Map.of("findings", List.of(), "summary", Map.of("total", 0, "pendingReview", 0)));
+        when(exports.listArtifacts(eq("tenant_001"), eq("project_001"), any(), anyInt()))
+                .thenReturn(Map.of("artifacts", List.of()));
+        when(projects.findName("tenant_001", "project_001")).thenReturn(Optional.of("金隅试点项目"));
+        when(tenderCheck.view("tenant_001", "project_001", null)).thenReturn(tenderCheckBaseView());
+        when(reviews.bidderList("tenant_001", "project_001")).thenReturn(Map.of("bidders", List.of()));
+        when(collusion.scan("tenant_001", "project_001")).thenReturn(Map.of(
+                "state", "NO_BIDDERS", "stateLabel", "尚未登记投标文件",
+                "stateMessage", "项目里还没有带投标人全称的投标文件/报价清单，无法执行围串标检查。",
+                "signalCount", 0, "scannedBlocks", 0, "aiFindingCount", 0,
+                "limitations", "仅基于已解析文本层"));
+        when(flows.list(any(), eq("project_001"), eq(100))).thenReturn(Map.of("flows", List.of()));
+
+        mvc.perform(get("/workbench/bid").with(user(principal("SUBMITTER", "project_001"))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("待登记投标文件")))
+                .andExpect(content().string(containsString("等待投标文件")))
+                .andExpect(content().string(containsString("待投标文件")))
+                .andExpect(content().string(containsString("等待可评投标人")));
+    }
+
+    @Test
+    void stageTenderPageShowsRailAiStatusAndReport() throws Exception {
+        when(documents.list(eq("tenant_001"), eq("project_001"), any(), any(), anyInt()))
+                .thenReturn(List.of(stageDoc("doc_1", "tender", null, "PARSED")));
+        when(clauses.indexMatrix("tenant_001", "project_001", true))
+                .thenReturn(Map.of("themes", List.of(), "categories", List.of(), "grandTotal", 12));
+        when(reviews.listFindings(eq("tenant_001"), eq("project_001"), any(), any(), any(), any(), any(),
+                any(), any(), anyInt()))
+                .thenReturn(Map.of("findings", List.of(), "summary", Map.of("total", 4, "pendingReview", 2)));
+        when(tenderCheck.view("tenant_001", "project_001", "doc_1")).thenReturn(tenderCheckReadyView());
+
+        mvc.perform(get("/workbench/bid/stage/tender")
+                        .param("projectId", "project_001")
+                        .param("documentId", "doc_1")
+                        .with(user(principal("SUBMITTER", "project_001"))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("阶段一 · 招标文件审查")))
+                .andExpect(content().string(containsString("stage-rail")))
+                .andExpect(content().string(containsString("审查对象与 AI 合规审查")))
+                .andExpect(content().string(containsString("不得设置特定品牌")))
+                .andExpect(content().string(containsString("一般逻辑校验（1）")))
+                .andExpect(content().string(containsString("商务分与技术分合计不足100分")))
+                .andExpect(content().string(containsString("采购文件审核负面清单")))
+                .andExpect(content().string(containsString("下一阶段：投标响应与围串标")))
+                .andExpect(content().string(not(containsString("<script>"))));
+    }
+
+    @Test
+    void supplierCannotOpenInternalStagePages() throws Exception {
+        mvc.perform(get("/workbench/bid/stage/tender")
+                        .param("projectId", "project_001")
+                        .with(user(principal("SUPPLIER", "project_001"))))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/workbench/bid/stage/bidders")
+                        .param("projectId", "project_001")
+                        .with(user(principal("SUPPLIER", "project_001"))))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/workbench/bid/collusion")
+                        .param("projectId", "project_001")
+                        .with(user(principal("SUPPLIER", "project_001"))))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void stageBiddersPageShowsBiddersSignalsAndRunForm() throws Exception {
+        when(reviews.bidderList("tenant_001", "project_001")).thenReturn(Map.of("bidders",
+                List.of(stageBidder("甲供应商"), stageBidder("乙供应商"))));
+        when(collusion.scan("tenant_001", "project_001")).thenReturn(collusionReadyView(false));
+        when(reviews.listFindings(eq("tenant_001"), eq("project_001"), any(), any(), any(), any(), any(),
+                any(), any(), anyInt()))
+                .thenReturn(Map.of("findings", List.of(Map.of(
+                        "subject", "甲供应商", "checkCode", "A05", "verdict", "violated",
+                        "severity", "HIGH", "status", "open", "clauseCode", "2.1",
+                        "clauseTitle", "营业执照", "evidence", "未找到营业执照")),
+                        "summary", Map.of("total", 1, "pendingReview", 1)));
+
+        mvc.perform(get("/workbench/bid/stage/bidders")
+                        .param("projectId", "project_001")
+                        .with(user(principal("SUBMITTER", "project_001"))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("阶段二 · 投标方响应与围串标检查")))
+                .andExpect(content().string(containsString("stage-rail")))
+                .andExpect(content().string(containsString("甲供应商")))
+                .andExpect(content().string(containsString("乙供应商")))
+                .andExpect(content().string(containsString("联系电话交叉一致")))
+                .andExpect(content().string(containsString("AI 核验响应与围串标")))
+                .andExpect(content().string(containsString("运行阶段二 AI 核验")))
+                .andExpect(content().string(containsString("未找到营业执照")))
+                .andExpect(content().string(containsString("围串标检查")));
+    }
+
+    @Test
+    void submitterCanRunStageTwoAnalysisAndAuditIt() throws Exception {
+        when(reviews.bidderList("tenant_001", "project_001")).thenReturn(Map.of("bidders",
+                List.of(stageBidder("甲供应商"), stageBidder("乙供应商"))));
+        when(precheck.run("tenant_001", "project_001", "甲供应商", null, false))
+                .thenReturn(Map.of("clausesChecked", 3, "documentIssues", 1));
+        when(precheck.run("tenant_001", "project_001", "乙供应商", null, false))
+                .thenReturn(Map.of("clausesChecked", 4, "documentIssues", 0));
+        when(collusion.scan("tenant_001", "project_001")).thenReturn(collusionReadyView(false));
+
+        mvc.perform(post("/workbench/bid/stage2/run")
+                        .param("projectId", "project_001")
+                        .with(user(principal("SUBMITTER", "project_001")))
+                        .with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("/workbench/bid/stage/bidders"))
+                .andExpect(flash().attribute("notice", containsString("已核验 2 家投标人")))
+                .andExpect(flash().attribute("notice", containsString("围串标线索 2 条")));
+
+        verify(precheck).run("tenant_001", "project_001", "乙供应商", null, false);
+        verify(persistence).recordAudit(eq("tenant_001"), eq("user_001"), eq("HUMAN"),
+                eq("BID_STAGE2_ANALYZE"), eq("project_001"), any());
+    }
+
+    @Test
+    void approverAndSupplierCannotRunStageTwoAnalysis() throws Exception {
+        mvc.perform(post("/workbench/bid/stage2/run")
+                        .param("projectId", "project_001")
+                        .with(user(principal("APPROVER", "project_001")))
+                        .with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("/workbench/bid/stage/bidders"))
+                .andExpect(flash().attribute("error", containsString("无权执行该操作")));
+        mvc.perform(post("/workbench/bid/stage2/run")
+                        .param("projectId", "project_001")
+                        .with(user(principal("SUPPLIER", "project_001")))
+                        .with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(flash().attribute("error", containsString("无权执行该操作")));
+
+        verifyNoInteractions(precheck);
+    }
+
+    @Test
+    void collusionPageShowsSignalsAiFindingsAndLimitations() throws Exception {
+        when(collusion.scan("tenant_001", "project_001")).thenReturn(collusionReadyView(true));
+
+        mvc.perform(get("/workbench/bid/collusion")
+                        .param("projectId", "project_001")
+                        .with(user(principal("APPROVER", "project_001"))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("围串标检查")))
+                .andExpect(content().string(containsString("围串标线索（2）")))
+                .andExpect(content().string(containsString("联系电话交叉一致")))
+                .andExpect(content().string(containsString("D 类 AI 围串标结论")))
+                .andExpect(content().string(containsString("仅基于已解析文本层")))
+                .andExpect(content().string(containsString("返回阶段二")));
+    }
+
+    @Test
+    void stageEvaluationPageShowsFlowProgressAndScoreForm() throws Exception {
+        when(reviews.bidderList("tenant_001", "project_001")).thenReturn(Map.of("bidders",
+                List.of(stageBidder("甲供应商"), stageBidder("乙供应商"))));
+        when(flows.list(any(), eq("project_001"), eq(100))).thenReturn(Map.of("flows",
+                List.of(flowRow("flw_1", "AWAITING_RUBRIC", "待确认评分表"))));
+        when(flows.get(any(), eq("flw_1"))).thenReturn(workflowDetailFixture("AWAITING_RUBRIC"));
+
+        mvc.perform(get("/workbench/bid/stage/evaluation")
+                        .param("projectId", "project_001")
+                        .with(user(principal("SUBMITTER", "project_001"))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("阶段三 · 供应商评标")))
+                .andExpect(content().string(containsString("stage-rail")))
+                .andExpect(content().string(containsString("AI 评标流程与阶段进度")))
+                .andExpect(content().string(containsString("待确认评分表")))
+                .andExpect(content().string(containsString("标书评标流程")))
+                .andExpect(content().string(containsString("文档解析")))
+                .andExpect(content().string(containsString("评分测算")))
+                .andExpect(content().string(containsString("/workbench-flow.js")));
+    }
+
+    private static BidDocumentView stageDoc(String id, String kind, String subject, String parseStatus) {
+        return new BidDocumentView(id, "tenant_001", "project_001", "招标文件.pdf", kind, subject,
+                "v1", "application/pdf", 1024L, "hash_" + id, "key/" + id, "READY", parseStatus,
+                10, "rt_" + id, java.time.LocalDateTime.of(2026, 12, 19, 9, 0));
+    }
+
+    private static Map<String, Object> stageBidder(String subject) {
+        return Map.of("subject", subject, "docCount", 2, "parsed", 2, "blocks", 40);
+    }
+
+    private static Map<String, Object> collusionReadyView(boolean withAiFinding) {
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("state", "READY");
+        view.put("stateLabel", "发现 2 条线索");
+        view.put("stateMessage", "在 2 家已解析投标人中识别 2 条围串标线索（强关联 2 条），需人工复核。");
+        view.put("summary", "在 2 家已解析投标人中识别 2 条围串标线索（强关联 2 条），需人工复核。");
+        view.put("bidderCount", 2);
+        view.put("parsedBidders", 2);
+        view.put("scannedBlocks", 120);
+        view.put("signalCount", 2);
+        view.put("aiFindingCount", withAiFinding ? 1 : 0);
+        view.put("riskLevel", "HIGH");
+        view.put("riskLabel", "存在高关注线索");
+        view.put("tone", "bad");
+        view.put("byLevel", List.of(
+                Map.of("level", "Level-1", "label", "强关联线索", "count", 2),
+                Map.of("level", "Level-2", "label", "较强关联线索", "count", 0),
+                Map.of("level", "Level-3", "label", "疑似相似线索", "count", 0),
+                Map.of("level", "Level-4", "label", "弱提示线索", "count", 0)));
+        view.put("signals", List.of(
+                Map.of("code", "D01", "title", "联系电话交叉一致", "level", "Level-1",
+                        "levelLabel", "强关联线索", "summary", "甲供应商、乙供应商 的投标文件出现相同联系电话",
+                        "evidence", "甲供应商 · 第 2 页 · 138****0000", "suggestion", "建议核对该联系方式是否为同一经办人"),
+                Map.of("code", "D04", "title", "投标文件内容完全一致", "level", "Level-1",
+                        "levelLabel", "强关联线索", "summary", "甲供应商、乙供应商 上传了内容哈希相同的投标文件",
+                        "evidence", "甲供应商 · 投标文件.pdf", "suggestion", "建议核对上传来源")));
+        view.put("aiFindings", withAiFinding
+                ? List.of(Map.of("findingId", "fnd_d1", "checkCode", "D02", "subject", "甲供应商",
+                        "verdict", "suspect", "verdictLabel", "疑似不满足", "severity", "HIGH",
+                        "severityLabel", "高风险", "evidence", "关键人员姓名一致", "suggestion", "人工复核",
+                        "status", "open"))
+                : List.of());
+        view.put("limitations", "仅基于已解析文本层做联系信息、关键人员、文件指纹、文本重合与相互引用比对，"
+                + "未覆盖扫描件/图片、股权与人员任职关系；结果仅为线索，须人工复核后定性。");
+        return view;
+    }
+
+    private static Map<String, Object> flowRow(String flowId, String status, String statusLabel) {
+        return Map.of("flowId", flowId, "name", "标书评标流程 · 金隅试点项目", "status", status,
+                "statusLabel", statusLabel, "stageLabel", "评标报告", "rubricStatus", "confirmed",
+                "createdByName", "测试SUBMITTER", "createdAt", "2026-12-19T10:00:00");
+    }
+
+    private static Map<String, Object> tenderCheckBaseView() {
+        Map<String, Object> checklist = new LinkedHashMap<>();
+        checklist.put("profileId", "ann_1");
+        checklist.put("profileName", "采购文件审核负面清单（企业版V2.0）");
+        checklist.put("version", 2);
+        checklist.put("matchedBy", "DEFAULT");
+        checklist.put("matchedByLabel", "租户默认清单");
+        checklist.put("itemCount", 113);
+
+        Map<String, Object> doc = new LinkedHashMap<>();
+        doc.put("documentId", "doc_1");
+        doc.put("filename", "招标文件.pdf");
+        doc.put("parseStatus", "PARSED");
+        doc.put("taskState", "已完成");
+        doc.put("checked", true);
+
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("checklist", checklist);
+        view.put("documents", List.of(doc));
+        view.put("selectedDocument", doc);
+        view.put("task", Map.of("taskId", "task_tc_1", "state", "COMPLETED", "stateLabel", "已完成"));
+        view.put("ready", false);
+        view.put("state", "NEED_RUN");
+        view.put("stateLabel", "尚未检查");
+        view.put("stateMessage", "请发起检查");
+        view.put("conclusion", null);
+        view.put("summary", null);
+        view.put("findings", List.of());
+        view.put("violations", List.of());
+        view.put("unjudged", List.of());
+        view.put("compliant", List.of());
+        view.put("notApplicable", List.of());
+        view.put("logicIssues", List.of());
+        view.put("logicSummary", Map.of("total", 0, "blocker", 0, "high", 0, "medium", 0, "low", 0,
+                "bySeverity", List.of()));
+        view.put("byCategory", List.of());
+        view.put("bySeverity", List.of());
+        return view;
+    }
+
+    private static Map<String, Object> tenderCheckReadyView() {
+        Map<String, Object> view = tenderCheckBaseView();
+        Map<String, Object> conclusion = new LinkedHashMap<>();
+        conclusion.put("code", "FAIL");
+        conclusion.put("label", "不通过");
+        conclusion.put("tone", "bad");
+        conclusion.put("message", "存在 1 项致命/严重违规（致命 1、严重 0）及 1 项致命/严重一般逻辑问题，需整改并复核后再发布。");
+        view.put("ready", true);
+        view.put("state", "READY");
+        view.put("stateLabel", "不通过");
+        view.put("stateMessage", "存在 1 项致命/严重违规（致命 1、严重 0）及 1 项致命/严重一般逻辑问题，需整改并复核后再发布。");
+        view.put("conclusion", conclusion);
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("total", 3);
+        summary.put("violations", 1);
+        summary.put("compliant", 1);
+        summary.put("notApplicable", 0);
+        summary.put("unjudged", 1);
+        summary.put("judged", 2);
+        summary.put("judgedRate", 0.667);
+        summary.put("logicTotal", 1);
+        summary.put("logicBlocker", 0);
+        summary.put("logicHigh", 1);
+        summary.put("logicMedium", 0);
+        summary.put("logicLow", 0);
+        summary.put("logicBySeverity", List.of(
+                Map.of("severity", "BLOCKER", "label", "致命", "count", 0),
+                Map.of("severity", "HIGH", "label", "严重", "count", 1),
+                Map.of("severity", "MEDIUM", "label", "一般", "count", 0),
+                Map.of("severity", "LOW", "label", "建议", "count", 0)));
+        summary.put("bySeverity", List.of(
+                Map.of("severity", "BLOCKER", "label", "致命", "count", 1),
+                Map.of("severity", "HIGH", "label", "严重", "count", 0),
+                Map.of("severity", "MEDIUM", "label", "一般", "count", 0),
+                Map.of("severity", "LOW", "label", "建议", "count", 0)));
+        view.put("summary", summary);
+        Map<String, Object> logicIssue = new LinkedHashMap<>();
+        logicIssue.put("issueId", "L1");
+        logicIssue.put("type", "分值合计");
+        logicIssue.put("title", "商务分与技术分合计不足100分");
+        logicIssue.put("description", "商务分30分、技术分50分，合计80分，与总分100分差20分");
+        logicIssue.put("basis", "各分项满分之和应等于总分100分");
+        logicIssue.put("suggestion", "核对并补足分值");
+        logicIssue.put("severity", "HIGH");
+        logicIssue.put("severityLabel", "🟠 严重");
+        logicIssue.put("severityRank", 3);
+        logicIssue.put("evidence", List.of(Map.of(
+                "section", "第三章 评分办法",
+                "page", "18",
+                "quote", "商务分30分、技术分50分，满分100分",
+                "text", "第三章 评分办法 · P18：商务分30分、技术分50分，满分100分")));
+        logicIssue.put("evidenceText", "第三章 评分办法 · P18：商务分30分、技术分50分，满分100分");
+        view.put("logicIssues", List.of(logicIssue));
+        view.put("logicSummary", Map.of("total", 1, "blocker", 0, "high", 1, "medium", 0, "low", 0,
+                "bySeverity", summary.get("logicBySeverity")));
+        Map<String, Object> violation = new LinkedHashMap<>();
+        violation.put("itemId", "itm_1");
+        violation.put("group", "风险-倾向性/排他性");
+        violation.put("category", "risk");
+        violation.put("categoryLabel", "风险性");
+        violation.put("clause", "风险-01");
+        violation.put("content", "不得设置特定品牌；依据：《招标投标法实施条例》第三十二条；整改：删除品牌指定");
+        violation.put("issue", "不得设置特定品牌");
+        violation.put("basis", "依据：《招标投标法实施条例》第三十二条");
+        violation.put("advice", "整改：删除品牌指定");
+        violation.put("severity", "BLOCKER");
+        violation.put("severityLabel", "🔴 致命");
+        violation.put("severityRank", 4);
+        violation.put("verdict", "hit");
+        violation.put("verdictLabel", "存在违规/风险");
+        violation.put("note", "指定品牌A");
+        violation.put("evidenceSection", "第一章");
+        violation.put("evidencePage", "12");
+        violation.put("evidenceQuote", "必须采用品牌A");
+        violation.put("evidenceText", "第一章 · P12：必须采用品牌A");
+        view.put("violations", List.of(violation));
+        view.put("byCategory", List.of(Map.of("category", "risk", "label", "风险性",
+                "total", 3, "violations", 1, "unjudged", 1)));
+        Map<String, Object> unjudged = new LinkedHashMap<>();
+        unjudged.put("itemId", "itm_2");
+        unjudged.put("group", "合规-01");
+        unjudged.put("clause", "合规-02");
+        unjudged.put("content", "投标保证金不得超过项目估算价的2%");
+        unjudged.put("verdict", "unjudged");
+        unjudged.put("note", "原文未提及保证金比例");
+        view.put("unjudged", List.of(unjudged));
+        Map<String, Object> compliant = new LinkedHashMap<>();
+        compliant.put("itemId", "itm_3");
+        compliant.put("group", "完整性-01");
+        compliant.put("clause", "完整性-01");
+        compliant.put("content", "是否载明项目名称");
+        compliant.put("verdict", "miss");
+        compliant.put("note", "已载明");
+        view.put("compliant", List.of(compliant));
+        return view;
     }
 
     private static Map<String, Object> bidder(String subject) {

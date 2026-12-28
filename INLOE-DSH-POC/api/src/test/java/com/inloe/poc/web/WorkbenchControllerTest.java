@@ -94,6 +94,9 @@ class WorkbenchControllerTest {
     @MockBean
     private com.inloe.poc.bid.BidProjectRepository bidProjectRepository;
 
+    @MockBean
+    private com.inloe.poc.bid.BidDocumentRepository bidDocumentRepository;
+
     @Test
     void boardPassesFiltersAndKeepsThemInPagerLinks() throws Exception {
         when(taskService.list(any(), any()))
@@ -778,6 +781,117 @@ class WorkbenchControllerTest {
                 .andExpect(content().string(containsString("INLOE 智能助手")))
                 .andExpect(content().string(containsString("data-page=\"tasks\"")))
                 .andExpect(content().string(not(containsString(">问数</button>"))));
+    }
+
+    @Test
+    void taskBoardListsParsedProjectFilesInsteadOfUploadInput() throws Exception {
+        when(taskService.list(any(), any()))
+                .thenReturn(new TaskPage(List.of(), 1, 10, 0, false));
+        Map<String, Object> doc = new LinkedHashMap<>();
+        doc.put("documentId", "doc_parsed_1");
+        doc.put("projectId", "project_001");
+        doc.put("projectName", "金隅试点项目");
+        doc.put("filename", "招标文件.pdf");
+        doc.put("kind", "tender");
+        doc.put("subject", null);
+        doc.put("version", "V1.0");
+        when(bidDocumentRepository.listParsedForAnalysis("tenant_001", "project_001", 200))
+                .thenReturn(List.of(doc));
+
+        mvc.perform(get("/workbench/tasks")
+                        .param("documentId", "doc_parsed_1")
+                        .with(user(principal("SUBMITTER", "project_001"))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("name=\"documentId\"")))
+                .andExpect(content().string(containsString("招标文件.pdf")))
+                .andExpect(content().string(containsString("value=\"doc_parsed_1\" selected")))
+                .andExpect(content().string(not(containsString("type=\"file\""))));
+
+        verify(bidDocumentRepository).listParsedForAnalysis("tenant_001", "project_001", 200);
+    }
+
+    @Test
+    void taskBoardAdminWithProjectFilterScopesDocsSidebarAndLinks() throws Exception {
+        when(taskService.list(any(), any()))
+                .thenReturn(new TaskPage(List.of(), 1, 10, 0, false));
+        when(bidProjectRepository.findName("tenant_001", "prj_new")).thenReturn(Optional.of("新项目"));
+        when(bidDocumentRepository.listParsedForAnalysis("tenant_001", "prj_new", 200))
+                .thenReturn(List.of());
+
+        mvc.perform(get("/workbench/tasks")
+                        .param("projectId", "prj_new")
+                        .with(user(principal("ADMIN", "project_001"))))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("新项目（prj_new）")))
+                .andExpect(content().string(containsString("href=\"/workbench/bid?projectId=prj_new\"")))
+                .andExpect(content().string(containsString("href=\"/workbench/tasks?projectId=prj_new#submit\"")))
+                .andExpect(content().string(containsString("href=\"/workbench/bid/documents?projectId=prj_new\"")))
+                .andExpect(content().string(not(containsString("<script>"))));
+
+        ArgumentCaptor<TaskListRequest> captor = ArgumentCaptor.forClass(TaskListRequest.class);
+        verify(taskService).list(captor.capture(), any());
+        org.junit.jupiter.api.Assertions.assertEquals("prj_new", captor.getValue().projectId());
+        verify(bidDocumentRepository).listParsedForAnalysis("tenant_001", "prj_new", 200);
+    }
+
+    @Test
+    void taskBoardCreatesAnalysisFromExistingParsedDocument() throws Exception {
+        com.inloe.poc.bid.BidDocumentView doc = new com.inloe.poc.bid.BidDocumentView(
+                "doc_parsed_1", "tenant_001", "project_001", "招标文件.pdf", "tender", null, "V1.0",
+                "application/pdf", 1024L, "hash", "tenant_001/project_001/incoming/doc_parsed_1.pdf",
+                "READY", "PARSED", 3, null, java.time.LocalDateTime.of(2026, 12, 22, 10, 0));
+        when(bidDocumentRepository.findInTenant("tenant_001", "doc_parsed_1")).thenReturn(Optional.of(doc));
+        when(taskService.create(any(), any())).thenReturn(Map.of("taskId", "task_new_1"));
+
+        mvc.perform(post("/workbench/tasks")
+                        .param("documentId", "doc_parsed_1")
+                        .param("requirements", "重点识别评分标准")
+                        .param("approvalRequired", "on")
+                        .with(user(principal("SUBMITTER", "project_001")))
+                        .with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("/workbench/tasks/task_new_1"));
+
+        ArgumentCaptor<ApiDtos.CreateTaskRequest> captor = ArgumentCaptor.forClass(ApiDtos.CreateTaskRequest.class);
+        verify(taskService).create(captor.capture(), any());
+        ApiDtos.CreateTaskRequest request = captor.getValue();
+        org.junit.jupiter.api.Assertions.assertEquals("tenant_001", request.tenantId());
+        org.junit.jupiter.api.Assertions.assertEquals("project_001", request.projectId());
+        org.junit.jupiter.api.Assertions.assertEquals("BID_DOCUMENT_ANALYSIS", request.taskType());
+        org.junit.jupiter.api.Assertions.assertEquals("bid-analysis", request.agentProfile());
+        org.junit.jupiter.api.Assertions.assertEquals(List.of("doc_parsed_1"), request.input().fileIds());
+        org.junit.jupiter.api.Assertions.assertEquals("doc_parsed_1", request.input().documentId());
+        org.junit.jupiter.api.Assertions.assertEquals("重点识别评分标准", request.input().requirements());
+        org.junit.jupiter.api.Assertions.assertEquals(Boolean.TRUE, request.context().approvalRequired());
+        verify(extractor, never()).extract(any());
+        verify(taskService, never()).uploadFile(any(), any(), any());
+    }
+
+    @Test
+    void taskBoardRejectsUnparsedDocumentAndApproverSubmission() throws Exception {
+        com.inloe.poc.bid.BidDocumentView pending = new com.inloe.poc.bid.BidDocumentView(
+                "doc_pending", "tenant_001", "project_001", "招标文件.pdf", "tender", null, "V1.0",
+                "application/pdf", 1024L, "hash", "key", "READY", "STORED", 0, null,
+                java.time.LocalDateTime.of(2026, 12, 22, 10, 0));
+        when(bidDocumentRepository.findInTenant("tenant_001", "doc_pending")).thenReturn(Optional.of(pending));
+
+        mvc.perform(post("/workbench/tasks")
+                        .param("documentId", "doc_pending")
+                        .with(user(principal("SUBMITTER", "project_001")))
+                        .with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("/workbench/tasks"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .flash().attribute("error", containsString("已解析")));
+
+        mvc.perform(post("/workbench/tasks")
+                        .param("documentId", "doc_pending")
+                        .with(user(principal("APPROVER", "project_001")))
+                        .with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("/workbench/tasks"));
+
+        verify(taskService, never()).create(any(), any());
     }
 
     private static TaskSummary summary(String taskId) {

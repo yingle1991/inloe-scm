@@ -22,3 +22,6 @@ INLOE-DSH-POC/api/target/
 # 测试环境部署密钥（本地文件）
 INLOE-DSH-POC/deploy/.env.test
 INLOE-DSH-POC/deploy/.env
+
+# 本地 kubectl 缓存
+INLOE-DSH-POC/.kube/

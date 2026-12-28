@@ -23,7 +23,7 @@ data:
       root /usr/share/nginx/html;
       index index.html;
 
-      client_max_body_size 16m;
+      client_max_body_size 128m;
 
       absolute_redirect off;
 
@@ -81,6 +81,18 @@ data:
 
       location /admin/ {
         proxy_pass http://zc-mcp-gateway:8711;
+      }
+
+      # 浏览器直传/播放对象存储：与 Web 同源代理到集群内 MinIO，保留 Host 以匹配 SigV4
+      location /inloe-poc-results/ {
+        proxy_pass http://minio:9000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        client_max_body_size 512m;
       }
 
       location / {
@@ -174,4 +186,21 @@ spec:
   ports:
     - name: http
       port: 80
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web-external
+  namespace: inloe
+  labels:
+    app.kubernetes.io/name: inloe-web
+    app.kubernetes.io/part-of: inloe
+spec:
+  type: LoadBalancer
+  selector:
+    app.kubernetes.io/name: inloe-web
+  ports:
+    - name: http
+      port: 18080
       targetPort: http

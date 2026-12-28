@@ -4,6 +4,7 @@
  */
 import { GatewayError } from './errors.mjs';
 import {
+  APP_BUILDER_ALLOWLIST,
   BID_ASK_ALLOWLIST,
   BID_REVIEW_ALLOWLIST,
   HR_ALLOWLIST,
@@ -25,6 +26,12 @@ import {
   solutionToolAllowlist,
 } from './profiles/solutions.mjs';
 import { bidAskPublicProfile } from './profiles/bidAskProfile.mjs';
+import {
+  APP_BUILDER_PROFILE_ID,
+  appBuilderSkillProfile,
+  isAppBuilderProfile,
+  isAppBuilderTaskType,
+} from './profiles/appBuilderProfile.mjs';
 
 export const PROJECT_ACL = new Map([
   ['tenant_001', new Set(['project_001', 'project_002'])],
@@ -39,6 +46,8 @@ export const TASK_DOMAINS = Object.freeze({
 export const GENERAL_PROJECT_ID = 'general';
 
 export const DEFAULT_TOOL_ALLOWLIST = [...LEGACY_TOOL_ALLOWLIST];
+export const TENDER_CHECK_TASK_TYPE = 'BID_TENDER_CHECK';
+export const TENDER_CHECK_TOOL_ALLOWLIST = Object.freeze(['inloe_result_submit']);
 
 export const AGENT_PROFILES = [
   'bid-analysis',
@@ -47,6 +56,7 @@ export const AGENT_PROFILES = [
   'price-analysis',
   'bid-domain-review',
   'bid-ask',
+  APP_BUILDER_PROFILE_ID,
   ...BBMG_AGENT_PROFILES,
   ...SOLUTION_AGENT_PROFILES,
 ];
@@ -58,6 +68,7 @@ export const PROFILE_TOOL_ALLOWLIST = Object.freeze({
   'price-analysis': DEFAULT_TOOL_ALLOWLIST,
   'bid-domain-review': BID_REVIEW_ALLOWLIST,
   'bid-ask': BID_ASK_ALLOWLIST,
+  [APP_BUILDER_PROFILE_ID]: APP_BUILDER_ALLOWLIST,
   ...Object.fromEntries(BBMG_AGENT_PROFILES.map((profile) => [profile, [...BBMG_TOOL_ALLOWLIST]])),
   ...Object.fromEntries(SOLUTION_AGENT_PROFILES.map((profile) => [profile,
     profile === 'sol-hr-employee-service-assistant'
@@ -82,7 +93,9 @@ export function assertProject(tenantId, projectId) {
 }
 
 export function profileDomain(agentProfile) {
-  return isSolutionProfile(agentProfile) ? TASK_DOMAINS.GENERAL : TASK_DOMAINS.PROCUREMENT;
+  return isSolutionProfile(agentProfile) || isAppBuilderProfile(agentProfile)
+    ? TASK_DOMAINS.GENERAL
+    : TASK_DOMAINS.PROCUREMENT;
 }
 
 export function isGeneralProfile(agentProfile) {
@@ -108,17 +121,18 @@ export function listAgentProfiles() {
   return AGENT_PROFILES.map((agentProfile) => {
     const bbmg = BBMG_TASK_PROFILES[agentProfile];
     const solution = solutionByProfile.get(agentProfile);
+    const app = isAppBuilderProfile(agentProfile) ? appBuilderSkillProfile() : null;
     const ask = agentProfile === 'bid-ask' ? bidAskPublicProfile() : null;
     const base = {
       agentProfile,
-      family: bbmg ? 'bbmg' : solution ? 'solution' : 'standard',
+      family: bbmg ? 'bbmg' : solution ? 'solution' : app ? 'app-workshop' : 'standard',
       domain: profileDomain(agentProfile),
       toolAllowlist: [...(PROFILE_TOOL_ALLOWLIST[agentProfile] ?? [])],
-      taskType: bbmg || solution ? agentProfile : null,
-      label: bbmg?.label ?? solution?.label ?? ask?.label ?? null,
+      taskType: bbmg || solution || app ? agentProfile : null,
+      label: bbmg?.label ?? solution?.label ?? app?.label ?? ask?.label ?? null,
     };
-    if (solution) {
-      const { agentProfile: _profile, ...details } = solution;
+    if (solution || app) {
+      const { agentProfile: _profile, ...details } = solution ?? app;
       return { ...base, ...details };
     }
     if (ask) {
@@ -136,8 +150,10 @@ export function listAgentProfiles() {
   });
 }
 
-export function resolveToolAllowlist(requested, agentProfile = 'bid-analysis') {
-  const permitted = PROFILE_TOOL_ALLOWLIST[agentProfile] ?? DEFAULT_TOOL_ALLOWLIST;
+export function resolveToolAllowlist(requested, agentProfile = 'bid-analysis', taskType = null) {
+  const permitted = taskType === TENDER_CHECK_TASK_TYPE
+    ? TENDER_CHECK_TOOL_ALLOWLIST
+    : PROFILE_TOOL_ALLOWLIST[agentProfile] ?? DEFAULT_TOOL_ALLOWLIST;
   const list = Array.isArray(requested) && requested.length > 0 ? [...new Set(requested)] : [...permitted];
   const illegal = list.filter((t) => !permitted.includes(t));
   if (illegal.length > 0) {
@@ -164,6 +180,10 @@ export function assertTaskProfile(taskType, agentProfile) {
     throw new GatewayError('GW_TASK_PROFILE_MISMATCH', 400,
       '任务类型 bid-domain-review 必须使用数字员工 bid-domain-review');
   }
+  if (taskType === TENDER_CHECK_TASK_TYPE && agentProfile !== 'bid-analysis') {
+    throw new GatewayError('GW_TASK_PROFILE_MISMATCH', 400,
+      '任务类型 BID_TENDER_CHECK 必须使用数字员工 bid-analysis');
+  }
   if (agentProfile === 'bid-ask' && taskType !== 'bid-ask') {
     throw new GatewayError('GW_TASK_PROFILE_MISMATCH', 400,
       `数字员工 ${agentProfile} 只能用于任务类型 bid-ask`);
@@ -187,6 +207,15 @@ export function assertTaskProfile(taskType, agentProfile) {
       `数字员工 ${agentProfile} 只能用于任务类型 ${agentProfile}`);
   }
   if (isSolutionTaskType(taskType) && agentProfile !== taskType) {
+    throw new GatewayError('GW_TASK_PROFILE_MISMATCH', 400,
+      `任务类型 ${taskType} 必须使用数字员工 ${taskType}`);
+  }
+  // 应用工坊数字员工同样要求 taskType 与 agentProfile 同名成对
+  if (isAppBuilderProfile(agentProfile) && taskType !== agentProfile) {
+    throw new GatewayError('GW_TASK_PROFILE_MISMATCH', 400,
+      `数字员工 ${agentProfile} 只能用于任务类型 ${agentProfile}`);
+  }
+  if (isAppBuilderTaskType(taskType) && agentProfile !== taskType) {
     throw new GatewayError('GW_TASK_PROFILE_MISMATCH', 400,
       `任务类型 ${taskType} 必须使用数字员工 ${taskType}`);
   }

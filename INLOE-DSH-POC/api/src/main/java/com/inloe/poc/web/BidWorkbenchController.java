@@ -2,8 +2,10 @@ package com.inloe.poc.web;
 
 import com.inloe.poc.auth.PilotUserPrincipal;
 import com.inloe.poc.bid.BidClauseService;
+import com.inloe.poc.bid.BidCollusionService;
 import com.inloe.poc.bid.BidConstants;
 import com.inloe.poc.bid.BidDocumentRepository;
+import com.inloe.poc.bid.BidDocumentTaskRepository;
 import com.inloe.poc.bid.BidDocumentView;
 import com.inloe.poc.bid.BidExportService;
 import com.inloe.poc.bid.BidParseService;
@@ -14,6 +16,7 @@ import com.inloe.poc.bid.BidProject;
 import com.inloe.poc.bid.BidProjectRepository;
 import com.inloe.poc.bid.BidProjectSummary;
 import com.inloe.poc.bid.BidReviewService;
+import com.inloe.poc.bid.BidTenderCheckService;
 import com.inloe.poc.bid.BidUploadService;
 import com.inloe.poc.bid.flow.BidEvalFlow;
 import com.inloe.poc.bid.flow.BidEvalFlowDefinition;
@@ -68,6 +71,7 @@ public class BidWorkbenchController {
     private static final int DOC_PREVIEW = 6;
 
     private final BidDocumentRepository documents;
+    private final BidDocumentTaskRepository documentTasks;
     private final BidParseService parseService;
     private final BidUploadService uploads;
     private final BidClauseService clauses;
@@ -79,13 +83,17 @@ public class BidWorkbenchController {
     private final BidEvalFlowService flows;
     private final BidPrecheckService precheck;
     private final BidWritingService writing;
+    private final BidTenderCheckService tenderCheck;
+    private final BidCollusionService collusion;
 
-    public BidWorkbenchController(BidDocumentRepository documents, BidParseService parseService,
-            BidUploadService uploads, BidClauseService clauses, BidReviewService reviews,
-            BidExportService exports, BidProjectRepository projects, TaskPersistence persistence,
-            com.inloe.poc.org.OrgScopeService orgScope, BidEvalFlowService flows,
-            BidPrecheckService precheck, BidWritingService writing) {
+    public BidWorkbenchController(BidDocumentRepository documents, BidDocumentTaskRepository documentTasks,
+            BidParseService parseService, BidUploadService uploads, BidClauseService clauses,
+            BidReviewService reviews, BidExportService exports, BidProjectRepository projects,
+            TaskPersistence persistence, com.inloe.poc.org.OrgScopeService orgScope,
+            BidEvalFlowService flows, BidPrecheckService precheck, BidWritingService writing,
+            BidTenderCheckService tenderCheck, BidCollusionService collusion) {
         this.documents = documents;
+        this.documentTasks = documentTasks;
         this.parseService = parseService;
         this.uploads = uploads;
         this.clauses = clauses;
@@ -97,6 +105,8 @@ public class BidWorkbenchController {
         this.flows = flows;
         this.precheck = precheck;
         this.writing = writing;
+        this.tenderCheck = tenderCheck;
+        this.collusion = collusion;
     }
 
     @GetMapping
@@ -111,6 +121,7 @@ public class BidWorkbenchController {
         }
         long documentTotal = documents.count(user.tenantId(), pid);
         List<BidDocumentView> docs = documents.list(user.tenantId(), pid, null, null, DOC_PREVIEW);
+        clauses.syncAnalysis(user.tenantId(), pid);
         Map<String, Object> matrix = clauses.indexMatrix(user.tenantId(), pid, true);
         Map<String, Object> findingSummary = reviews.listFindings(
                 user.tenantId(), pid, null, null, null, null, null, null, null, 1).get("summary") instanceof Map<?, ?> m
@@ -118,6 +129,22 @@ public class BidWorkbenchController {
                         : Map.of();
         List<Map<String, Object>> allArtifacts = artifactList(user, pid, LIST_LIMIT);
         List<Map<String, Object>> artifacts = allArtifacts.subList(0, Math.min(5, allArtifacts.size()));
+        if (!isSupplier(user)) {
+            List<BidDocumentView> allDocs = documents.list(user.tenantId(), pid, null, null, LIST_LIMIT);
+            if (allDocs == null) {
+                allDocs = List.of();
+            }
+            Map<String, Object> tenderView = safeTenderCheckView(user.tenantId(), pid);
+            Map<String, Object> collusionView = safeCollusionView(user.tenantId(), pid);
+            List<Map<String, Object>> bidderRows = safeBidders(user.tenantId(), pid);
+            List<Map<String, Object>> flowRows = safeFlowRows(user, pid);
+            String stageBody = renderStageOverview(user, token, pid, docs, allDocs, documentTotal, matrix,
+                    findingSummary, allArtifacts.size(), tenderView, collusionView, bidderRows, flowRows,
+                    WorkbenchController.banners(model), projectSwitcher(user, pid, token));
+            return WorkbenchController.html(WorkbenchController.page(
+                    shell(user, token, workbenchTitle(user), stageBody, pid),
+                    WorkbenchController.values()));
+        }
         String body = """
                 <div class="page-head">
                   <div>
@@ -156,7 +183,7 @@ public class BidWorkbenchController {
                 </div>
                 """;
         return WorkbenchController.html(WorkbenchController.page(
-                WorkbenchController.shell(user, token, "bid", workbenchTitle(user), body),
+                shell(user, token, workbenchTitle(user), body, pid),
                 WorkbenchController.values(
                         "__WORKBENCH_TITLE__", workbenchTitle(user),
                         "__WORKBENCH_SUBTITLE__", "项目：" + WorkbenchController.esc(projectLabel(user, pid)) + "。"
@@ -185,7 +212,610 @@ public class BidWorkbenchController {
                         "__ARTIFACT_COUNT__", String.valueOf(allArtifacts.size()),
                         "__DOC_ROWS__", documentRows(docs, false, user, token, pid),
                         "__CATEGORY_BARS__", categoryBars(matrix),
-                        "__PROJECT_SWITCH__", projectSwitcher(user, pid))));
+                        "__PROJECT_SWITCH__", projectSwitcher(user, pid, token))));
+    }
+
+    @GetMapping("/stage/tender")
+    public ResponseEntity<String> stageTenderPage(
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @RequestParam(value = "documentId", required = false) String documentId,
+            @AuthenticationPrincipal PilotUserPrincipal user, CsrfToken token, Model model) {
+        String pid;
+        try {
+            pid = requireProject(user, projectId);
+            requireInternal(user);
+        } catch (AccessDeniedException e) {
+            return forbidden(e, user, token);
+        }
+        clauses.syncAnalysis(user.tenantId(), pid);
+        Map<String, Object> matrix = clauses.indexMatrix(user.tenantId(), pid, true);
+        Map<String, Object> findingSummary = safeFindingSummary(user.tenantId(), pid);
+        List<BidDocumentView> docs = documents.list(user.tenantId(), pid, null, null, LIST_LIMIT);
+        if (docs == null) {
+            docs = List.of();
+        }
+        long tenderCount = 0;
+        long parsedTender = 0;
+        for (BidDocumentView doc : docs) {
+            if ("tender".equals(doc.kind())) {
+                tenderCount++;
+                if ("PARSED".equalsIgnoreCase(doc.parseStatus())) {
+                    parsedTender++;
+                }
+            }
+        }
+        Map<String, Object> view;
+        try {
+            view = tenderCheck.view(user.tenantId(), pid, documentId);
+            if (view == null) {
+                view = Map.of();
+            }
+        } catch (RuntimeException e) {
+            return WorkbenchController.html(WorkbenchController.errorPage(
+                    "招标文件审查", WorkbenchController.message(e), user, token),
+                    HttpServletResponse.SC_BAD_REQUEST);
+        }
+        Map<String, Object> checklist = view.get("checklist") instanceof Map<?, ?> cm ? map(cm) : null;
+        Map<String, Object> doc = view.get("selectedDocument") instanceof Map<?, ?> dm ? map(dm) : null;
+        String selectedDocId = doc == null ? "" : str(doc.get("documentId"));
+        String state = str(view.get("state"));
+        boolean running = "RUNNING".equals(state);
+        boolean canRunCheck = canPrep(user);
+        String checklistHint = checklist == null ? "未启用标注清单"
+                : "清单：" + str(checklist.get("profileName")) + " · v" + str(checklist.get("version"))
+                + " · 共 " + str(checklist.get("itemCount")) + " 条 · "
+                + str(checklist.get("matchedByLabel"));
+        String body = """
+                <div class="page-head">
+                  <div>
+                    <h1>阶段一 · 招标文件审查</h1>
+                    <p class="sub">先审查项目招标文件：发布前按企业标注清单做 AI 合规审查，自动识别招标类型等关键信息并只核验相关清单项；同时独立校验分值合计、前后表述一致性等一般逻辑，并完成文件解析与条款归口，为后续投标响应核验和评标准备底账。</p>
+                  </div>
+                  <div class="right"><a class="btn" href="__SELF__">刷新</a>
+                    <a class="btn secondary" href="__DETAIL__">发布前检查详情</a></div>
+                </div>
+                __BANNERS__
+                __TABS__
+                __RAIL__
+                <div class="metric-grid">
+                  <div class="metric"><div class="k">招标文件</div><div class="v">__TENDER_COUNT__</div><div class="d">已解析 __PARSED_COUNT__ 份</div></div>
+                  <div class="metric"><div class="k">归口条款</div><div class="v">__CLAUSE_COUNT__</div><div class="d">启用条款合计</div></div>
+                  <div class="metric"><div class="k">待复核结论</div><div class="v">__PENDING__</div><div class="d">共 __FINDING_TOTAL__ 条结论</div></div>
+                  <div class="metric"><div class="k">AI 审查状态</div><div class="v">__AI_STATE__</div><div class="d">合规审查 + 一般逻辑校验</div></div>
+                </div>
+                <section class="card">
+                  <div class="card-h"><h2>审查对象与 AI 合规审查</h2><span class="hint">__CHECKLIST_HINT__</span></div>
+                  <div class="card-b">
+                    __DOC_SELECT__
+                    __RUN_FORM__
+                  </div>
+                </section>
+                __STATUS__
+                __REPORT__
+                <section class="card">
+                  <div class="card-h"><h2>阶段一关联入口</h2><span class="hint">文件与条款底账支撑后续阶段</span></div>
+                  <div class="card-b"><div class="stage-links" style="border-top:0;padding-top:0">
+                    <a href="__DOCS__">项目文件 ›</a>
+                    <a href="__CLAUSES__">条款归口 ›</a>
+                    <a href="__MATRIX__">条款分布 ›</a>
+                    <a href="__STAGE2__">下一阶段：投标响应与围串标 ›</a>
+                  </div></div>
+                </section>
+                """;
+        return WorkbenchController.html(WorkbenchController.page(
+                shell(user, token, "阶段一 · 招标文件审查", body, pid),
+                WorkbenchController.values(
+                        "__HEAD__", running ? "<meta http-equiv=\"refresh\" content=\"5\">" : "",
+                        "__SELF__", link("/workbench/bid/stage/tender"
+                                + (selectedDocId.isEmpty() ? "" : "?documentId=" + enc(selectedDocId)), user, pid),
+                        "__DETAIL__", link("/workbench/bid/tender-check"
+                                + (selectedDocId.isEmpty() ? "" : "?documentId=" + enc(selectedDocId)), user, pid),
+                        "__BANNERS__", WorkbenchController.banners(model),
+                        "__TABS__", tabs("stage-tender", user, pid),
+                        "__RAIL__", stageRail(1, user, pid),
+                        "__TENDER_COUNT__", String.valueOf(tenderCount),
+                        "__PARSED_COUNT__", String.valueOf(parsedTender),
+                        "__CLAUSE_COUNT__", String.valueOf(num(matrix.get("grandTotal"))),
+                        "__PENDING__", String.valueOf(num(findingSummary.get("pendingReview"))),
+                        "__FINDING_TOTAL__", String.valueOf(num(findingSummary.get("total"))),
+                        "__AI_STATE__", esc(str(view.get("stateLabel")).isBlank() ? "待检查" : str(view.get("stateLabel"))),
+                        "__CHECKLIST_HINT__", esc(checklistHint),
+                        "__DOC_SELECT__", tenderCheckDocForm(pid, mapList(view.get("documents")),
+                                selectedDocId, token),
+                        "__RUN_FORM__", tenderCheckRunForm(pid, doc, checklist, state, canRunCheck, token),
+                        "__STATUS__", tenderCheckStatus(view, user, pid),
+                        "__REPORT__", "READY".equals(state) ? tenderCheckReport(view) : "",
+                        "__DOCS__", link("/workbench/bid/documents", user, pid),
+                        "__CLAUSES__", link("/workbench/bid/clauses", user, pid),
+                        "__MATRIX__", link("/workbench/bid/matrix", user, pid),
+                        "__STAGE2__", link("/workbench/bid/stage/bidders", user, pid))));
+    }
+
+    @GetMapping("/stage/bidders")
+    public ResponseEntity<String> stageBiddersPage(
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @AuthenticationPrincipal PilotUserPrincipal user, CsrfToken token, Model model) {
+        String pid;
+        try {
+            pid = requireProject(user, projectId);
+            requireInternal(user);
+        } catch (AccessDeniedException e) {
+            return forbidden(e, user, token);
+        }
+        clauses.syncAnalysis(user.tenantId(), pid);
+        List<Map<String, Object>> bidderRows = safeBidders(user.tenantId(), pid);
+        int parsedBidders = 0;
+        for (Map<String, Object> row : bidderRows) {
+            if (num(row.get("parsed")) > 0) {
+                parsedBidders++;
+            }
+        }
+        Map<String, Object> collusionView;
+        try {
+            collusionView = collusion.scan(user.tenantId(), pid);
+            if (collusionView == null) {
+                collusionView = Map.of();
+            }
+        } catch (RuntimeException e) {
+            collusionView = Map.of();
+        }
+        Map<String, Object> findingsResp = Map.of();
+        try {
+            Map<String, Object> loaded = reviews.listFindings(user.tenantId(), pid,
+                    null, null, null, null, null, null, null, 300);
+            if (loaded != null) {
+                findingsResp = loaded;
+            }
+        } catch (RuntimeException ignored) {
+            findingsResp = Map.of();
+        }
+        Map<String, Object> findingSummary = map(findingsResp.get("summary"));
+        List<Map<String, Object>> findings = mapList(findingsResp.get("findings"));
+
+        String cState = str(collusionView.get("state"));
+        boolean ready = "READY".equals(cState);
+        String tone = ready ? bannerTone(str(collusionView.get("tone")), "warn") : "info";
+        String label = str(collusionView.get("stateLabel")).isBlank() ? "待检查" : str(collusionView.get("stateLabel"));
+        StringBuilder ai = new StringBuilder();
+        ai.append("<div class=\"banner ").append(tone).append("\"><b>").append(esc(label))
+                .append("</b><span>").append(esc(str(collusionView.get("summary")).isBlank()
+                        ? (bidderRows.isEmpty() ? "尚未登记投标文件，无法运行投标响应核验与围串标扫描。"
+                                : "点击下方按钮运行阶段二 AI 核验。")
+                        : str(collusionView.get("summary"))))
+                .append("</span></div>");
+        if (ready) {
+            StringBuilder levelTags = new StringBuilder();
+            for (Map<String, Object> level : mapList(collusionView.get("byLevel"))) {
+                if (num(level.get("count")) > 0) {
+                    levelTags.append("<span class=\"tag\">").append(esc(str(level.get("label"))))
+                            .append(" ").append(num(level.get("count"))).append("</span> ");
+                }
+            }
+            if (levelTags.length() > 0) {
+                ai.append("<p class=\"stage-note\">").append(levelTags).append("</p>");
+            }
+            ai.append(stageSignalList(mapList(collusionView.get("signals")), 5));
+        }
+        ai.append("<p class=\"stage-note\">").append(esc(str(collusionView.get("limitations")))).append("</p>");
+
+        StringBuilder runCard = new StringBuilder();
+        if (canPrecheck(user) && !bidderRows.isEmpty()) {
+            runCard.append("<section class=\"card\"><div class=\"card-h\"><h2>运行阶段二 AI 核验</h2>")
+                    .append("<span class=\"hint\">对每家投标人运行 A05 条款响应 / P01 文件可用性核验，再执行跨投标人围串标线索扫描；结果写入结论底账并记录审计</span></div>")
+                    .append("<div class=\"card-b\"><form class=\"inline-form\" method=\"post\" action=\"/workbench/bid/stage2/run\">")
+                    .append(csrf(token)).append(hidden("projectId", pid))
+                    .append("<button class=\"btn primary\" type=\"submit\">AI 核验响应与围串标</button></form>")
+                    .append("<span class=\"hint\" style=\"margin-left:10px\">AI 辅助核验，结果仅供人工复核</span></div></section>");
+        }
+        String body = """
+                <div class="page-head">
+                  <div>
+                    <h1>阶段二 · 投标方响应与围串标检查</h1>
+                    <p class="sub">按投标人核验其对招标要求的响应情况（A05 五档结论 / P01 文件可用性问题），并跨投标人扫描联系电话、关键人员、文件指纹、文本重合、相互提及等围串标线索；AI 结果仅供人工复核。</p>
+                  </div>
+                  <div class="right"><a class="btn" href="__SELF__">刷新</a>
+                    <a class="btn secondary" href="__COLLUSION__">围串标检查</a></div>
+                </div>
+                __BANNERS__
+                __TABS__
+                __RAIL__
+                <div class="metric-grid">
+                  <div class="metric"><div class="k">投标人</div><div class="v">__BIDDERS__</div><div class="d">已解析 __PARSED__ 家</div></div>
+                  <div class="metric"><div class="k">响应核验结论</div><div class="v">__FINDING_TOTAL__</div><div class="d">待复核 __PENDING__ 条</div></div>
+                  <div class="metric"><div class="k">围串标线索</div><div class="v accent">__SIGNALS__</div><div class="d">D 类 AI 结论 __AI_FINDINGS__ 条</div></div>
+                  <div class="metric"><div class="k">扫描文本块</div><div class="v">__BLOCKS__</div><div class="d">已解析投标文本层</div></div>
+                </div>
+                __RUN_CARD__
+                <section class="card">
+                  <div class="card-h"><h2>阶段二 AI 分析摘要</h2><span class="hint">响应核验 + 跨投标人围串标线索扫描</span>
+                    <div class="acts"><a class="btn secondary small" href="__COLLUSION__">查看全部围串标线索</a></div></div>
+                  <div class="card-b">__AI__</div>
+                </section>
+                <section class="card">
+                  <div class="card-h"><h2>投标人清单</h2><span class="hint">共 __BIDDERS__ 家；点击操作进入对应投标人的事前审核、结论复核或评分测算</span></div>
+                  <div class="table-wrap"><table><thead><tr><th>投标人</th><th>文件数</th><th>解析状态</th><th>文本块</th><th>操作</th></tr></thead>
+                    <tbody>__BIDDER_ROWS__</tbody></table></div>
+                </section>
+                <section class="card">
+                  <div class="card-h"><h2>响应核验结论（最近 __FINDING_ROWS_COUNT__ 条）</h2><span class="hint">A05 条款响应 / P01 文件可用性等</span>
+                    <div class="acts"><a class="btn secondary small" href="__PRECHECK__">事前审核</a></div></div>
+                  __FINDINGS_TABLE__
+                </section>
+                <section class="card">
+                  <div class="card-h"><h2>下一步</h2><span class="hint">完成响应与围串标核验后进入供应商评标</span></div>
+                  <div class="card-b"><div class="stage-links" style="border-top:0;padding-top:0">
+                    <a href="__PRECHECK__">事前审核 ›</a>
+                    <a href="__FINDINGS_LINK__">结论复核 ›</a>
+                    <a href="__STAGE3__">下一阶段：供应商评标 ›</a>
+                    <a href="__STAGE1__">返回阶段一：招标文件审查 ›</a>
+                  </div></div>
+                </section>
+                """;
+        return WorkbenchController.html(WorkbenchController.page(
+                shell(user, token, "阶段二 · 投标响应与围串标", body, pid),
+                WorkbenchController.values(
+                        "__SELF__", link("/workbench/bid/stage/bidders", user, pid),
+                        "__BANNERS__", WorkbenchController.banners(model),
+                        "__TABS__", tabs("stage-bidders", user, pid),
+                        "__RAIL__", stageRail(2, user, pid),
+                        "__BIDDERS__", String.valueOf(bidderRows.size()),
+                        "__PARSED__", String.valueOf(parsedBidders),
+                        "__FINDING_TOTAL__", String.valueOf(num(findingSummary.get("total"))),
+                        "__PENDING__", String.valueOf(num(findingSummary.get("pendingReview"))),
+                        "__SIGNALS__", String.valueOf(num(collusionView.get("signalCount"))),
+                        "__AI_FINDINGS__", String.valueOf(num(collusionView.get("aiFindingCount"))),
+                        "__BLOCKS__", String.valueOf(num(collusionView.get("scannedBlocks"))),
+                        "__RUN_CARD__", runCard.toString(),
+                        "__AI__", ai.toString(),
+                        "__BIDDER_ROWS__", stageBidderRows(bidderRows, user, pid),
+                        "__FINDING_ROWS_COUNT__", String.valueOf(Math.min(findings.size(), 12)),
+                        "__FINDINGS_TABLE__", stageFindingsTable(findings, 12, user, pid),
+                        "__COLLUSION__", link("/workbench/bid/collusion", user, pid),
+                        "__PRECHECK__", link("/workbench/bid/precheck", user, pid),
+                        "__FINDINGS_LINK__", link("/workbench/bid/findings", user, pid),
+                        "__STAGE3__", link("/workbench/bid/stage/evaluation", user, pid),
+                        "__STAGE1__", link("/workbench/bid/stage/tender", user, pid))));
+    }
+
+    private static String stageFindingsTable(List<Map<String, Object>> findings, int limit,
+            PilotUserPrincipal user, String pid) {
+        if (findings.isEmpty()) {
+            return "<div class=\"card-b\"><p class=\"empty\">暂无响应核验结论。运行阶段二 AI 核验或进入「事前审核」按投标人执行检查。</p></div>";
+        }
+        StringBuilder sb = new StringBuilder("<div class=\"table-wrap\"><table><thead><tr>")
+                .append("<th>投标人 / 检查项</th><th>结论</th><th>严重度</th><th>状态</th><th>条款 / 证据</th></tr></thead><tbody>");
+        int count = Math.min(limit <= 0 ? findings.size() : limit, findings.size());
+        for (int i = 0; i < count; i++) {
+            Map<String, Object> row = findings.get(i);
+            String verdict = str(row.get("verdict"));
+            String severity = str(row.get("severity"));
+            sb.append("<tr><td><b>").append(esc(str(row.get("subject")))).append("</b><div class=\"hint\">")
+                    .append(esc(str(row.get("checkCode")))).append("</div></td><td><span class=\"badge ")
+                    .append(verdictClass(verdict)).append("\">")
+                    .append(esc(BidConstants.VERDICT_LABELS.getOrDefault(verdict, verdict))).append("</span></td><td>")
+                    .append("<span class=\"badge ").append(severityBadgeClass(severity)).append("\">")
+                    .append(esc(BidConstants.SEVERITY_LABELS.getOrDefault(severity, severity))).append("</span></td><td>")
+                    .append(esc(statusLabel(str(row.get("status"))))).append("</td><td style=\"white-space:normal;max-width:420px\">");
+            String code = str(row.get("clauseCode"));
+            String title = str(row.get("clauseTitle"));
+            if (!code.isBlank() || !title.isBlank()) {
+                sb.append("<span class=\"tag\">").append(esc(code)).append("</span> ")
+                        .append(esc(title)).append("<br>");
+            }
+            String evidence = str(row.get("evidence"));
+            if (!evidence.isBlank()) {
+                sb.append("<span class=\"muted\">").append(esc(evidence.length() > 180 ? evidence.substring(0, 180) + "…" : evidence))
+                        .append("</span>");
+            }
+            sb.append("</td></tr>");
+        }
+        sb.append("</tbody></table></div>");
+        if (findings.size() > count) {
+            sb.append("<div class=\"card-b\"><p class=\"hint\">仅展示前 ").append(count).append(" 条，共 ")
+                    .append(findings.size()).append(" 条；前往 <a href=\"")
+                    .append(esc(link("/workbench/bid/findings", user, pid))).append("\">结论复核</a> 查看全部。</p></div>");
+        }
+        return sb.toString();
+    }
+
+    @GetMapping("/stage/evaluation")
+    public ResponseEntity<String> stageEvaluationPage(
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @RequestParam(value = "flowId", required = false) String flowId,
+            @RequestParam(value = "subject", required = false) String subject,
+            @AuthenticationPrincipal PilotUserPrincipal user, CsrfToken token, Model model) {
+        String pid;
+        try {
+            pid = requireProject(user, projectId);
+            requireInternal(user);
+        } catch (AccessDeniedException e) {
+            return forbidden(e, user, token);
+        }
+        clauses.syncAnalysis(user.tenantId(), pid);
+        List<Map<String, Object>> bidderRows = safeBidders(user.tenantId(), pid);
+        int parsedBidders = 0;
+        for (Map<String, Object> row : bidderRows) {
+            if (num(row.get("parsed")) > 0) {
+                parsedBidders++;
+            }
+        }
+        List<Map<String, Object>> flowRows = safeFlowRows(user, pid);
+        String selectedFlowId = nullToEmpty(trim(flowId));
+        if (selectedFlowId.isEmpty() && !flowRows.isEmpty()) {
+            selectedFlowId = str(flowRows.get(0).get("flowId"));
+        }
+        Map<String, Object> detail = null;
+        String detailError = null;
+        if (!selectedFlowId.isEmpty()) {
+            try {
+                detail = flows.get(user, selectedFlowId);
+            } catch (RuntimeException e) {
+                detailError = WorkbenchController.message(e);
+            }
+        }
+        String selectedSubject = nullToEmpty(trim(subject));
+        Map<String, Object> scoreResult = null;
+        String scoreError = null;
+        if (!selectedSubject.isEmpty()) {
+            try {
+                scoreResult = reviews.scoreSheet(user.tenantId(), pid, selectedSubject, 1000);
+            } catch (RuntimeException e) {
+                scoreError = WorkbenchController.message(e);
+            }
+        }
+        int awaiting = 0;
+        int completed = 0;
+        int running = 0;
+        for (Map<String, Object> row : flowRows) {
+            String st = str(row.get("status"));
+            if (BidEvalFlow.AWAITING_RUBRIC.equals(st)) {
+                awaiting++;
+            } else if (BidEvalFlow.COMPLETED.equals(st)) {
+                completed++;
+            } else if (BidEvalFlow.RUNNING.equals(st)) {
+                running++;
+            }
+        }
+        String body = """
+                <div class="page-head">
+                  <div>
+                    <h1>阶段三 · 供应商评标</h1>
+                    <p class="sub">开展供应商评分测算与五阶段 AI 评标（extract → tender → bid_parse → scoring → report）；tender 完成后人工确认评分表，评分只做证据辅助、不自动给分，最终评标报告可导出追溯。</p>
+                  </div>
+                  <div class="right"><a class="btn" href="__SELF__">刷新</a>
+                    <a class="btn secondary" href="__WORKFLOW__">评标流程</a></div>
+                </div>
+                __BANNERS__
+                __TABS__
+                __RAIL__
+                <div class="metric-grid">
+                  <div class="metric"><div class="k">已解析投标人</div><div class="v">__PARSED__</div><div class="d">可参与 AI 评标</div></div>
+                  <div class="metric"><div class="k">评标流程</div><div class="v">__FLOWS__</div><div class="d">执行中 __RUNNING__ 个</div></div>
+                  <div class="metric"><div class="k">待确认评分表</div><div class="v accent">__AWAITING__</div><div class="d">tender 完成后人工确认</div></div>
+                  <div class="metric"><div class="k">已完成</div><div class="v">__COMPLETED__</div><div class="d">已生成评标报告</div></div>
+                </div>
+                <section class="card">
+                  <div class="card-h"><h2>评分测算</h2><span class="hint">评分项满分识别 + 投标证据定位 + 人工赋分提示</span>
+                    <div class="acts"><a class="btn secondary small" href="__SCORING__">评分测算页</a></div></div>
+                  <div class="card-b">__SCORE_FORM__</div>
+                </section>
+                __SCORE_RESULT__
+                <section class="card">
+                  <div class="card-h"><h2>AI 评标流程与阶段进度</h2><span class="hint">流程模板由管理端维护；创建时快照模板配置</span>
+                    <div class="acts"><a class="btn secondary small" href="__WORKFLOW__">全部流程 / 发起评标</a></div></div>
+                  __FLOW_LIST__
+                </section>
+                __FLOW_DETAIL__
+                <section class="card">
+                  <div class="card-h"><h2>阶段三关联入口</h2><span class="hint">结论、报告与导出追溯</span></div>
+                  <div class="card-b"><div class="stage-links" style="border-top:0;padding-top:0">
+                    <a href="__SCORING__">评分测算 ›</a>
+                    <a href="__WORKFLOW__">评标流程 ›</a>
+                    <a href="__ARTIFACTS__">导出与追溯 ›</a>
+                    <a href="__STAGE2__">返回阶段二：投标响应与围串标 ›</a>
+                  </div></div>
+                </section>
+                __FLOW_SCRIPT__
+                """;
+        return WorkbenchController.html(WorkbenchController.page(
+                shell(user, token, "阶段三 · 供应商评标", body, pid),
+                WorkbenchController.values(
+                        "__SELF__", link("/workbench/bid/stage/evaluation"
+                                + (selectedFlowId.isEmpty() ? "" : "?flowId=" + enc(selectedFlowId))
+                                + (selectedSubject.isEmpty() ? "" : (selectedFlowId.isEmpty() ? "?" : "&")
+                                        + "subject=" + enc(selectedSubject)), user, pid),
+                        "__BANNERS__", WorkbenchController.banners(model),
+                        "__TABS__", tabs("stage-evaluation", user, pid),
+                        "__RAIL__", stageRail(3, user, pid),
+                        "__PARSED__", String.valueOf(parsedBidders),
+                        "__FLOWS__", String.valueOf(flowRows.size()),
+                        "__RUNNING__", String.valueOf(running),
+                        "__AWAITING__", String.valueOf(awaiting),
+                        "__COMPLETED__", String.valueOf(completed),
+                        "__SCORE_FORM__", canPrep(user)
+                                ? scoreForm(pid, bidderRows, selectedSubject, token)
+                                : "<p class=\"hint\">当前角色只读查看评分测算结果；提交人与管理员可生成评分测算。</p>",
+                        "__SCORE_RESULT__", scoreResult != null || scoreError != null
+                                ? scoringResult(scoreResult, scoreError) : "",
+                        "__FLOW_LIST__", workflowListCard(flowRows, selectedFlowId, user, pid),
+                        "__FLOW_DETAIL__", detailError != null
+                                ? "<div class=\"banner bad\">" + esc(detailError) + "</div>"
+                                : (detail != null ? workflowDetail(pid, detail, user, token) : ""),
+                        "__FLOW_SCRIPT__", detail != null
+                                ? "<script src=\"/workbench-flow.js\" defer></script>" : "",
+                        "__WORKFLOW__", link("/workbench/bid/workflow", user, pid),
+                        "__SCORING__", link("/workbench/bid/scoring", user, pid),
+                        "__ARTIFACTS__", link("/workbench/bid/artifacts", user, pid),
+                        "__STAGE2__", link("/workbench/bid/stage/bidders", user, pid))));
+    }
+
+    @GetMapping("/collusion")
+    public ResponseEntity<String> collusionPage(
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @AuthenticationPrincipal PilotUserPrincipal user, CsrfToken token, Model model) {
+        String pid;
+        try {
+            pid = requireProject(user, projectId);
+            requireInternal(user);
+        } catch (AccessDeniedException e) {
+            return forbidden(e, user, token);
+        }
+        Map<String, Object> view;
+        try {
+            view = collusion.scan(user.tenantId(), pid);
+            if (view == null) {
+                view = Map.of();
+            }
+        } catch (RuntimeException e) {
+            return WorkbenchController.html(WorkbenchController.errorPage(
+                    "围串标检查", WorkbenchController.message(e), user, token),
+                    HttpServletResponse.SC_BAD_REQUEST);
+        }
+        List<Map<String, Object>> signals = mapList(view.get("signals"));
+        List<Map<String, Object>> aiFindings = mapList(view.get("aiFindings"));
+        StringBuilder levelCards = new StringBuilder("<div class=\"metric-grid\">");
+        for (Map<String, Object> level : mapList(view.get("byLevel"))) {
+            levelCards.append(metricCard(str(level.get("label")), level.get("count"), str(level.get("level"))));
+        }
+        levelCards.append("</div>");
+        StringBuilder aiTable = new StringBuilder();
+        if (!aiFindings.isEmpty()) {
+            aiTable.append("<section class=\"card\"><div class=\"card-h\"><h2>D 类 AI 围串标结论（")
+                    .append(aiFindings.size()).append("）</h2><span class=\"hint\">来自任务看板已有 AI 结论，需人工复核</span></div>")
+                    .append("<div class=\"table-wrap\"><table><thead><tr><th>检查项</th><th>投标人</th><th>结论</th><th>严重度</th>")
+                    .append("<th>证据 / 建议</th><th>状态</th></tr></thead><tbody>");
+            for (Map<String, Object> row : aiFindings) {
+                String verdict = str(row.get("verdict"));
+                String severity = str(row.get("severity"));
+                aiTable.append("<tr><td><span class=\"tag\">").append(esc(str(row.get("checkCode"))))
+                        .append("</span></td><td>").append(esc(str(row.get("subject")))).append("</td><td><span class=\"badge ")
+                        .append(verdictClass(verdict)).append("\">").append(esc(str(row.get("verdictLabel"))))
+                        .append("</span></td><td><span class=\"badge ").append(severityBadgeClass(severity)).append("\">")
+                        .append(esc(str(row.get("severityLabel")))).append("</span></td><td style=\"white-space:normal;max-width:460px\">");
+                if (!str(row.get("evidence")).isBlank()) {
+                    aiTable.append("<div class=\"evidence\">").append(esc(str(row.get("evidence")))).append("</div>");
+                }
+                if (!str(row.get("suggestion")).isBlank()) {
+                    aiTable.append("<div class=\"muted\">").append(esc(str(row.get("suggestion")))).append("</div>");
+                }
+                aiTable.append("</td><td>").append(esc(statusLabel(str(row.get("status"))))).append("</td></tr>");
+            }
+            aiTable.append("</tbody></table></div></section>");
+        }
+        String body = """
+                <div class="page-head">
+                  <div>
+                    <h1>围串标检查</h1>
+                    <p class="sub">跨已解析投标人比对联系电话、邮箱、关键人员、文件内容指纹、文本重合与相互提及，并汇总既有 D 类 AI 结论；只输出线索与证据，不自动定性，须人工复核。</p>
+                  </div>
+                  <div class="right"><a class="btn" href="__SELF__">刷新</a>
+                    <a class="btn secondary" href="__STAGE2__">返回阶段二</a></div>
+                </div>
+                __BANNERS__
+                __TABS__
+                <div class="banner __TONE__"><b>__LABEL__</b><span>__MESSAGE__</span></div>
+                <div class="metric-grid">
+                  <div class="metric"><div class="k">投标人</div><div class="v">__BIDDERS__</div><div class="d">已解析 __PARSED__ 家</div></div>
+                  <div class="metric"><div class="k">围串标线索</div><div class="v accent">__SIGNALS__</div><div class="d">最多展示 40 条</div></div>
+                  <div class="metric"><div class="k">D 类 AI 结论</div><div class="v">__AI_FINDINGS__</div><div class="d">既有 AI 检查结果</div></div>
+                  <div class="metric"><div class="k">扫描文本块</div><div class="v">__BLOCKS__</div><div class="d">已解析投标文本层</div></div>
+                </div>
+                __LEVEL_CARDS__
+                <div class="banner info"><span>__LIMITATIONS__</span></div>
+                <section class="card">
+                  <div class="card-h"><h2>围串标线索（__SIGNALS__）</h2><span class="hint">按证据等级与严重度排序</span>
+                    <div class="acts">__RUN_FORM__</div></div>
+                  <div class="card-b">__SIGNAL_LIST__</div>
+                </section>
+                __AI_TABLE__
+                """;
+        StringBuilder runForm = new StringBuilder();
+        if (canPrecheck(user)) {
+            runForm.append("<form class=\"inline-form\" method=\"post\" action=\"/workbench/bid/stage2/run\">")
+                    .append(csrf(token)).append(hidden("projectId", pid))
+                    .append("<button class=\"btn primary small\" type=\"submit\">重新扫描（含响应核验）</button></form>");
+        }
+        return WorkbenchController.html(WorkbenchController.page(
+                shell(user, token, "围串标检查", body, pid),
+                WorkbenchController.values(
+                        "__SELF__", link("/workbench/bid/collusion", user, pid),
+                        "__BANNERS__", WorkbenchController.banners(model),
+                        "__TABS__", tabs("collusion", user, pid),
+                        "__TONE__", bannerTone(str(view.get("tone")), "info"),
+                        "__LABEL__", esc(str(view.get("stateLabel")).isBlank() ? "待检查" : str(view.get("stateLabel"))),
+                        "__MESSAGE__", esc(str(view.get("stateMessage"))),
+                        "__BIDDERS__", String.valueOf(num(view.get("bidderCount"))),
+                        "__PARSED__", String.valueOf(num(view.get("parsedBidders"))),
+                        "__SIGNALS__", String.valueOf(num(view.get("signalCount"))),
+                        "__AI_FINDINGS__", String.valueOf(num(view.get("aiFindingCount"))),
+                        "__BLOCKS__", String.valueOf(num(view.get("scannedBlocks"))),
+                        "__LEVEL_CARDS__", levelCards.toString(),
+                        "__LIMITATIONS__", esc(str(view.get("limitations"))),
+                        "__RUN_FORM__", runForm.toString(),
+                        "__SIGNAL_LIST__", stageSignalList(signals, 0),
+                        "__AI_TABLE__", aiTable.toString(),
+                        "__STAGE2__", link("/workbench/bid/stage/bidders", user, pid))));
+    }
+
+    @PostMapping("/stage2/run")
+    public String runStage2(
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        String pid = fallbackProject(user, projectId);
+        try {
+            pid = requireProject(user, projectId);
+            requireInternal(user);
+            requirePrecheck(user);
+            clauses.syncAnalysis(user.tenantId(), pid);
+            List<Map<String, Object>> bidderRows = safeBidders(user.tenantId(), pid);
+            if (bidderRows.isEmpty()) {
+                throw new IllegalArgumentException("项目里还没有带投标人全称的投标文件/报价清单，请先在项目文件登记并解析");
+            }
+            int runCount = 0;
+            int clausesChecked = 0;
+            int documentIssues = 0;
+            List<String> failed = new ArrayList<>();
+            for (Map<String, Object> row : bidderRows) {
+                String subject = str(row.get("subject")).strip();
+                if (subject.isEmpty()) {
+                    continue;
+                }
+                try {
+                    Map<String, Object> result = precheck.run(user.tenantId(), pid, subject, null, false);
+                    runCount++;
+                    clausesChecked += num(result.get("clausesChecked"));
+                    documentIssues += num(result.get("documentIssues"));
+                } catch (RuntimeException e) {
+                    failed.add(subject);
+                }
+            }
+            Map<String, Object> scan;
+            try {
+                scan = collusion.scan(user.tenantId(), pid);
+            } catch (RuntimeException e) {
+                scan = Map.of("signalCount", 0, "stateLabel", "扫描失败");
+            }
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("projectId", pid);
+            detail.put("bidders", String.valueOf(bidderRows.size()));
+            detail.put("checked", String.valueOf(runCount));
+            detail.put("failed", String.valueOf(failed.size()));
+            detail.put("clausesChecked", String.valueOf(clausesChecked));
+            detail.put("documentIssues", String.valueOf(documentIssues));
+            detail.put("collusionSignals", String.valueOf(num(scan.get("signalCount"))));
+            detail.put("collusionState", str(scan.get("state")));
+            audit(user, "BID_STAGE2_ANALYZE", pid, detail);
+            String notice = "阶段二 AI 核验完成：已核验 " + runCount + " 家投标人（条款 " + clausesChecked
+                    + " 条 · 文件问题 " + documentIssues + " 条），围串标线索 "
+                    + num(scan.get("signalCount")) + " 条";
+            if (!failed.isEmpty()) {
+                notice += "；" + failed.size() + " 家核验失败：" + String.join("、", failed);
+            }
+            redirect.addFlashAttribute("notice", notice);
+        } catch (Exception e) {
+            redirect.addFlashAttribute("error", WorkbenchController.message(e));
+        }
+        return "redirect:" + redirectPath("/workbench/bid/stage/bidders", user, pid);
     }
 
     @GetMapping("/documents")
@@ -204,11 +834,19 @@ public class BidWorkbenchController {
         String subjectFilter = trim(subject);
         List<BidDocumentView> rows = documents.list(user.tenantId(), pid, kindFilter, subjectFilter, LIST_LIMIT);
         boolean canPrep = canDocPrep(user);
+        Map<String, Map<String, Object>> analyses;
+        try {
+            analyses = documentTasks.latestByDocument(user.tenantId(), pid,
+                    rows.stream().map(BidDocumentView::documentId).toList());
+        } catch (RuntimeException e) {
+            analyses = Map.of();
+        }
+        clauses.syncAnalysis(user.tenantId(), pid);
         String body = """
                 <div class="page-head">
                   <div>
                     <h1>项目文件</h1>
-                    <p class="sub">上传并解析招标/补遗/澄清/投标/报价文件；投标与报价文件必须填写投标人全称。</p>
+                    <p class="sub">上传并解析招标/补遗/澄清/投标/报价文件；投标与报价文件必须填写投标人全称。解析完成后可在任务看板创建 AI 分析，结果将回显在文件行。</p>
                   </div>
                   <div class="right"><a class="btn" href="__SELF__">刷新</a></div>
                 </div>
@@ -219,13 +857,13 @@ public class BidWorkbenchController {
                   <div class="card-h"><h2>文件清单</h2><span class="hint">共 __TOTAL__ 份</span></div>
                   <div class="card-b">__FILTERS__</div>
                   <div class="table-wrap">
-                    <table><thead><tr><th>文件</th><th>类型 / 投标人</th><th>状态</th><th>操作</th></tr></thead>
+                    <table><thead><tr><th>文件</th><th>类型 / 投标人</th><th>状态</th><th>AI 分析</th><th>操作</th></tr></thead>
                     <tbody>__ROWS__</tbody></table>
                   </div>
                 </section>
                 """;
         return WorkbenchController.html(WorkbenchController.page(
-                WorkbenchController.shell(user, token, "bid", "项目文件", body),
+                shell(user, token, "项目文件", body, pid),
                 WorkbenchController.values(
                         "__SELF__", link("/workbench/bid/documents", user, pid),
                         "__BANNERS__", WorkbenchController.banners(model),
@@ -233,7 +871,7 @@ public class BidWorkbenchController {
                         "__UPLOAD_CARD__", canPrep ? uploadCard(pid, token) : "",
                         "__TOTAL__", String.valueOf(rows.size()),
                         "__FILTERS__", documentFilters(pid, kindFilter, subjectFilter),
-                        "__ROWS__", documentRows(rows, canPrep, user, token, pid))));
+                        "__ROWS__", documentRows(rows, canPrep, user, token, pid, analyses, true))));
     }
 
     @GetMapping("/clauses")
@@ -254,6 +892,7 @@ public class BidWorkbenchController {
         String categoryFilter = trim(category);
         String themeFilter = trim(theme);
         boolean enabledOnly = includeDisabled == null;
+        clauses.syncAnalysis(user.tenantId(), pid);
         List<Map<String, Object>> rows = clauses.list(user.tenantId(), pid, categoryFilter, themeFilter,
                 docId, enabledOnly, LIST_LIMIT, 0).get("clauses") instanceof List<?> list
                         ? castList(list)
@@ -264,7 +903,7 @@ public class BidWorkbenchController {
                 <div class="page-head">
                   <div>
                     <h1>条款归口</h1>
-                    <p class="sub">十类要求归口结果，人工确认后 method 标记为 manual，重跑归口不会覆盖人工选择。</p>
+                    <p class="sub">十类要求归口结果，人工确认后 method 标记为 manual，重跑归口不会覆盖人工选择；任务看板 AI 分析完成后，其结果会自动融合为条款。</p>
                   </div>
                   <div class="right"><a class="btn" href="__SELF__">刷新</a></div>
                 </div>
@@ -281,7 +920,7 @@ public class BidWorkbenchController {
                 </section>
                 """;
         return WorkbenchController.html(WorkbenchController.page(
-                WorkbenchController.shell(user, token, "bid", "条款归口", body),
+                shell(user, token, "条款归口", body, pid),
                 WorkbenchController.values(
                         "__SELF__", link("/workbench/bid/clauses", user, pid),
                         "__MATRIX__", link("/workbench/bid/matrix", user, pid),
@@ -304,6 +943,7 @@ public class BidWorkbenchController {
         } catch (AccessDeniedException e) {
             return forbidden(e, user, token);
         }
+        clauses.syncAnalysis(user.tenantId(), pid);
         Map<String, Object> matrix = clauses.indexMatrix(user.tenantId(), pid, true);
         List<BidDocumentView> docs = documents.list(user.tenantId(), pid, null, null, LIST_LIMIT);
         boolean canPrep = canDocPrep(user);
@@ -311,7 +951,7 @@ public class BidWorkbenchController {
                 <div class="page-head">
                   <div>
                     <h1>条款分布矩阵</h1>
-                    <p class="sub">内容主题 × 归口类别的条款分布统计，仅统计启用招标条款；不是投标响应矩阵（响应矩阵见「事前审核」）。人工已确认主题的条款在重跑索引时保留。</p>
+                    <p class="sub">内容主题 × 归口类别的条款分布统计，仅统计启用招标条款；不是投标响应矩阵（响应矩阵见「事前审核」）。人工已确认主题的条款在重跑索引时保留，AI 分析结果会自动融合并带主题。</p>
                   </div>
                   <div class="right"><a class="btn" href="__SELF__">刷新</a></div>
                 </div>
@@ -327,7 +967,7 @@ public class BidWorkbenchController {
                 </section>
                 """;
         return WorkbenchController.html(WorkbenchController.page(
-                WorkbenchController.shell(user, token, "bid", "条款分布", body),
+                shell(user, token, "条款分布", body, pid),
                 WorkbenchController.values(
                         "__SELF__", link("/workbench/bid/matrix", user, pid),
                         "__BANNERS__", WorkbenchController.banners(model),
@@ -335,6 +975,99 @@ public class BidWorkbenchController {
                         "__TOTAL__", String.valueOf(num(matrix.get("grandTotal"))),
                         "__INDEX_FORM__", canPrep ? indexForm(pid, docs, documentId, token) : "",
                         "__MATRIX__", matrixTable(matrix))));
+    }
+
+    @GetMapping("/tender-check")
+    public ResponseEntity<String> tenderCheckPage(
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @RequestParam(value = "documentId", required = false) String documentId,
+            @AuthenticationPrincipal PilotUserPrincipal user, CsrfToken token, Model model) {
+        String pid;
+        try {
+            pid = requireProject(user, projectId);
+            requireInternal(user);
+        } catch (AccessDeniedException e) {
+            return forbidden(e, user, token);
+        }
+        Map<String, Object> view;
+        try {
+            view = tenderCheck.view(user.tenantId(), pid, documentId);
+        } catch (RuntimeException e) {
+            return WorkbenchController.html(WorkbenchController.errorPage(
+                    "发布前检查", WorkbenchController.message(e), user, token),
+                    HttpServletResponse.SC_BAD_REQUEST);
+        }
+        Map<String, Object> checklist = view.get("checklist") instanceof Map<?, ?> cm ? map(cm) : null;
+        Map<String, Object> doc = view.get("selectedDocument") instanceof Map<?, ?> dm ? map(dm) : null;
+        String selectedDocId = doc == null ? "" : str(doc.get("documentId"));
+        String state = str(view.get("state"));
+        boolean running = "RUNNING".equals(state);
+        boolean canRunCheck = canPrep(user);
+        String checklistHint = checklist == null ? "未启用标注清单"
+                : "清单：" + str(checklist.get("profileName")) + " · v" + str(checklist.get("version"))
+                + " · 共 " + str(checklist.get("itemCount")) + " 条 · "
+                + str(checklist.get("matchedByLabel"));
+        String body = """
+                <div class="page-head">
+                  <div>
+                    <h1>招标文件发布前合规检查</h1>
+                    <p class="sub">按启用的企业标注清单，先识别招标类型等关键信息并匹配相关清单项，只对相关项逐条审核合规性；不相关项不参与判定。同时独立校验商务分/技术分等分值合计、前后表述矛盾、日期金额与程序评审等一般逻辑问题。AI 结论需业务/合规人员复核后发布。</p>
+                  </div>
+                  <div class="right"><a class="btn" href="__SELF__">刷新</a></div>
+                </div>
+                __BANNERS__
+                __TABS__
+                <section class="card">
+                  <div class="card-h"><h2>检查对象与标注清单</h2><span class="hint">__CHECKLIST_HINT__</span></div>
+                  <div class="card-b">
+                    __DOC_SELECT__
+                    __RUN_FORM__
+                  </div>
+                </section>
+                __STATUS__
+                __REPORT__
+                """;
+        return WorkbenchController.html(WorkbenchController.page(
+                shell(user, token, "发布前检查", body, pid),
+                WorkbenchController.values(
+                        "__HEAD__", running ? "<meta http-equiv=\"refresh\" content=\"5\">" : "",
+                        "__SELF__", link("/workbench/bid/tender-check"
+                                + (selectedDocId.isEmpty() ? "" : "?documentId=" + enc(selectedDocId)), user, pid),
+                        "__BANNERS__", WorkbenchController.banners(model),
+                        "__TABS__", tabs("tender-check", user, pid),
+                        "__CHECKLIST_HINT__", esc(checklistHint),
+                        "__DOC_SELECT__", tenderCheckDocForm(pid, mapList(view.get("documents")),
+                                selectedDocId, token),
+                        "__RUN_FORM__", tenderCheckRunForm(pid, doc, checklist, state, canRunCheck, token),
+                        "__STATUS__", tenderCheckStatus(view, user, pid),
+                        "__REPORT__", "READY".equals(state) ? tenderCheckReport(view) : "")));
+    }
+
+    @PostMapping("/tender-check/run")
+    public String runTenderCheck(
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @RequestParam("documentId") String documentId,
+            @AuthenticationPrincipal PilotUserPrincipal user, RedirectAttributes redirect) {
+        String pid = fallbackProject(user, projectId);
+        String docId = nullToEmpty(trim(documentId));
+        try {
+            pid = requireProject(user, projectId);
+            requireInternal(user);
+            requirePrep(user);
+            Map<String, Object> result = tenderCheck.start(user.tenantId(), pid, docId, user);
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("projectId", pid);
+            detail.put("documentId", docId);
+            detail.put("taskId", String.valueOf(result.get("taskId")));
+            detail.put("checklistProfileId", String.valueOf(result.get("profileId")));
+            detail.put("checklistVersion", String.valueOf(result.get("version")));
+            audit(user, "BID_TENDER_CHECK_RUN", docId, detail);
+            redirect.addFlashAttribute("notice", "已发起招标文件发布前合规检查：" + result.get("taskId"));
+        } catch (Exception e) {
+            redirect.addFlashAttribute("error", WorkbenchController.message(e));
+        }
+        String path = "/workbench/bid/tender-check" + (docId.isEmpty() ? "" : "?documentId=" + enc(docId));
+        return "redirect:" + redirectPath(path, user, pid);
     }
 
     @GetMapping("/precheck")
@@ -349,20 +1082,30 @@ public class BidWorkbenchController {
         } catch (AccessDeniedException e) {
             return forbidden(e, user, token);
         }
+        clauses.syncAnalysis(user.tenantId(), pid);
         String selected = nullToEmpty(trim(subject));
         String categoryFilter = trim(category);
+        Map<String, Object> bidderInfo = reviews.bidderList(user.tenantId(), pid);
+        List<Map<String, Object>> bidders = bidderInfo.get("bidders") instanceof List<?> list
+                ? castList(list) : List.of();
         Map<String, Object> matrix = null;
         String computeError = null;
+        if (selected.isEmpty() && !bidders.isEmpty()) {
+            selected = nullToEmpty(trim(str(bidders.get(0).get("subject"))));
+        }
         if (!selected.isEmpty()) {
             try {
                 matrix = precheck.matrix(user.tenantId(), pid, selected, 1000);
             } catch (Exception e) {
                 computeError = WorkbenchController.message(e);
             }
+        } else {
+            try {
+                matrix = precheck.baselineMatrix(user.tenantId(), pid, 1000);
+            } catch (Exception e) {
+                computeError = WorkbenchController.message(e);
+            }
         }
-        Map<String, Object> bidderInfo = reviews.bidderList(user.tenantId(), pid);
-        List<Map<String, Object>> bidders = bidderInfo.get("bidders") instanceof List<?> list
-                ? castList(list) : List.of();
         boolean canRun = canPrecheck(user);
         boolean canReviewPrecheck = canPrecheckReview(user);
         String selfPath = link("/workbench/bid/precheck"
@@ -375,7 +1118,16 @@ public class BidWorkbenchController {
         if (computeError != null) {
             summary = "<div class=\"banner bad\">" + esc(computeError) + "</div>";
         } else if (matrix != null) {
-            summary = precheckSummary(matrix);
+            Object clausesTotal = matrix.get("clausesTotal");
+            if (clausesTotal == null && matrix.get("summary") instanceof Map<?, ?> ms) {
+                clausesTotal = ms.get("clausesTotal");
+            }
+            String baselineNotice = selected.isEmpty()
+                    ? "<div class=\"banner info\"><span>已识别启用招标条款 "
+                    + esc(str(clausesTotal)) + " 条；当前尚未登记投标人的投标文件/报价清单，"
+                    + "下方仅展示条款底账（均为待检查）。上传并解析投标文件后即可选择投标人运行事前审核。</span></div>"
+                    : "";
+            summary = baselineNotice + precheckSummary(matrix);
         } else {
             summary = "<div class=\"banner info\"><span>选择投标人并运行事前审核后，这里显示严重度汇总、投标响应矩阵与修改建议。</span></div>";
         }
@@ -398,7 +1150,7 @@ public class BidWorkbenchController {
                 __DOC_ISSUES__
                 """;
         return WorkbenchController.html(WorkbenchController.page(
-                WorkbenchController.shell(user, token, "bid", "事前审核", body),
+                shell(user, token, "事前审核", body, pid),
                 WorkbenchController.values(
                         "__SELF__", selfPath,
                         "__REPORT_LINK__", reportLink,
@@ -426,6 +1178,7 @@ public class BidWorkbenchController {
         try {
             pid = requireProject(user, projectId);
             requirePrecheck(user);
+            clauses.syncAnalysis(user.tenantId(), pid);
             Map<String, Object> result = precheck.run(user.tenantId(), pid, clean, trim(category),
                     "1".equals(keepReviewed));
             Map<String, Object> detail = new LinkedHashMap<>();
@@ -489,6 +1242,7 @@ public class BidWorkbenchController {
             if (clean == null) {
                 throw new IllegalArgumentException("必须指定投标人（subject）才能生成事前审核报告");
             }
+            clauses.syncAnalysis(user.tenantId(), pid);
             Map<String, Object> report = precheck.report(user.tenantId(), pid, clean, 1000);
             return ResponseEntity.ok()
                     .contentType(MediaType.parseMediaType("text/html;charset=UTF-8"))
@@ -703,7 +1457,7 @@ public class BidWorkbenchController {
                 </section>
                 """;
         return WorkbenchController.html(WorkbenchController.page(
-                WorkbenchController.shell(user, token, "bid", "标书撰写", body),
+                shell(user, token, "标书撰写", body, pid),
                 WorkbenchController.values(
                         "__SELF__", selfPath,
                         "__REPORT_LINK__", reportLink,
@@ -1395,7 +2149,7 @@ public class BidWorkbenchController {
             boolean canWrite, CsrfToken token) {
         List<Map<String, Object>> facts = mapList(view.get("facts"));
         StringBuilder sb = new StringBuilder("<section class=\"card\"><div class=\"card-h\"><h2>事实确认</h2>")
-                .append("<span class=\"hint\">生成章节前，待确认事实必须全部确认或忽略；已确认事实用于约束模型不得编造企业信息</span></div>")
+                .append("<span class=\"hint\">生成章节前，待确认事实必须全部确认或忽略；已确认事实用于约束模型不得编造企业信息，AI 分析提取内容会以待确认事实进入本区</span></div>")
                 .append("<div class=\"card-b\">");
         if (facts.isEmpty()) {
             sb.append("<p class=\"empty\">暂无事实底稿。</p>");
@@ -1705,7 +2459,7 @@ public class BidWorkbenchController {
                 </section>
                 """;
         return WorkbenchController.html(WorkbenchController.page(
-                WorkbenchController.shell(user, token, "bid", "五档结论复核", body),
+                shell(user, token, "五档结论复核", body, pid),
                 WorkbenchController.values(
                         "__SELF__", link("/workbench/bid/findings", user, pid),
                         "__BANNERS__", WorkbenchController.banners(model),
@@ -1762,7 +2516,7 @@ public class BidWorkbenchController {
                 __RESULT__
                 """;
         return WorkbenchController.html(WorkbenchController.page(
-                WorkbenchController.shell(user, token, "bid", "评分测算", body),
+                shell(user, token, "评分测算", body, pid),
                 WorkbenchController.values(
                         "__SELF__", link("/workbench/bid/scoring", user, pid),
                         "__BANNERS__", WorkbenchController.banners(model),
@@ -1846,7 +2600,7 @@ public class BidWorkbenchController {
                 </section>
                 """;
         return WorkbenchController.html(WorkbenchController.page(
-                WorkbenchController.shell(user, token, "bid", "导出与追溯", body),
+                shell(user, token, "导出与追溯", body, pid),
                 WorkbenchController.values(
                         "__SELF__", link("/workbench/bid/artifacts", user, pid),
                         "__AUDIT_LINK__", "ADMIN".equals(user.role())
@@ -2156,8 +2910,15 @@ public class BidWorkbenchController {
 
     private static String documentRows(List<BidDocumentView> rows, boolean actions,
             PilotUserPrincipal user, CsrfToken token, String pid) {
+        return documentRows(rows, actions, user, token, pid, Map.of(), false);
+    }
+
+    private static String documentRows(List<BidDocumentView> rows, boolean actions,
+            PilotUserPrincipal user, CsrfToken token, String pid,
+            Map<String, Map<String, Object>> analyses, boolean showAnalysis) {
         if (rows.isEmpty()) {
-            return "<tr><td colspan=\"" + (actions ? 4 : 3) + "\" class=\"empty\">暂无文件。可在上方上传，或从任务看板提交招标文件后在此登记。</td></tr>";
+            int cols = (actions ? 4 : 3) + (showAnalysis ? 1 : 0);
+            return "<tr><td colspan=\"" + cols + "\" class=\"empty\">暂无文件。可在上方上传并解析，解析完成后在任务看板创建 AI 分析。</td></tr>";
         }
         StringBuilder sb = new StringBuilder();
         for (BidDocumentView doc : rows) {
@@ -2169,6 +2930,11 @@ public class BidWorkbenchController {
                     .append(doc.subject() == null ? "" : "<div class=\"muted\">"
                             + WorkbenchController.esc(doc.subject()) + "</div>")
                     .append("</td><td>").append(documentStatus(doc.status(), doc.parseStatus())).append("</td>");
+            if (showAnalysis) {
+                sb.append("<td style=\"white-space:normal;min-width:300px;max-width:560px\">")
+                        .append(analysisCell(doc, analyses.get(doc.documentId()), actions))
+                        .append("</td>");
+            }
             sb.append("<td>");
             if (actions) {
                 sb.append(registerForm(doc, token, pid));
@@ -2184,6 +2950,104 @@ public class BidWorkbenchController {
             sb.append("</td></tr>");
         }
         return sb.toString();
+    }
+
+    private static String analysisCell(BidDocumentView doc, Map<String, Object> analysis, boolean canAnalyze) {
+        boolean eligible = analysisEligible(doc);
+        StringBuilder sb = new StringBuilder("<div class=\"doc-ai\">");
+        if (analysis == null) {
+            sb.append("<span class=\"badge muted\">未分析</span>");
+            if (canAnalyze && eligible) {
+                sb.append("<div style=\"margin-top:6px\"><a class=\"btn secondary small\" href=\"")
+                        .append(analysisTaskLink(doc.documentId())).append("\">发起 AI 分析</a></div>");
+            }
+            sb.append("</div>");
+            return sb.toString();
+        }
+        String taskId = str(analysis.get("taskId"));
+        String state = str(analysis.get("state"));
+        sb.append("<span class=\"badge ").append(analysisStateClass(state)).append("\">")
+                .append(WorkbenchController.esc(analysisStateLabel(state))).append("</span>");
+        String summary = analysisSummary(analysis.get("result"));
+        if (!summary.isEmpty()) {
+            sb.append("<div class=\"evidence\" style=\"margin-top:6px\">")
+                    .append(WorkbenchController.esc(cut(summary, 160))).append("</div>");
+        }
+        if (!taskId.isEmpty()) {
+            sb.append("<div style=\"margin-top:6px\"><a class=\"btn secondary small\" href=\"/workbench/tasks/")
+                    .append(enc(taskId)).append("\">查看任务</a>");
+            if (canAnalyze && eligible) {
+                sb.append(" <a class=\"btn secondary small\" href=\"")
+                        .append(analysisTaskLink(doc.documentId())).append("\">再次分析</a>");
+            }
+            sb.append("</div>");
+        }
+        Object result = analysis.get("result");
+        if (result != null) {
+            sb.append("<details style=\"margin-top:8px\"><summary>查看 AI 分析结果</summary>")
+                    .append("<div class=\"doc-ai-result\" style=\"margin-top:8px;overflow-x:auto\">")
+                    .append(WorkbenchController.renderResultHtml(result)).append("</div></details>");
+        } else {
+            sb.append("<div class=\"muted\" style=\"margin-top:6px\">")
+                    .append(WorkbenchController.esc(analysisStateHint(state, str(analysis.get("errorCode")))))
+                    .append("</div>");
+        }
+        sb.append("</div>");
+        return sb.toString();
+    }
+
+    private static boolean analysisEligible(BidDocumentView doc) {
+        return "READY".equals(doc.status()) && "PARSED".equals(doc.parseStatus())
+                && (doc.filename() == null || !doc.filename().toLowerCase().endsWith(".xlsx"));
+    }
+
+    private static String analysisTaskLink(String documentId) {
+        return WorkbenchController.esc("/workbench/tasks?documentId=" + enc(documentId));
+    }
+
+    private static String analysisStateClass(String state) {
+        return switch (state == null ? "" : state) {
+            case "COMPLETED" -> "ok";
+            case "FAILED", "TIMEOUT", "CANCELLED" -> "bad";
+            case "WAITING_APPROVAL" -> "warn";
+            case "RUNNING", "QUEUED", "AUTHORIZED", "CREATED" -> "run";
+            default -> "muted";
+        };
+    }
+
+    private static String analysisStateLabel(String state) {
+        return switch (state == null ? "" : state) {
+            case "CREATED", "AUTHORIZED", "QUEUED" -> "排队中";
+            case "RUNNING" -> "分析中";
+            case "WAITING_APPROVAL" -> "待审批";
+            case "COMPLETED" -> "已完成";
+            case "FAILED" -> "分析失败";
+            case "CANCELLED" -> "已取消";
+            case "TIMEOUT" -> "已超时";
+            default -> state == null || state.isBlank() ? "未知状态" : state;
+        };
+    }
+
+    private static String analysisStateHint(String state, String errorCode) {
+        if ("WAITING_APPROVAL".equals(state)) {
+            return "结果待审批通过后写入，请进入任务详情处理审批。";
+        }
+        if ("FAILED".equals(state) || "TIMEOUT".equals(state) || "CANCELLED".equals(state)) {
+            String suffix = errorCode == null || errorCode.isBlank() ? "" : "（" + errorCode + "）";
+            return analysisStateLabel(state) + suffix + "，可重新发起分析。";
+        }
+        return "分析进行中，完成后刷新本页查看结果。";
+    }
+
+    private static String analysisSummary(Object result) {
+        if (!(result instanceof Map<?, ?> map)) {
+            return "";
+        }
+        String summary = str(map.get("summary")).trim();
+        if (summary.isEmpty() && map.get("data") instanceof Map<?, ?> data) {
+            summary = str(data.get("summary")).trim();
+        }
+        return summary;
     }
 
     private static String registerForm(BidDocumentView doc, CsrfToken token, String pid) {
@@ -2256,7 +3120,8 @@ public class BidWorkbenchController {
 
     private static String clauseRows(List<Map<String, Object>> rows, boolean canEdit, CsrfToken token, String pid) {
         if (rows.isEmpty()) {
-            return "<tr><td colspan=\"" + (canEdit ? 4 : 3) + "\" class=\"empty\">暂无条款。请先在项目文件页完成解析与归口。</td></tr>";
+            return "<tr><td colspan=\"" + (canEdit ? 4 : 3)
+                    + "\" class=\"empty\">暂无条款。请先在项目文件页完成解析与归口，或在任务看板运行 AI 分析后继续使用本页。</td></tr>";
         }
         StringBuilder sb = new StringBuilder();
         for (Map<String, Object> row : rows) {
@@ -2276,7 +3141,8 @@ public class BidWorkbenchController {
                             : "<span class=\"badge muted\">已停用</span>")
                     .append("</td><td><div class=\"muted\">")
                     .append(WorkbenchController.esc(str(row.get("locator"))))
-                    .append("</div><span class=\"tag\">").append(WorkbenchController.esc(str(row.get("method"))))
+                    .append("</div><span class=\"tag\">")
+                    .append(WorkbenchController.esc(clauseMethodLabel(str(row.get("method")))))
                     .append("</span></td>");
             if (canEdit) {
                 sb.append("<td>").append(clauseUpdateForm(clauseId, category, theme,
@@ -2285,6 +3151,16 @@ public class BidWorkbenchController {
             sb.append("</tr>");
         }
         return sb.toString();
+    }
+
+    private static String clauseMethodLabel(String method) {
+        return switch (method == null ? "" : method) {
+            case "ai_analysis" -> "AI分析";
+            case "llm_assist" -> "规则+模型";
+            case "rule" -> "规则";
+            case "manual" -> "人工";
+            default -> method == null ? "" : method;
+        };
     }
 
     private static String clauseUpdateForm(String clauseId, String category, String theme,
@@ -2468,6 +3344,369 @@ public class BidWorkbenchController {
                 + "<p class=\"hint\">前提：招标文件已完成条款归口且条款启用；投标文件已解析出文本层。"
                 + "A05 按归口类别映射严重度（废标红线→废标阻断，资格/硬性→高风险，格式/编制/评分→一般，技术等→优化），"
                 + "未解析文件生成 P01 文件可用性问题。</p>";
+    }
+
+    private static String tenderCheckDocForm(String pid, List<Map<String, Object>> docs,
+            String selectedId, CsrfToken token) {
+        StringBuilder sb = new StringBuilder("<form class=\"form-row\" method=\"get\" action=\"/workbench/bid/tender-check\">")
+                .append(hidden("projectId", pid))
+                .append("<label>招标文件</label><select name=\"documentId\" aria-label=\"招标文件\">");
+        if (docs.isEmpty()) {
+            sb.append("<option value=\"\">暂无招标文件</option>");
+        }
+        for (Map<String, Object> doc : docs) {
+            String id = str(doc.get("documentId"));
+            sb.append("<option value=\"").append(esc(id)).append("\"")
+                    .append(id.equals(selectedId) ? " selected" : "").append(">")
+                    .append(esc(str(doc.get("filename"))))
+                    .append(" · ").append(esc(str(doc.get("parseStatus"))));
+            if (Boolean.TRUE.equals(doc.get("checked"))) {
+                sb.append(" · 已按当前清单检查");
+            } else if (!str(doc.get("taskState")).isBlank()) {
+                sb.append(" · 最近任务").append(esc(str(doc.get("taskState"))));
+            }
+            sb.append("</option>");
+        }
+        sb.append("</select><button class=\"btn secondary\" type=\"submit\">切换文件</button></form>");
+        return sb.toString();
+    }
+
+    private static String tenderCheckRunForm(String pid, Map<String, Object> doc,
+            Map<String, Object> checklist, String state, boolean canRunCheck, CsrfToken token) {
+        if (doc == null) {
+            return "";
+        }
+        String docId = str(doc.get("documentId"));
+        if (checklist == null) {
+            return "<p class=\"hint\">当前未启用标注清单，请先到 <a href=\"/checklists\" target=\"_blank\" rel=\"noopener\">标注清单</a> 发布并启用清单。</p>";
+        }
+        if (!"PARSED".equalsIgnoreCase(str(doc.get("parseStatus")))) {
+            return "<p class=\"hint\">招标文件尚未解析完成，请先到「项目文件」完成解析。</p>";
+        }
+        if ("RUNNING".equals(state)) {
+            return "<p class=\"hint\">检查任务正在执行，页面每 5 秒自动刷新；完成后展示合规结论，超时会显示未完成状态并允许重新检查。</p>";
+        }
+        if (!canRunCheck) {
+            return "<p class=\"hint\">当前角色仅可查看检查结果；提交人、管理员可发起检查。</p>";
+        }
+        String label = "NEED_RUN".equals(state) ? "开始发布前检查" : "按当前清单重新检查";
+        return "<form class=\"form-row\" method=\"post\" action=\"/workbench/bid/tender-check/run\">"
+                + csrf(token) + hidden("projectId", pid) + hidden("documentId", docId)
+                + "<button class=\"btn\" type=\"submit\">" + label + "</button>"
+                + "<span class=\"hint\">将创建 AI 分析任务，按当前标注清单逐条判定，并校验分值合计、前后表述一致性等一般逻辑后回写结果。</span></form>";
+    }
+
+    private static String tenderCheckStatus(Map<String, Object> view, PilotUserPrincipal user, String pid) {
+        String state = str(view.get("state"));
+        String label = str(view.get("stateLabel"));
+        String message = str(view.get("stateMessage"));
+        Map<String, Object> conclusion = map(view.get("conclusion"));
+        Map<String, Object> task = view.get("task") instanceof Map<?, ?> tm ? map(tm) : null;
+        Map<String, Object> summary = view.get("summary") instanceof Map<?, ?> sm ? map(sm) : null;
+        String tone = conclusion.isEmpty()
+                ? switch (state) {
+                    case "NO_CHECKLIST", "NO_DOCUMENT", "DOCUMENT_NOT_PARSED", "FAILED" -> "bad";
+                    case "RUNNING" -> "info";
+                    default -> "warn";
+                }
+                : str(conclusion.get("tone"));
+        StringBuilder sb = new StringBuilder("<section class=\"card\"><div class=\"card-h\">")
+                .append("<h2>检查结论</h2><span class=\"hint\">")
+                .append("READY".equals(state) ? "AI 按标注清单逐条判定及全文一般逻辑校验结论" : esc(state))
+                .append("</span></div><div class=\"card-b\">");
+        sb.append("<div class=\"banner ").append(tone).append("\"><b>")
+                .append(esc(label)).append("</b><span>").append(esc(message)).append("</span></div>");
+        if (task != null && !str(task.get("taskId")).isBlank()) {
+            sb.append("<p class=\"hint\">最近检查任务：<a href=\"")
+                    .append(esc(link("/workbench/tasks/" + str(task.get("taskId")), user, pid)))
+                    .append("\" target=\"_blank\" rel=\"noopener\">")
+                    .append(esc(str(task.get("taskId")))).append("</a>");
+            if (!str(task.get("stateLabel")).isBlank()) {
+                sb.append(" · ").append(esc(str(task.get("stateLabel"))));
+            }
+            if (!str(task.get("errorCode")).isBlank()) {
+                sb.append(" · ").append(esc(str(task.get("errorCode"))));
+            }
+            sb.append("</p>");
+        }
+        if (summary != null) {
+            List<Map<String, Object>> logicList = mapList(view.get("logicIssues"));
+            int logicTotal = num(summary.get("logicTotal"));
+            int logicSevere = num(summary.get("logicBlocker")) + num(summary.get("logicHigh"));
+            if (logicTotal == 0 && !logicList.isEmpty()) {
+                logicTotal = logicList.size();
+                for (Map<String, Object> row : logicList) {
+                    if (num(row.get("severityRank")) >= 3) {
+                        logicSevere++;
+                    }
+                }
+            }
+            sb.append("<div class=\"metric-grid\">")
+                    .append(metricCard("清单条目", summary.get("total"),
+                            "未发现 " + str(summary.get("compliant")) + " · 不适用 " + str(summary.get("notApplicable"))))
+                    .append(metricCard("违规 / 风险", summary.get("violations"), "判定为存在的禁止或风险情形"))
+                    .append(metricCard("一般逻辑问题", logicTotal, "致命 / 严重 " + logicSevere + " 项"))
+                    .append(metricCard("待人工复核", summary.get("unjudged"), "模型未判定条目"))
+                    .append("</div><div class=\"metric-grid\">");
+            for (Map<String, Object> row : mapList(summary.get("bySeverity"))) {
+                sb.append(metricCard(str(row.get("label")), row.get("count"), "违规项风险等级"));
+            }
+            sb.append("</div>");
+            if (logicTotal > 0) {
+                sb.append("<p class=\"hint\">一般逻辑问题：致命 ").append(num(summary.get("logicBlocker")))
+                        .append(" / 严重 ").append(num(summary.get("logicHigh")))
+                        .append(" / 一般 ").append(num(summary.get("logicMedium")))
+                        .append(" / 建议 ").append(num(summary.get("logicLow")))
+                        .append("，已纳入发布前检查结论。</p>");
+            }
+        }
+        return sb.append("</div></section>").toString();
+    }
+
+    private static String tenderCheckReport(Map<String, Object> view) {
+        Map<String, Object> summary = map(view.get("summary"));
+        Map<String, Object> tenderProfile = map(view.get("tenderProfile"));
+        List<Map<String, Object>> skippedItems = mapList(view.get("skippedItems"));
+        List<Map<String, Object>> violations = mapList(view.get("violations"));
+        List<Map<String, Object>> unjudged = mapList(view.get("unjudged"));
+        List<Map<String, Object>> compliant = mapList(view.get("compliant"));
+        List<Map<String, Object>> notApplicable = mapList(view.get("notApplicable"));
+        List<Map<String, Object>> logicIssues = mapList(view.get("logicIssues"));
+        Map<String, Object> logicSummary = map(view.get("logicSummary"));
+        List<Map<String, Object>> byCategory = mapList(view.get("byCategory"));
+        StringBuilder sb = new StringBuilder();
+        if (!tenderProfile.isEmpty()) {
+            sb.append("<section class=\"card\"><div class=\"card-h\"><h2>招标文件关键信息与清单匹配</h2>")
+                    .append("<span class=\"hint\">先按招标类型等关键信息筛选，只核验相关清单项</span></div>")
+                    .append("<div class=\"card-b\">");
+            appendTenderProfileTag(sb, "招标类型", str(tenderProfile.get("tenderType")));
+            appendTenderProfileTag(sb, "采购类别", str(tenderProfile.get("procurementCategory")));
+            appendTenderProfileTag(sb, "评审方法", str(tenderProfile.get("evaluationMethod")));
+            appendTenderProfileTag(sb, "项目名称", str(tenderProfile.get("projectName")));
+            appendTenderProfileTag(sb, "预算/限价", str(tenderProfile.get("budget")));
+            sb.append("<p class=\"hint\">共匹配 ").append(esc(str(summary.get("total"))))
+                    .append(" 条相关清单项进行核验；未纳入 ").append(esc(str(summary.get("skipped"))))
+                    .append(" 条不相关清单项，不参与判定");
+            int sourceTotal = num(summary.get("sourceTotal"));
+            if (sourceTotal > 0) {
+                sb.append("（清单全集 ").append(sourceTotal).append(" 条）");
+            }
+            sb.append("。</p>");
+            if (!str(tenderProfile.get("matchingBasis")).isBlank()) {
+                sb.append("<p class=\"muted\">匹配依据：").append(esc(str(tenderProfile.get("matchingBasis"))))
+                        .append("</p>");
+            }
+            sb.append("</div></section>");
+        }
+        if (!byCategory.isEmpty()) {
+            sb.append("<section class=\"card\"><div class=\"card-h\"><h2>清单分组概况</h2>")
+                    .append("<span class=\"hint\">按标注清单审核维度统计</span></div><div class=\"card-b\">");
+            for (Map<String, Object> row : byCategory) {
+                sb.append("<span class=\"tag\">").append(esc(str(row.get("label"))))
+                        .append(" · 违规 ").append(esc(str(row.get("violations"))))
+                        .append(" / 待判 ").append(esc(str(row.get("unjudged"))))
+                        .append(" / 共 ").append(esc(str(row.get("total")))).append("</span> ");
+            }
+            sb.append("</div></section>");
+        }
+        sb.append("<section class=\"card\"><div class=\"card-h\"><h2>违规 / 风险项（")
+                .append(violations.size()).append("）</h2><span class=\"hint\">")
+                .append("按风险等级排序，原文定位可追溯招标文件证据</span></div>");
+        if (violations.isEmpty()) {
+            sb.append("<div class=\"card-b\"><p class=\"empty\">未发现标注清单中的禁止或风险情形。</p></div>");
+        } else {
+            sb.append("<div class=\"table-wrap\"><table><thead><tr><th>风险等级</th><th>分组 / 条款</th>")
+                    .append("<th>问题与判定依据</th><th>原文定位</th><th>整改建议</th></tr></thead><tbody>");
+            for (Map<String, Object> row : violations) {
+                sb.append("<tr><td><span class=\"badge ")
+                        .append(severityBadgeClass(str(row.get("severity")))).append("\">")
+                        .append(esc(str(row.get("severityLabel")))).append("</span></td>")
+                        .append("<td><span class=\"tag\">").append(esc(str(row.get("clause"))))
+                        .append("</span><div class=\"muted\">").append(esc(str(row.get("group"))))
+                        .append("</div><div class=\"muted\">").append(esc(str(row.get("categoryLabel"))))
+                        .append("</div></td><td style=\"white-space:normal;max-width:360px\"><b>")
+                        .append(esc(str(row.get("issue")))).append("</b>");
+                if (!str(row.get("basis")).isBlank()) {
+                    sb.append("<div class=\"muted\">").append(esc(str(row.get("basis")))).append("</div>");
+                }
+                if (!str(row.get("note")).isBlank()) {
+                    sb.append("<div class=\"evidence\">").append(esc(str(row.get("note")))).append("</div>");
+                }
+                sb.append("</td><td style=\"white-space:normal;max-width:300px\">");
+                if (!str(row.get("evidenceText")).isBlank()) {
+                    sb.append("<div class=\"evidence\">").append(esc(str(row.get("evidenceText")))).append("</div>");
+                } else {
+                    sb.append("<span class=\"muted\">未提供原文定位</span>");
+                }
+                sb.append("</td><td style=\"white-space:normal;max-width:320px\">");
+                if (!str(row.get("advice")).isBlank()) {
+                    sb.append(esc(str(row.get("advice"))));
+                } else {
+                    sb.append("<span class=\"muted\">—</span>");
+                }
+                sb.append("</td></tr>");
+            }
+            sb.append("</tbody></table></div>");
+        }
+        sb.append("</section>");
+        sb.append("<section class=\"card\"><div class=\"card-h\"><h2>一般逻辑校验（")
+                .append(logicIssues.size()).append("）</h2><span class=\"hint\">")
+                .append("独立于标注清单，交叉比对全文的分值合计、前后表述、日期金额、程序评审与引用定义")
+                .append("</span></div>");
+        if (logicIssues.isEmpty()) {
+            sb.append("<div class=\"card-b\"><p class=\"empty\">已完成全文一般逻辑校验，未发现分值合计错误、前后表述矛盾等明显逻辑问题。</p></div>");
+        } else {
+            int logicSevere = num(logicSummary.get("blocker")) + num(logicSummary.get("high"));
+            sb.append("<div class=\"card-b\"><p class=\"hint\">共发现 ").append(logicIssues.size())
+                    .append(" 项一般逻辑问题，其中致命/严重 ").append(logicSevere)
+                    .append(" 项，已纳入发布前检查结论；请对照多处原文证据核实。</p></div>")
+                    .append("<div class=\"table-wrap\"><table><thead><tr><th>风险等级</th><th>问题类型</th>")
+                    .append("<th>逻辑问题与判断依据</th><th>原文证据（多处比对）</th><th>修改建议</th></tr></thead><tbody>");
+            for (Map<String, Object> row : logicIssues) {
+                String title = str(row.get("title"));
+                String description = str(row.get("description"));
+                sb.append("<tr><td><span class=\"badge ")
+                        .append(severityBadgeClass(str(row.get("severity")))).append("\">")
+                        .append(esc(str(row.get("severityLabel")))).append("</span></td><td><span class=\"tag\">")
+                        .append(esc(str(row.get("type")))).append("</span><div class=\"muted\">")
+                        .append(esc(str(row.get("issueId")))).append("</div></td>")
+                        .append("<td style=\"white-space:normal;max-width:360px\"><b>").append(esc(title)).append("</b>");
+                if (!description.isBlank() && !description.equals(title)) {
+                    sb.append("<div class=\"muted\">").append(esc(description)).append("</div>");
+                }
+                if (!str(row.get("basis")).isBlank()) {
+                    sb.append("<div class=\"muted\">判断依据：").append(esc(str(row.get("basis")))).append("</div>");
+                }
+                sb.append("</td><td style=\"white-space:normal;max-width:340px\">");
+                List<Map<String, Object>> evidence = mapList(row.get("evidence"));
+                if (!evidence.isEmpty()) {
+                    for (Map<String, Object> ev : evidence) {
+                        String evidenceText = str(ev.get("text"));
+                        if (evidenceText.isBlank()) {
+                            StringBuilder built = new StringBuilder();
+                            if (!str(ev.get("section")).isBlank()) {
+                                built.append(str(ev.get("section")));
+                            }
+                            if (!str(ev.get("page")).isBlank()) {
+                                built.append(built.length() > 0 ? " · " : "").append("P")
+                                        .append(str(ev.get("page")));
+                            }
+                            if (!str(ev.get("quote")).isBlank()) {
+                                built.append(built.length() > 0 ? "：" : "").append(str(ev.get("quote")));
+                            }
+                            evidenceText = built.toString();
+                        }
+                        if (!evidenceText.isBlank()) {
+                            sb.append("<div class=\"evidence\">").append(esc(evidenceText)).append("</div>");
+                        }
+                    }
+                } else if (!str(row.get("evidenceText")).isBlank()) {
+                    sb.append("<div class=\"evidence\">").append(esc(str(row.get("evidenceText")))).append("</div>");
+                } else {
+                    sb.append("<span class=\"muted\">未提供原文定位</span>");
+                }
+                sb.append("</td><td style=\"white-space:normal;max-width:300px\">");
+                if (!str(row.get("suggestion")).isBlank()) {
+                    sb.append(esc(str(row.get("suggestion"))));
+                } else {
+                    sb.append("<span class=\"muted\">—</span>");
+                }
+                sb.append("</td></tr>");
+            }
+            sb.append("</tbody></table></div>");
+        }
+        sb.append("</section>");
+        if (!unjudged.isEmpty()) {
+            sb.append("<section class=\"card\"><div class=\"card-h\"><h2>未判定条目（")
+                    .append(unjudged.size()).append("）</h2><span class=\"hint\">模型未给出结论，需人工复核</span>")
+                    .append("</div><div class=\"table-wrap\"><table><thead><tr><th>分组 / 条款</th>")
+                    .append("<th>清单条目内容</th><th>判定</th><th>说明</th></tr></thead><tbody>");
+            for (Map<String, Object> row : unjudged) {
+                sb.append("<tr><td><span class=\"tag\">").append(esc(str(row.get("clause"))))
+                        .append("</span><div class=\"muted\">").append(esc(str(row.get("group"))))
+                        .append("</div></td><td style=\"white-space:normal;max-width:480px\">")
+                        .append(esc(str(row.get("content")))).append("</td><td>")
+                        .append("<span class=\"badge warn\">未判定</span></td><td>")
+                        .append(esc(str(row.get("note")))).append("</td></tr>");
+            }
+            sb.append("</tbody></table></div></section>");
+        }
+        if (!compliant.isEmpty() || !notApplicable.isEmpty()) {
+            sb.append("<section class=\"card\"><details><summary style=\"cursor:pointer;font-weight:600\">")
+                    .append("未发现 / 不适用明细（未发现 ").append(compliant.size())
+                    .append("，不适用 ").append(notApplicable.size()).append("）</summary>")
+                    .append("<div class=\"table-wrap\" style=\"margin-top:12px\"><table><thead><tr>")
+                    .append("<th>分组 / 条款</th><th>清单条目内容</th><th>判定</th><th>说明</th>")
+                    .append("</tr></thead><tbody>");
+            for (Map<String, Object> row : compliant) {
+                sb.append(tenderCheckPassiveRow(row));
+            }
+            for (Map<String, Object> row : notApplicable) {
+                sb.append(tenderCheckPassiveRow(row));
+            }
+            sb.append("</tbody></table></div></details></section>");
+        }
+        if (!skippedItems.isEmpty()) {
+            sb.append("<section class=\"card\"><details><summary style=\"cursor:pointer;font-weight:600\">")
+                    .append("未纳入本次检查的清单项（").append(skippedItems.size()).append("）</summary>")
+                    .append("<div class=\"table-wrap\" style=\"margin-top:12px\"><table><thead><tr>")
+                    .append("<th>分组 / 条款</th><th>清单条目内容</th><th>说明</th></tr></thead><tbody>");
+            for (Map<String, Object> row : skippedItems) {
+                sb.append("<tr><td><span class=\"tag\">").append(esc(str(row.get("clause"))))
+                        .append("</span><div class=\"muted\">").append(esc(str(row.get("group"))))
+                        .append("</div></td><td style=\"white-space:normal;max-width:520px\">")
+                        .append(esc(str(row.get("content"))))
+                        .append("</td><td><span class=\"badge muted\">未纳入（不相关）</span></td></tr>");
+            }
+            sb.append("</tbody></table></div></details></section>");
+        }
+        int sourceTotal = num(summary.get("sourceTotal"));
+        int skipped = num(summary.get("skipped"));
+        sb.append("<p class=\"hint\">").append("共判定 ").append(esc(str(summary.get("judged"))))
+                .append(" / ").append(esc(str(summary.get("total")))).append(" 条（判定率 ")
+                .append(esc(percentText(doubleValue(summary.get("judgedRate")) * 100)))
+                .append("）");
+        if (sourceTotal > 0) {
+            sb.append("；清单全集 ").append(sourceTotal).append(" 条，未纳入 ").append(skipped)
+                    .append(" 条不相关项");
+        }
+        sb.append("；一般逻辑问题 ").append(logicIssues.size()).append(" 项");
+        sb.append("。AI 判定结论仅供参考，发布前仍需业务/合规人员复核。</p>");
+        return sb.toString();
+    }
+
+    private static void appendTenderProfileTag(StringBuilder sb, String label, String value) {
+        if (!value.isBlank()) {
+            sb.append("<span class=\"tag\">").append(esc(label)).append("：").append(esc(value))
+                    .append("</span> ");
+        }
+    }
+
+    private static String tenderCheckPassiveRow(Map<String, Object> row) {
+        String verdict = str(row.get("verdict"));
+        String badge = switch (verdict) {
+            case "na" -> "<span class=\"badge muted\">不适用</span>";
+            default -> "<span class=\"badge ok\">未发现</span>";
+        };
+        return "<tr><td><span class=\"tag\">" + esc(str(row.get("clause"))) + "</span><div class=\"muted\">"
+                + esc(str(row.get("group"))) + "</div></td><td style=\"white-space:normal;max-width:500px\">"
+                + esc(str(row.get("content"))) + "</td><td>" + badge + "</td><td>"
+                + esc(str(row.get("note"))) + "</td></tr>";
+    }
+
+    private static String percentText(double percent) {
+        return new java.text.DecimalFormat("0.0").format(percent) + "%";
+    }
+
+    private static double doubleValue(Object value) {
+        if (value instanceof Number n) {
+            return n.doubleValue();
+        }
+        try {
+            return value == null ? 0 : Double.parseDouble(String.valueOf(value));
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     private static String precheckSummary(Map<String, Object> matrix) {
@@ -2884,7 +4123,7 @@ public class BidWorkbenchController {
         }
         sb.append("<script src=\"/workbench-flow.js\" defer></script>");
         return WorkbenchController.html(WorkbenchController.page(
-                WorkbenchController.shell(user, token, "bid", "评标流程", sb.toString()),
+                shell(user, token, "评标流程", sb.toString(), pid),
                 WorkbenchController.values()));
     }
 
@@ -3592,6 +4831,565 @@ public class BidWorkbenchController {
         return 0;
     }
 
+    // ==================== 三阶段 AI 工作台 ====================
+
+    private Map<String, Object> safeTenderCheckView(String tenantId, String pid) {
+        try {
+            Map<String, Object> view = tenderCheck.view(tenantId, pid, null);
+            return view == null ? Map.of() : view;
+        } catch (RuntimeException e) {
+            return Map.of();
+        }
+    }
+
+    private Map<String, Object> safeCollusionView(String tenantId, String pid) {
+        try {
+            Map<String, Object> view = collusion.scan(tenantId, pid);
+            return view == null ? Map.of() : view;
+        } catch (RuntimeException e) {
+            return Map.of();
+        }
+    }
+
+    private List<Map<String, Object>> safeBidders(String tenantId, String pid) {
+        try {
+            Map<String, Object> info = reviews.bidderList(tenantId, pid);
+            return info == null ? List.of() : mapList(info.get("bidders"));
+        } catch (RuntimeException e) {
+            return List.of();
+        }
+    }
+
+    private List<Map<String, Object>> safeFlowRows(PilotUserPrincipal user, String pid) {
+        try {
+            Map<String, Object> info = flows.list(user, pid, 100);
+            return info == null ? List.of() : mapList(info.get("flows"));
+        } catch (RuntimeException e) {
+            return List.of();
+        }
+    }
+
+    private Map<String, Object> safeFindingSummary(String tenantId, String pid) {
+        try {
+            Map<String, Object> result = reviews.listFindings(tenantId, pid,
+                    null, null, null, null, null, null, null, 1);
+            return result != null && result.get("summary") instanceof Map<?, ?> m ? cast(m) : Map.of();
+        } catch (RuntimeException e) {
+            return Map.of();
+        }
+    }
+
+    private static String stageRail(int current, PilotUserPrincipal user, String pid) {
+        String[][] steps = {
+                {"1", "招标文件审查", "发布前 AI 合规审查 · 项目文件 · 条款归口与分布", "/workbench/bid/stage/tender"},
+                {"2", "响应与围串标", "投标响应核验（A05/P01）· 跨投标人围串标线索扫描", "/workbench/bid/stage/bidders"},
+                {"3", "供应商评标", "五阶段 AI 评标流程 · 评分测算 · 报告导出追溯", "/workbench/bid/stage/evaluation"},
+        };
+        StringBuilder sb = new StringBuilder("<nav class=\"stage-rail\" aria-label=\"三阶段 AI 工作台\">");
+        for (int i = 0; i < steps.length; i++) {
+            int no = i + 1;
+            sb.append("<a class=\"stage-step").append(no == current ? " on" : "")
+                    .append("\" href=\"").append(esc(link(steps[i][3], user, pid))).append("\">")
+                    .append("<span class=\"stage-step-no\">").append(steps[i][0]).append("</span>")
+                    .append("<span class=\"stage-step-tx\"><b>").append(esc(steps[i][1])).append("</b>")
+                    .append("<span>").append(esc(steps[i][2])).append("</span></span></a>");
+        }
+        return sb.append("</nav>").toString();
+    }
+
+    private static String stageKpi(String label, Object value, String hint) {
+        return "<div class=\"stage-kpi\"><div class=\"k\">" + esc(label) + "</div><div class=\"v\">"
+                + esc(str(value)) + "</div><div class=\"d\">" + esc(hint) + "</div></div>";
+    }
+
+    private static String stageLinks(PilotUserPrincipal user, String pid, String[][] links) {
+        StringBuilder sb = new StringBuilder();
+        for (String[] pair : links) {
+            sb.append("<a href=\"").append(esc(link(pair[1], user, pid))).append("\">")
+                    .append(esc(pair[0])).append(" ›</a>");
+        }
+        return sb.toString();
+    }
+
+    private static String stageCard(String no, String title, String subtitle, String badgeTone, String badgeLabel,
+            String aiHtml, String kpiHtml, String actionsHtml, String linksHtml) {
+        return "<article class=\"stage-card\">"
+                + "<div class=\"stage-head\"><span class=\"stage-no\">" + esc(no) + "</span>"
+                + "<div class=\"stage-title\"><h2>" + esc(title) + "</h2><p>" + esc(subtitle) + "</p></div>"
+                + badge(badgeTone, badgeLabel) + "</div>"
+                + "<div class=\"stage-ai\"><div class=\"stage-ai-h\">AI 分析</div>" + aiHtml + "</div>"
+                + "<div class=\"stage-kpis\">" + kpiHtml + "</div>"
+                + (actionsHtml == null || actionsHtml.isBlank() ? "" : "<div class=\"stage-acts\">" + actionsHtml + "</div>")
+                + "<div class=\"stage-links\">" + linksHtml + "</div>"
+                + "</article>";
+    }
+
+    private static String badge(String tone, String label) {
+        String t = switch (tone == null ? "" : tone) {
+            case "ok" -> "ok";
+            case "warn" -> "warn";
+            case "bad" -> "bad";
+            case "muted" -> "muted";
+            default -> "run";
+        };
+        return "<span class=\"badge " + t + "\">" + esc(label == null || label.isBlank() ? "待检查" : label) + "</span>";
+    }
+
+    private static String bannerTone(String tone, String fallback) {
+        String t = switch (tone == null ? "" : tone) {
+            case "ok" -> "ok";
+            case "warn" -> "warn";
+            case "bad" -> "bad";
+            case "info" -> "info";
+            case "run" -> "info";
+            default -> fallback;
+        };
+        return t;
+    }
+
+    private static String statusTag(String label, String value) {
+        if (value == null || value.isBlank()) {
+            return "";
+        }
+        return "<span class=\"tag\">" + esc(label) + "：" + esc(value) + "</span>";
+    }
+
+    private String renderStageOverview(PilotUserPrincipal user, CsrfToken token, String pid,
+            List<BidDocumentView> recentDocs, List<BidDocumentView> allDocs, long documentTotal,
+            Map<String, Object> matrix, Map<String, Object> findingSummary, int artifactCount,
+            Map<String, Object> tenderView, Map<String, Object> collusionView,
+            List<Map<String, Object>> bidderRows, List<Map<String, Object>> flowRows,
+            String banners, String projectSwitch) {
+        long tenderDocCount = 0;
+        long parsedTender = 0;
+        for (BidDocumentView doc : allDocs) {
+            if ("tender".equals(doc.kind())) {
+                tenderDocCount++;
+                if ("PARSED".equalsIgnoreCase(doc.parseStatus())) {
+                    parsedTender++;
+                }
+            }
+        }
+        int parsedBidders = 0;
+        for (Map<String, Object> row : bidderRows) {
+            if (num(row.get("parsed")) > 0) {
+                parsedBidders++;
+            }
+        }
+
+        // ---------- 阶段一：招标文件审查 ----------
+        Map<String, Object> tcSummary = map(tenderView.get("summary"));
+        Map<String, Object> tcConclusion = map(tenderView.get("conclusion"));
+        Map<String, Object> tcProfile = map(tenderView.get("tenderProfile"));
+        Map<String, Object> tcDoc = map(tenderView.get("selectedDocument"));
+        String tcState = str(tenderView.get("state"));
+        boolean tcReady = "READY".equals(tcState);
+        boolean tcRunning = "RUNNING".equals(tcState);
+        String tcBadgeLabel = tcReady ? str(tcConclusion.get("label")) : str(tenderView.get("stateLabel"));
+        if (tcBadgeLabel.isBlank()) {
+            tcBadgeLabel = tcRunning ? "检查中" : "待检查";
+        }
+        String tcBadgeTone = tcReady ? str(tcConclusion.get("tone"))
+                : (tcRunning ? "run" : ("NO_DOCUMENT".equals(tcState) || "NO_CHECKLIST".equals(tcState) ? "warn" : "warn"));
+        StringBuilder tcAi = new StringBuilder();
+        if (!tenderView.isEmpty()) {
+            String tcMsg = tcReady ? str(tcConclusion.get("message")) : str(tenderView.get("stateMessage"));
+            tcAi.append("<div class=\"banner ").append(bannerTone(tcReady ? tcBadgeTone : "warn", "warn"))
+                    .append("\"><b>").append(esc(tcBadgeLabel)).append("</b><span>")
+                    .append(esc(tcMsg.isBlank() ? "尚未完成招标文件合规审查" : tcMsg)).append("</span></div>");
+            if (tcReady) {
+                List<String> bits = new ArrayList<>();
+                if (!str(tcProfile.get("tenderType")).isBlank()) {
+                    bits.add("招标类型 " + str(tcProfile.get("tenderType")));
+                }
+                if (!str(tcProfile.get("procurementCategory")).isBlank()) {
+                    bits.add("采购类别 " + str(tcProfile.get("procurementCategory")));
+                }
+                if (!str(tcProfile.get("evaluationMethod")).isBlank()) {
+                    bits.add("评审方法 " + str(tcProfile.get("evaluationMethod")));
+                }
+                if (!bits.isEmpty()) {
+                    tcAi.append("<p class=\"stage-note\">").append(esc(String.join(" · ", bits))).append("</p>");
+                }
+                List<Map<String, Object>> violations = mapList(tenderView.get("violations"));
+                if (!violations.isEmpty()) {
+                    tcAi.append("<div class=\"stage-mini-list\">");
+                    for (int i = 0; i < Math.min(2, violations.size()); i++) {
+                        Map<String, Object> row = violations.get(i);
+                        tcAi.append("<div class=\"stage-mini\"><span class=\"badge ")
+                                .append(severityBadgeClass(str(row.get("severity")))).append("\">")
+                                .append(esc(str(row.get("severityLabel")))).append("</span> ")
+                                .append(esc(str(row.get("issue")))).append("</div>");
+                    }
+                    tcAi.append("</div>");
+                }
+                List<Map<String, Object>> tcLogic = mapList(tenderView.get("logicIssues"));
+                if (!tcLogic.isEmpty()) {
+                    int logicSevere = 0;
+                    for (Map<String, Object> row : tcLogic) {
+                        if (num(row.get("severityRank")) >= 3) {
+                            logicSevere++;
+                        }
+                    }
+                    tcAi.append("<div class=\"stage-mini-list\">");
+                    for (int i = 0; i < Math.min(2, tcLogic.size()); i++) {
+                        Map<String, Object> row = tcLogic.get(i);
+                        tcAi.append("<div class=\"stage-mini\"><span class=\"badge ")
+                                .append(severityBadgeClass(str(row.get("severity")))).append("\">")
+                                .append(esc(str(row.get("severityLabel")))).append("</span> 一般逻辑：")
+                                .append(esc(str(row.get("title")))).append("</div>");
+                    }
+                    tcAi.append("</div>");
+                    tcAi.append("<p class=\"stage-note\">一般逻辑问题 ").append(tcLogic.size())
+                            .append(" 项（致命/严重 ").append(logicSevere)
+                            .append(" 项），已纳入检查结论。</p>");
+                }
+                if (num(tcSummary.get("unjudged")) > 0) {
+                    tcAi.append("<p class=\"stage-note\">另有 ").append(num(tcSummary.get("unjudged")))
+                            .append(" 条待人工复核；违规 ").append(num(tcSummary.get("violations")))
+                            .append(" 条 · 未发现 ").append(num(tcSummary.get("compliant")))
+                            .append(" 条 · 不相关未纳入 ").append(num(tcSummary.get("skipped"))).append(" 条。</p>");
+                }
+            } else if ("NO_DOCUMENT".equals(tcState)) {
+                tcAi.append("<p class=\"stage-note\">请先在「项目文件」上传招标文件并完成解析。</p>");
+            } else if ("NEED_RUN".equals(tcState)) {
+                tcAi.append("<p class=\"stage-note\">点击下方「AI 合规审查」按标注清单核验并校验一般逻辑；不相关清单项自动跳过。</p>");
+            } else if (tcRunning) {
+                tcAi.append("<p class=\"stage-note\">AI 正在按标注清单审查招标文件并校验一般逻辑，完成后刷新本页查看结论。</p>");
+            }
+        } else {
+            tcAi.append("<div class=\"banner warn\"><b>待检查</b><span>AI 合规审查服务暂无结果，请稍后刷新或进入发布前检查。</span></div>");
+        }
+        StringBuilder tcActions = new StringBuilder();
+        String selectedDocId = str(tcDoc.get("documentId"));
+        if (selectedDocId.isBlank()) {
+            for (BidDocumentView doc : allDocs) {
+                if ("tender".equals(doc.kind()) && "PARSED".equalsIgnoreCase(doc.parseStatus())) {
+                    selectedDocId = doc.documentId();
+                    break;
+                }
+            }
+        }
+        if (canPrep(user) && !selectedDocId.isBlank() && !tcRunning) {
+            tcActions.append("<form class=\"inline-form\" method=\"post\" action=\"/workbench/bid/tender-check/run\">")
+                    .append(csrf(token)).append(hidden("projectId", pid)).append(hidden("documentId", selectedDocId))
+                    .append("<button class=\"btn primary small\" type=\"submit\">")
+                    .append(tcReady ? "重新 AI 合规审查" : "AI 合规审查").append("</button></form>");
+        } else if (tcRunning) {
+            tcActions.append("<span class=\"hint\">AI 审查执行中，完成后刷新查看结果</span>");
+        } else if (!canPrep(user)) {
+            tcActions.append("<span class=\"hint\">当前角色只读查看阶段结果</span>");
+        } else if (selectedDocId.isBlank()) {
+            tcActions.append("<span class=\"hint\">上传并解析招标文件后可发起 AI 合规审查</span>");
+        }
+        String tcCard = stageCard("1", "招标文件审查",
+                "审查项目招标文件是否合规：发布前标注清单 AI 合规审查 + 分值合计/前后表述等一般逻辑校验 + 文件解析与条款归口",
+                tcBadgeTone, tcBadgeLabel, tcAi.toString(),
+                stageKpi("招标文件", tenderDocCount, "已解析 " + parsedTender + " 份")
+                        + stageKpi("归口条款", num(matrix.get("grandTotal")), "启用条款合计")
+                        + stageKpi("违规 / 逻辑问题",
+                                num(tcSummary.get("violations")) + mapList(tenderView.get("logicIssues")).size(),
+                                "违规 " + num(tcSummary.get("violations"))
+                                        + " · 逻辑 " + mapList(tenderView.get("logicIssues")).size()
+                                        + " · 待复核 " + num(tcSummary.get("unjudged")))
+                        + stageKpi("待复核结论", num(findingSummary.get("pendingReview")), "共 " + num(findingSummary.get("total")) + " 条结论"),
+                tcActions.toString(),
+                stageLinks(user, pid, new String[][] {
+                        {"进入阶段一", "/workbench/bid/stage/tender"},
+                        {"发布前检查", "/workbench/bid/tender-check"},
+                        {"项目文件", "/workbench/bid/documents"},
+                        {"条款归口", "/workbench/bid/clauses"},
+                        {"条款分布", "/workbench/bid/matrix"},
+                }));
+
+        // ---------- 阶段二：投标方响应与围串标检查 ----------
+        String cState = str(collusionView.get("state"));
+        int signalCount = num(collusionView.get("signalCount"));
+        int aiFindingCount = num(collusionView.get("aiFindingCount"));
+        String s2Tone;
+        String s2Label;
+        if (bidderRows.isEmpty()) {
+            s2Tone = "warn";
+            s2Label = "待登记投标文件";
+        } else if (parsedBidders < 2) {
+            s2Tone = "warn";
+            s2Label = "投标人不足";
+        } else if ("READY".equals(cState)) {
+            String riskLevel = str(collusionView.get("riskLevel"));
+            s2Tone = switch (riskLevel) {
+                case "HIGH" -> "bad";
+                case "MEDIUM", "LOW" -> "warn";
+                default -> aiFindingCount > 0 ? "warn" : "ok";
+            };
+            s2Label = str(collusionView.get("riskLabel"));
+            if (s2Label.isBlank()) {
+                s2Label = signalCount > 0 ? "存在待复核线索" : "未发现明显线索";
+            }
+        } else {
+            s2Tone = "warn";
+            s2Label = str(collusionView.get("stateLabel"));
+            if (s2Label.isBlank()) {
+                s2Label = "待检查";
+            }
+        }
+        StringBuilder s2Ai = new StringBuilder();
+        if (bidderRows.isEmpty()) {
+            s2Ai.append("<div class=\"banner info\"><b>等待投标文件</b><span>项目里还没有带投标人全称的投标文件/报价清单。请先在「项目文件」登记并解析，再运行阶段二 AI 核验。</span></div>");
+        } else if (parsedBidders < 2) {
+            s2Ai.append("<div class=\"banner warn\"><b>").append(esc(s2Label)).append("</b><span>")
+                    .append(esc(str(collusionView.get("stateMessage")).isBlank()
+                            ? "围串标检查至少需要 2 家已解析投标人；当前已解析 " + parsedBidders + " 家。"
+                            : str(collusionView.get("stateMessage"))))
+                    .append("</span></div>");
+        } else if ("READY".equals(cState)) {
+            s2Ai.append("<div class=\"banner ").append(bannerTone(str(collusionView.get("tone")), "warn"))
+                    .append("\"><b>").append(esc(s2Label)).append("</b><span>")
+                    .append(esc(str(collusionView.get("summary")))).append("</span></div>");
+            StringBuilder levelTags = new StringBuilder();
+            for (Map<String, Object> level : mapList(collusionView.get("byLevel"))) {
+                if (num(level.get("count")) > 0) {
+                    levelTags.append("<span class=\"tag\">").append(esc(str(level.get("label"))))
+                            .append(" ").append(num(level.get("count"))).append("</span> ");
+                }
+            }
+            if (levelTags.length() > 0) {
+                s2Ai.append("<p class=\"stage-note\">").append(levelTags).append("</p>");
+            }
+            List<Map<String, Object>> overviewSignals = mapList(collusionView.get("signals"));
+            if (!overviewSignals.isEmpty()) {
+                s2Ai.append("<div class=\"stage-mini-list\">");
+                for (int i = 0; i < Math.min(2, overviewSignals.size()); i++) {
+                    Map<String, Object> signal = overviewSignals.get(i);
+                    s2Ai.append("<div class=\"stage-mini\"><span class=\"badge ")
+                            .append(severityBadgeClass("HIGH".equals(str(signal.get("level"))) ? "HIGH" : "MEDIUM"))
+                            .append("\">").append(esc(str(signal.get("code")))).append("</span> ")
+                            .append(esc(str(signal.get("title"))));
+                    if (!str(signal.get("evidence")).isBlank()) {
+                        s2Ai.append("<span class=\"hint\"> · ").append(esc(str(signal.get("evidence")))).append("</span>");
+                    }
+                    s2Ai.append("</div>");
+                }
+                s2Ai.append("</div>");
+            }
+            if (aiFindingCount > 0) {
+                s2Ai.append("<p class=\"stage-note\">另有 ").append(aiFindingCount)
+                        .append(" 条 D 类 AI 围串标结论待核对。</p>");
+            }
+            s2Ai.append("<p class=\"stage-note\">AI 辅助核验与线索扫描基于规则和已解析文本层，结果仅供人工复核。</p>");
+        } else {
+            s2Ai.append("<div class=\"banner info\"><b>").append(esc(s2Label)).append("</b><span>")
+                    .append(esc(str(collusionView.get("stateMessage")))).append("</span></div>")
+                    .append("<p class=\"stage-note\">点击下方按钮运行响应核验与围串标线索扫描。</p>");
+        }
+        StringBuilder s2Actions = new StringBuilder();
+        if (canPrecheck(user) && !bidderRows.isEmpty() && !isSupplier(user)) {
+            s2Actions.append("<form class=\"inline-form\" method=\"post\" action=\"/workbench/bid/stage2/run\">")
+                    .append(csrf(token)).append(hidden("projectId", pid))
+                    .append("<button class=\"btn primary small\" type=\"submit\">AI 核验响应与围串标</button></form>")
+                    .append("<span class=\"hint\">按投标人核验 A05/P01 响应，再扫描跨投标人围串标线索</span>");
+        } else if (bidderRows.isEmpty()) {
+            s2Actions.append("<span class=\"hint\">登记并解析投标文件后可运行阶段二 AI 核验</span>");
+        } else if (!canPrecheck(user)) {
+            s2Actions.append("<span class=\"hint\">当前角色只读查看阶段结果</span>");
+        }
+        String s2Card = stageCard("2", "投标方响应与围串标检查",
+                "核验投标人对招标要求的响应情况，并检查跨投标人围串标线索",
+                s2Tone, s2Label, s2Ai.toString(),
+                stageKpi("投标人", bidderRows.size(), "已解析 " + parsedBidders + " 家")
+                        + stageKpi("响应核验", num(findingSummary.get("total")), "待复核 " + num(findingSummary.get("pendingReview")))
+                        + stageKpi("围串标线索", signalCount, "D 类 AI 结论 " + aiFindingCount)
+                        + stageKpi("扫描文本块", num(collusionView.get("scannedBlocks")), "已解析投标文本层"),
+                s2Actions.toString(),
+                stageLinks(user, pid, new String[][] {
+                        {"进入阶段二", "/workbench/bid/stage/bidders"},
+                        {"事前审核", "/workbench/bid/precheck"},
+                        {"围串标检查", "/workbench/bid/collusion"},
+                        {"结论复核", "/workbench/bid/findings"},
+                }));
+
+        // ---------- 阶段三：供应商评标 ----------
+        int flowTotal = flowRows.size();
+        int runningFlows = 0;
+        int awaitingFlows = 0;
+        int completedFlows = 0;
+        int failedFlows = 0;
+        for (Map<String, Object> row : flowRows) {
+            String st = str(row.get("status"));
+            if (BidEvalFlow.RUNNING.equals(st)) {
+                runningFlows++;
+            } else if (BidEvalFlow.AWAITING_RUBRIC.equals(st)) {
+                awaitingFlows++;
+            } else if (BidEvalFlow.COMPLETED.equals(st)) {
+                completedFlows++;
+            } else if (BidEvalFlow.FAILED.equals(st)) {
+                failedFlows++;
+            }
+        }
+        Map<String, Object> latestFlow = flowRows.isEmpty() ? Map.of() : flowRows.get(0);
+        String latestStatus = str(latestFlow.get("status"));
+        String s3Tone;
+        String s3Label;
+        if (parsedBidders == 0) {
+            s3Tone = "warn";
+            s3Label = "待投标文件";
+        } else if (flowTotal == 0) {
+            s3Tone = "warn";
+            s3Label = "待发起 AI 评标";
+        } else {
+            s3Tone = switch (latestStatus) {
+                case "COMPLETED" -> "ok";
+                case "RUNNING" -> "run";
+                case "FAILED" -> "bad";
+                case "CANCELLED" -> "muted";
+                default -> "warn";
+            };
+            s3Label = str(latestFlow.get("statusLabel"));
+            if (s3Label.isBlank()) {
+                s3Label = "评标流程";
+            }
+        }
+        StringBuilder s3Ai = new StringBuilder();
+        if (parsedBidders == 0) {
+            s3Ai.append("<div class=\"banner info\"><b>等待可评投标人</b><span>阶段三 AI 评标需要至少 1 家已解析投标人；请先完成阶段二投标文件登记与解析。</span></div>");
+        } else if (flowTotal == 0) {
+            s3Ai.append("<div class=\"banner info\"><b>已具备 ").append(parsedBidders)
+                    .append(" 家已解析投标人</b><span>尚未发起 AI 评标流程。前往「评标流程」按 extract → tender → bid_parse → scoring → report 五阶段发起评标，tender 完成后可人工确认评分表。</span></div>");
+        } else {
+            String flowId = str(latestFlow.get("flowId"));
+            s3Ai.append("<div class=\"banner ").append(bannerTone(s3Tone, "warn")).append("\"><b>")
+                    .append(esc(str(latestFlow.get("name")).isBlank() ? "最新评标流程" : str(latestFlow.get("name"))))
+                    .append("</b><span>").append(esc(s3Label)).append(" · 当前阶段：")
+                    .append(esc(str(latestFlow.get("stageLabel")))).append(" · 评分表：")
+                    .append(esc(rubricStatusLabel(str(latestFlow.get("rubricStatus"))))).append("</span></div>");
+            s3Ai.append("<p class=\"stage-note\">执行中 ").append(runningFlows)
+                    .append(" · 待确认评分表 ").append(awaitingFlows)
+                    .append(" · 已完成 ").append(completedFlows)
+                    .append(" · 失败 ").append(failedFlows).append("。</p>");
+            if (BidEvalFlow.COMPLETED.equals(latestStatus) && !flowId.isBlank()) {
+                s3Ai.append("<p class=\"stage-note\">评标报告：<a href=\"/api/bid-eval-flows/")
+                        .append(esc(enc(flowId))).append("/report?format=html\" target=\"_blank\" rel=\"noopener\">HTML</a> · ")
+                        .append("<a href=\"/api/bid-eval-flows/").append(esc(enc(flowId)))
+                        .append("/report?format=json\" target=\"_blank\" rel=\"noopener\">JSON</a></p>");
+            }
+        }
+        StringBuilder s3Actions = new StringBuilder();
+        if (canPrep(user) && parsedBidders > 0) {
+            s3Actions.append("<a class=\"btn primary small\" href=\"")
+                    .append(esc(link("/workbench/bid/workflow", user, pid))).append("\">")
+                    .append(flowTotal > 0 ? "查看 / 发起 AI 评标" : "发起 AI 评标").append("</a>");
+        }
+        String s3Card = stageCard("3", "供应商评标",
+                "评分测算与 BBMG 五阶段 AI 评标流程：extract → tender → bid_parse → scoring → report",
+                s3Tone, s3Label, s3Ai.toString(),
+                stageKpi("已解析投标人", parsedBidders, "可参与 AI 评标")
+                        + stageKpi("评标流程", flowTotal, "执行中 " + runningFlows)
+                        + stageKpi("待确认评分表", awaitingFlows, "tender 完成后人工确认")
+                        + stageKpi("已完成", completedFlows, "已生成评标报告"),
+                s3Actions.toString(),
+                stageLinks(user, pid, new String[][] {
+                        {"进入阶段三", "/workbench/bid/stage/evaluation"},
+                        {"评分测算", "/workbench/bid/scoring"},
+                        {"评标流程", "/workbench/bid/workflow"},
+                        {"导出与追溯", "/workbench/bid/artifacts"},
+                }));
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("<div class=\"page-head\"><div><h1>").append(esc(workbenchTitle(user))).append("</h1>")
+                .append("<p class=\"sub\">项目：").append(esc(projectLabel(user, pid)))
+                .append("。按三阶段推进 AI 分析与展示：① 招标文件审查 → ② 投标方响应与围串标检查 → ③ 供应商评标。</p></div>")
+                .append("<div class=\"right\"><a class=\"btn\" href=\"").append(esc(link("/workbench/bid", user, pid)))
+                .append("\">刷新</a><a class=\"btn secondary\" href=\"")
+                .append(esc(link("/workbench/bid/documents", user, pid))).append("\">项目文件</a>")
+                .append("<a class=\"btn secondary\" href=\"").append(esc(link("/workbench/bid/precheck", user, pid)))
+                .append("\">事前审核</a>");
+        if (canAccessWriting(user)) {
+            sb.append("<a class=\"btn secondary\" href=\"").append(esc(link("/workbench/bid/writing", user, pid)))
+                    .append("\">标书撰写</a>");
+        }
+        sb.append("<a class=\"btn secondary\" href=\"").append(esc(link("/workbench/bid/artifacts", user, pid)))
+                .append("\">导出</a></div></div>")
+                .append(banners)
+                .append(tabs("overview", user, pid))
+                .append("<div class=\"metric-grid\">")
+                .append(metricCard("项目文件", documentTotal, "最近更新 " + recentDocs.size() + " 份"))
+                .append(metricCard("归口条款", num(matrix.get("grandTotal")), "启用条款合计"))
+                .append(metricCard("待复核结论", num(findingSummary.get("pendingReview")),
+                        "共 " + num(findingSummary.get("total")) + " 条结论"))
+                .append(metricCard("导出产物", artifactCount, "可下载清单与报告"))
+                .append("</div>")
+                .append("<div class=\"stage-grid\">").append(tcCard).append(s2Card).append(s3Card).append("</div>")
+                .append(projectSwitch)
+                .append("<div class=\"grid\"><section class=\"card\"><div class=\"card-h\"><h2>最近文件</h2>")
+                .append("<span class=\"hint\">点击进入文档页完成解析与归口</span><div class=\"acts\">")
+                .append("<a class=\"btn secondary small\" href=\"").append(esc(link("/workbench/bid/documents", user, pid)))
+                .append("\">全部</a></div></div><div class=\"table-wrap\"><table><thead><tr><th>文件</th><th>类型</th><th>解析</th></tr></thead><tbody>")
+                .append(documentRows(recentDocs, false, user, token, pid))
+                .append("</tbody></table></div></section>")
+                .append("<section class=\"card\"><div class=\"card-h\"><h2>归口分布</h2><span class=\"hint\">仅启用条款</span>")
+                .append("<div class=\"acts\"><a class=\"btn secondary small\" href=\"")
+                .append(esc(link("/workbench/bid/clauses", user, pid)))
+                .append("\">条款清单</a></div></div><div class=\"card-b\">")
+                .append(categoryBars(matrix)).append("</div></section></div>");
+        return sb.toString();
+    }
+
+    private static String stageBidderRows(List<Map<String, Object>> bidderRows, PilotUserPrincipal user, String pid) {
+        if (bidderRows.isEmpty()) {
+            return "<tr><td colspan=\"6\" class=\"empty\">还没有带投标人全称的投标文件（bid/boq）。请先到「项目文件」上传、填写投标人全称并解析。</td></tr>";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Map<String, Object> row : bidderRows) {
+            String subject = str(row.get("subject"));
+            long parsed = num(row.get("parsed"));
+            long failed = num(row.get("failed"));
+            boolean ready = parsed > 0;
+            sb.append("<tr><td><b>").append(esc(subject)).append("</b></td>")
+                    .append("<td>").append(num(row.get("docCount"))).append("</td>")
+                    .append("<td>").append(ready ? badge("ok", "已解析 " + parsed) : badge("warn", failed > 0 ? "解析失败" : "待解析"))
+                    .append("</td><td>").append(num(row.get("blocks"))).append("</td>")
+                    .append("<td>").append(ready
+                            ? "<a class=\"btn secondary small\" href=\""
+                                    + esc(link("/workbench/bid/precheck?subject=" + enc(subject), user, pid))
+                                    + "\">事前审核</a> <a class=\"btn secondary small\" href=\""
+                                    + esc(link("/workbench/bid/findings?subject=" + enc(subject), user, pid))
+                                    + "\">响应结论</a> <a class=\"btn secondary small\" href=\""
+                                    + esc(link("/workbench/bid/scoring?subject=" + enc(subject), user, pid))
+                                    + "\">评分测算</a>"
+                            : "<span class=\"hint\">解析完成后可核验响应</span>")
+                    .append("</td></tr>");
+        }
+        return sb.toString();
+    }
+
+    private static String stageSignalList(List<Map<String, Object>> signals, int limit) {
+        if (signals.isEmpty()) {
+            return "<p class=\"empty\">未发现跨投标人联系信息、人员、文件指纹、文本重合或相互引用层面的明显围串标线索。</p>";
+        }
+        StringBuilder sb = new StringBuilder("<div class=\"stage-signal-list\">");
+        int count = Math.min(limit <= 0 ? signals.size() : limit, signals.size());
+        for (int i = 0; i < count; i++) {
+            Map<String, Object> row = signals.get(i);
+            sb.append("<div class=\"stage-signal\"><div class=\"stage-signal-h\">")
+                    .append(badge("Level-1".equals(str(row.get("level"))) || "Level-2".equals(str(row.get("level"))) ? "bad"
+                            : ("Level-3".equals(str(row.get("level"))) ? "warn" : "muted"), str(row.get("levelLabel"))))
+                    .append(" <span class=\"tag\">").append(esc(str(row.get("code")))).append("</span> ")
+                    .append("<b>").append(esc(str(row.get("title")))).append("</b></div>")
+                    .append("<p>").append(esc(str(row.get("summary")))).append("</p>");
+            if (!str(row.get("evidence")).isBlank()) {
+                sb.append("<div class=\"evidence\">").append(esc(str(row.get("evidence")))).append("</div>");
+            }
+            if (!str(row.get("suggestion")).isBlank()) {
+                sb.append("<p class=\"stage-note\">建议：").append(esc(str(row.get("suggestion")))).append("</p>");
+            }
+            sb.append("</div>");
+        }
+        if (signals.size() > count) {
+            sb.append("<p class=\"hint\">仅展示前 ").append(count).append(" 条，共 ").append(signals.size())
+                    .append(" 条；前往「围串标检查」查看全部。</p>");
+        }
+        return sb.append("</div>").toString();
+    }
+
     private static Map<String, Object> map(Object value) {
         return value instanceof Map<?, ?> m ? cast(m) : Map.of();
     }
@@ -3610,20 +5408,55 @@ public class BidWorkbenchController {
     }
 
     private static String tabs(String active, PilotUserPrincipal user, String pid) {
-        StringBuilder sb = new StringBuilder("<div class=\"tabs\">");
-        sb.append(tab("overview", "/workbench/bid", "总览", active, user, pid));
-        sb.append(tab("documents", "/workbench/bid/documents", "项目文件", active, user, pid));
-        sb.append(tab("clauses", "/workbench/bid/clauses", "条款归口", active, user, pid));
-        sb.append(tab("matrix", "/workbench/bid/matrix", "条款分布", active, user, pid));
-        sb.append(tab("precheck", "/workbench/bid/precheck", "事前审核", active, user, pid));
-        if (canAccessWriting(user)) {
+        if (isSupplier(user)) {
+            StringBuilder sb = new StringBuilder("<div class=\"tabs\">");
+            sb.append(tab("overview", "/workbench/bid", "总览", active, user, pid));
+            sb.append(tab("documents", "/workbench/bid/documents", "项目文件", active, user, pid));
+            sb.append(tab("clauses", "/workbench/bid/clauses", "条款归口", active, user, pid));
+            sb.append(tab("matrix", "/workbench/bid/matrix", "条款分布", active, user, pid));
+            sb.append(tab("precheck", "/workbench/bid/precheck", "事前审核", active, user, pid));
             sb.append(tab("writing", "/workbench/bid/writing", "标书撰写", active, user, pid));
+            return sb.append("</div>").toString();
         }
-        if (!isSupplier(user)) {
-            sb.append(tab("findings", "/workbench/bid/findings", "结论复核", active, user, pid));
-            sb.append(tab("scoring", "/workbench/bid/scoring", "评分测算", active, user, pid));
-            sb.append(tab("workflow", "/workbench/bid/workflow", "评标流程", active, user, pid));
-            sb.append(tab("artifacts", "/workbench/bid/artifacts", "导出与追溯", active, user, pid));
+        String activeTop = switch (active) {
+            case "tender", "stage-tender", "tender-check", "documents", "clauses", "matrix" -> "stage-tender";
+            case "bidders", "stage-bidders", "collusion", "precheck", "findings" -> "stage-bidders";
+            case "evaluation", "stage-evaluation", "scoring", "workflow", "artifacts", "writing" -> "stage-evaluation";
+            default -> "overview";
+        };
+        StringBuilder sb = new StringBuilder("<div class=\"tabs stage-tabs\">");
+        sb.append(tab("overview", "/workbench/bid", "总览", active, user, pid));
+        sb.append(tab("stage-tender", "/workbench/bid/stage/tender", "① 招标文件审查", active, user, pid));
+        sb.append(tab("stage-bidders", "/workbench/bid/stage/bidders", "② 响应与围串标", active, user, pid));
+        sb.append(tab("stage-evaluation", "/workbench/bid/stage/evaluation", "③ 供应商评标", active, user, pid));
+        sb.append("</div><div class=\"tabs sub-tabs\">");
+        switch (activeTop) {
+            case "stage-tender" -> {
+                sb.append(tab("stage-tender", "/workbench/bid/stage/tender", "阶段工作台", active, user, pid));
+                sb.append(tab("tender-check", "/workbench/bid/tender-check", "发布前检查", active, user, pid));
+                sb.append(tab("documents", "/workbench/bid/documents", "项目文件", active, user, pid));
+                sb.append(tab("clauses", "/workbench/bid/clauses", "条款归口", active, user, pid));
+                sb.append(tab("matrix", "/workbench/bid/matrix", "条款分布", active, user, pid));
+            }
+            case "stage-bidders" -> {
+                sb.append(tab("stage-bidders", "/workbench/bid/stage/bidders", "阶段工作台", active, user, pid));
+                sb.append(tab("precheck", "/workbench/bid/precheck", "事前审核", active, user, pid));
+                sb.append(tab("collusion", "/workbench/bid/collusion", "围串标检查", active, user, pid));
+                sb.append(tab("findings", "/workbench/bid/findings", "结论复核", active, user, pid));
+            }
+            case "stage-evaluation" -> {
+                sb.append(tab("stage-evaluation", "/workbench/bid/stage/evaluation", "阶段工作台", active, user, pid));
+                sb.append(tab("scoring", "/workbench/bid/scoring", "评分测算", active, user, pid));
+                sb.append(tab("workflow", "/workbench/bid/workflow", "评标流程", active, user, pid));
+                sb.append(tab("artifacts", "/workbench/bid/artifacts", "导出与追溯", active, user, pid));
+                if (canAccessWriting(user)) {
+                    sb.append(tab("writing", "/workbench/bid/writing", "标书撰写", active, user, pid));
+                }
+            }
+            default -> { }
+        }
+        if (activeTop.equals("overview")) {
+            sb.append(tab("overview", "/workbench/bid", "三阶段总览", active, user, pid));
         }
         return sb.append("</div>").toString();
     }
@@ -3846,14 +5679,86 @@ public class BidWorkbenchController {
         persistence.recordAudit(user.tenantId(), user.userId(), "HUMAN", action, object, detail);
     }
 
-    /** 只列出当前用户组织范围内可切换的项目。 */
-    private String projectSwitcher(PilotUserPrincipal user, String current) {
+    private String shell(PilotUserPrincipal user, CsrfToken token, String crumb, String body, String pid) {
+        return WorkbenchController.shell(user, token, "bid", crumb, body, pid, projectLabel(user, pid));
+    }
+
+    @PostMapping("/projects/create")
+    public String createProject(
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @RequestParam(value = "name", required = false) String name,
+            @RequestParam(value = "code", required = false) String code,
+            @RequestParam(value = "buyer", required = false) String buyer,
+            @RequestParam(value = "stage", required = false) String stage,
+            @RequestParam(value = "note", required = false) String note,
+            @AuthenticationPrincipal PilotUserPrincipal user,
+            RedirectAttributes redirect) {
+        String pid = user.projectId();
+        try {
+            pid = requireProject(user, projectId);
+            if (!"ADMIN".equals(user.role())) {
+                throw new AccessDeniedException("仅管理员可新建项目");
+            }
+            String normalizedName = trim(name);
+            if (normalizedName == null) {
+                throw new IllegalArgumentException("项目名称不能为空");
+            }
+            if (normalizedName.length() > 255) {
+                throw new IllegalArgumentException("项目名称不能超过 255 个字符");
+            }
+            String normalizedCode = trim(code);
+            if (normalizedCode != null && normalizedCode.length() > 64) {
+                throw new IllegalArgumentException("项目编号不能超过 64 个字符");
+            }
+            String normalizedBuyer = trim(buyer);
+            if (normalizedBuyer != null && normalizedBuyer.length() > 255) {
+                throw new IllegalArgumentException("招标人不能超过 255 个字符");
+            }
+            String normalizedNote = trim(note);
+            if (normalizedNote != null && normalizedNote.length() > 1000) {
+                throw new IllegalArgumentException("备注不能超过 1000 个字符");
+            }
+            String normalizedStage = trim(stage);
+            if (normalizedStage == null) {
+                normalizedStage = BidConstants.PROJECT_STAGES.get(0);
+            }
+            if (!BidConstants.PROJECT_STAGES.contains(normalizedStage)) {
+                throw new IllegalArgumentException("项目阶段须为："
+                        + String.join("/", BidConstants.PROJECT_STAGES));
+            }
+            String orgId = orgScope.primaryOrgId(user);
+            BidProject created = projects.create(user.tenantId(), orgId, normalizedName, normalizedCode,
+                    normalizedBuyer, normalizedStage, normalizedNote);
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("name", created.name());
+            detail.put("stage", created.stage());
+            if (created.code() != null) {
+                detail.put("code", created.code());
+            }
+            if (orgId != null) {
+                detail.put("orgId", orgId);
+            }
+            audit(user, "BID_PROJECT_CREATE", created.projectId(), detail);
+            redirect.addFlashAttribute("notice", "项目已创建：" + created.name());
+            return "redirect:" + redirectPath("/workbench/bid", user, created.projectId());
+        } catch (Exception e) {
+            redirect.addFlashAttribute("error", WorkbenchController.message(e));
+            return "redirect:" + redirectPath("/workbench/bid", user, pid);
+        }
+    }
+
+    /** 只列出当前用户组织范围内可切换的项目；管理员可在此新建项目。 */
+    private String projectSwitcher(PilotUserPrincipal user, String current, CsrfToken token) {
         List<BidProjectSummary> rows = projects.listSummaries(
                 user.tenantId(), orgScope.scopeFor(user).filter(), 50);
-        if (rows.isEmpty()) {
+        boolean admin = "ADMIN".equals(user.role());
+        if (rows.isEmpty() && !admin) {
             return "";
         }
         StringBuilder body = new StringBuilder();
+        if (rows.isEmpty()) {
+            body.append("<tr><td colspan=\"5\" class=\"empty\">暂无项目，点击上方「新建项目」创建第一个项目。</td></tr>");
+        }
         for (BidProjectSummary row : rows) {
             BidProject p = row.project();
             String mark = p.projectId().equals(current)
@@ -3870,11 +5775,44 @@ public class BidWorkbenchController {
                     .append("</td><td>").append(row.findingCount())
                     .append("</td></tr>");
         }
+        String createForm = admin ? projectCreateForm(current, token) : "";
         return "<section class=\"card\"><div class=\"card-h\"><h2>项目列表</h2>"
                 + "<span class=\"hint\">按组织范围展示可访问项目</span></div>"
+                + "<div class=\"card-b\">" + createForm + "</div>"
                 + "<div class=\"table-wrap\"><table><thead><tr><th>项目</th><th>阶段</th>"
                 + "<th>文件</th><th>条款</th><th>结论</th></tr></thead><tbody>"
                 + body + "</tbody></table></div></section>";
+    }
+
+    private static String projectCreateForm(String current, CsrfToken token) {
+        StringBuilder stageOptions = new StringBuilder();
+        for (String stage : BidConstants.PROJECT_STAGES) {
+            stageOptions.append("<option value=\"").append(WorkbenchController.esc(stage)).append("\">")
+                    .append(WorkbenchController.esc(BidConstants.PROJECT_STAGE_LABELS.getOrDefault(stage, stage)))
+                    .append("</option>");
+        }
+        return "<details class=\"more\" style=\"margin:0;padding-top:0;border-top:0\">"
+                + "<summary><span class=\"lbl-open\">新建项目</span>"
+                + "<span class=\"lbl-close\">收起新建项目</span></summary>"
+                + "<form class=\"filters\" method=\"post\" action=\"/workbench/bid/projects/create\">"
+                + csrf(token) + hidden("projectId", current)
+                + "<div><label for=\"newProjectName\">项目名称 <span class=\"hint\">必填</span></label>"
+                + "<input id=\"newProjectName\" name=\"name\" type=\"text\" maxlength=\"255\" required"
+                + " placeholder=\"如：滨江污水厂提标改造\"></div>"
+                + "<div><label for=\"newProjectCode\">项目编号 <span class=\"hint\">可选</span></label>"
+                + "<input id=\"newProjectCode\" name=\"code\" type=\"text\" maxlength=\"64\""
+                + " placeholder=\"如：BBMG-2026-001\"></div>"
+                + "<div><label for=\"newProjectBuyer\">招标人 <span class=\"hint\">可选</span></label>"
+                + "<input id=\"newProjectBuyer\" name=\"buyer\" type=\"text\" maxlength=\"255\""
+                + " placeholder=\"如：金隅集团\"></div>"
+                + "<div><label for=\"newProjectStage\">阶段</label>"
+                + "<select id=\"newProjectStage\" name=\"stage\">" + stageOptions + "</select></div>"
+                + "<div><label for=\"newProjectNote\">备注 <span class=\"hint\">可选</span></label>"
+                + "<input id=\"newProjectNote\" name=\"note\" type=\"text\" maxlength=\"1000\""
+                + " placeholder=\"项目说明\"></div>"
+                + "<div class=\"filter-actions\"><button class=\"btn primary small\" type=\"submit\">"
+                + "创建项目</button><span class=\"hint\">创建后自动进入新项目</span></div>"
+                + "</form></details>";
     }
 
     private String projectLabel(PilotUserPrincipal user, String pid) {

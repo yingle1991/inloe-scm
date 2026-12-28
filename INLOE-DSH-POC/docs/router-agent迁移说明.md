@@ -101,7 +101,7 @@ Content-Type: application/json
 
 ### 2.4 插件复用
 
-网关 `GET /internal/agent/profiles` 是数字员工能力目录的唯一真源：返回标准 / BBMG 标书审查 / 行业方案（`templateId`、`promptVersion`、行业、Skills、示例问题等），接入方可按分组展示且不重复维护清单。当前仓库未包含 Inloe 插件侧能力面板实现（此前文档所写 `GET /api/inloe/capabilities` 在代码中不存在），后续接入时由插件服务端代理该网关接口并配置 `INLOE_DSH_GATEWAY_URL`、`INLOE_DSH_TENANT_ID`。
+网关 `GET /internal/agent/profiles` 是数字员工能力目录的唯一真源：返回标准 / BBMG 标书审查 / 行业方案（`templateId`、`promptVersion`、行业、Skills、示例问题等），接入方可按分组展示且不重复维护清单。Inloe 插件侧（`inloe` 0.5.10）已实现该复用：服务端代理 `GET /api/inloe/capabilities`（需登录），读取 `INLOE_DSH_GATEWAY_URL`、可选 `INLOE_DSH_TENANT_ID`（默认 `tenant_001`）并携带 `x-inloe-tenant` 请求网关；未配置 `INLOE_DSH_GATEWAY_URL` 时返回 `{configured:false,gatewayUrl:null,profiles:[]}` 且不请求网关，网关不可达/非 JSON/缺少 `profiles` 返回 502，网关地址非法返回 500，网关非 2xx 透传状态与错误信息。客户端“数字员工能力”面板按标准数字员工 / BBMG 标书审查 / 行业方案分组展示并支持刷新与失败重试。
 
 ### 2.5 Skill 维护与运行时注入
 

@@ -1,0 +1,36 @@
+{
+  "template_id": "gov_notice_assistant",
+  "name": "科技部通知公告助手",
+  "industry": "政务信息 / 科技政策 / 通知公告",
+  "difficulty": "低",
+  "recommended_for": [
+    "科技管理部门",
+    "企业科技项目申报人员",
+    "科研机构与高校科研管理人员",
+    "政策研究人员"
+  ],
+  "includes": [
+    "数据表（科技部通知公告，后台定时爬虫写入 inloe_most_notice）",
+    "只读检索工具（inloe_most_notice_query）",
+    "智能体",
+    "Skills",
+    "定时爬取配置（管理员在“通知公告”页面维护）",
+    "工作流",
+    "推荐问题",
+    "校验用例"
+  ],
+  "demo_questions": [
+    "科技部最近发布了哪些通知公告？",
+    "搜索和国家重点研发计划相关的通知公告。",
+    "江苏省科学技术厅最近发布了哪些项目申报指南？",
+    "2026年12月有哪些新的科技部通知公告？",
+    "帮我总结最近几期通知公告的主要内容要点。",
+    "如何配置通知公告的定时爬取和立即爬取？"
+  ],
+  "install_minutes": 2,
+  "version": "1.0.0",
+  "data_policy": "数据来源为国家科技管理信息系统公共服务平台（科技部，https://service.most.gov.cn/kjjh_tztg/）通知公告栏目，由 inloe-api 内置爬虫按管理员配置的 Cron 定时（或手工）抓取并保存到 inloe_most_notice 数据表；数字员工仅通过只读工具 inloe_most_notice_query 检索该数据表作答，不联网、不查询其他知识库或数据库、不编造公告内容；外部链接公告仅收录列表元信息（无正文），回答时须说明；citations 必须注明公告标题、发布日期与原文链接，具体政策口径以科技部官网原文为准。",
+  "tool_allowlist": [
+    "inloe_most_notice_query"
+  ]
+}

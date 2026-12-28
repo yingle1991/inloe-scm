@@ -89,6 +89,7 @@
 
 | 日期 | 版本 | 变更 | 评审 |
 | --- | --- | --- | --- |
+| 2026-12-20 | 1.9.0 | 兼容新增：令牌认证（Java 统一认证源）`POST /api/auth/token/login`、`/api/auth/token/verify`、`/api/auth/token/logout` 与内部校验 `POST /internal/auth/verify`（`X-Internal-Token` 调用方凭证），新增 `internal-auth` 标签、安全方案 `internalCallerToken` 与错误码 `TOKEN_INVALID` / `NO_APP_PERMISSION` / `AUTH_UNAVAILABLE` | 待评审 |
 | 2026-12-19 | 1.5.0 | 兼容新增：千帆知识库对接 `GET /api/knowledge-bases` 与 `POST /api/knowledge-bases/query`，错误码 `QIANFAN_KB_*` 6 个，新增 `business-knowledge` 标签与组件响应 `GatewayTimeout`(504) | 待评审 |
 | 2026-12-07 | 1.3.0 | 兼容新增：招采工具内部通道（工具清单与调用）、问数会话 5 条路由、导出产物下载；工具 schema 为 `bid-tools/v1` | 待评审 |
 | 2026-12-07 | 1.2.0 | 兼容新增：`TenderAnalysis.quality`（证据核验/去重统计）、`TenderEvidence.verified/match`；`schemaVersion` 仍为 `tender-analysis/v1.1` | 待评审 |

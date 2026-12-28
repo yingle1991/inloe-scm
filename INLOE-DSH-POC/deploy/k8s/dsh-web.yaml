@@ -1,0 +1,132 @@
+# dsh-web：DSH Web 工作台 + Inloe 插件（登录门、受管模型配置）
+#
+# 构建镜像（deploy/dsh-web 为构建源目录，需放入解包后的 profile/node_modules/inloe 与 inloe-0.5.21.tgz）：
+#   docker build --platform linux/arm64 -f deploy/dsh-web/Dockerfile -t inloe-dsh-web:k8s-5 deploy/dsh-web
+# 备注：镜像需先导入节点 containerd（K8s 使用独立镜像仓库）。
+# 访问方式（集群未装 Ingress Controller）：
+#   kubectl -n inloe port-forward svc/dsh-web 18095:3080
+#   从 Pod 日志 `dsh web: http://127.0.0.1:18095/?token=...` 取一次性启动链接。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: dsh-web-data
+  namespace: inloe
+  labels:
+    app.kubernetes.io/name: dsh-web
+    app.kubernetes.io/part-of: inloe
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dsh-web
+  namespace: inloe
+  labels:
+    app.kubernetes.io/name: dsh-web
+    app.kubernetes.io/part-of: inloe
+spec:
+  replicas: 1
+  minReadySeconds: 5
+  revisionHistoryLimit: 5
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dsh-web
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dsh-web
+        app.kubernetes.io/part-of: inloe
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: dsh-web
+          image: inloe-dsh-web:k8s-5
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: web
+              containerPort: 3080
+          env:
+            - name: DSH_BIND_HOST
+              value: 127.0.0.1
+            - name: DSH_HOME
+              value: /opt/dsh/.dsh-home
+            - name: DSH_WEB_PUBLIC_URL
+              value: http://127.0.0.1:18095
+            - name: DSH_WEB_TRUSTED_HOSTS
+              value: 127.0.0.1:18095,localhost:18095
+            - name: INLOE_API_BASE_URL
+              value: http://api:8080
+            - name: INLOE_DSH_GATEWAY_URL
+              value: http://inloe-gateway:8090
+            - name: INLOE_DSH_TENANT_ID
+              value: tenant_001
+            - name: INLOE_TENANT
+              value: tenant_001
+            - name: INLOE_INTERNAL_TOKEN_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: inloe-gateway-secrets
+                  key: internal-token-secret
+          readinessProbe:
+            exec:
+              command:
+                - node
+                - -e
+                - "const s=require('net').connect(3080,'127.0.0.1',()=>{s.destroy();process.exit(0)});s.on('error',()=>process.exit(1));setTimeout(()=>process.exit(1),2000)"
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 6
+          livenessProbe:
+            exec:
+              command:
+                - node
+                - -e
+                - "const s=require('net').connect(3080,'127.0.0.1',()=>{s.destroy();process.exit(0)});s.on('error',()=>process.exit(1));setTimeout(()=>process.exit(1),2000)"
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 4
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 2"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 1000m
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: data
+              mountPath: /opt/dsh/.dsh-home
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: dsh-web-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dsh-web
+  namespace: inloe
+  labels:
+    app.kubernetes.io/name: dsh-web
+    app.kubernetes.io/part-of: inloe
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: dsh-web
+  ports:
+    - name: web
+      port: 3080
+      targetPort: web

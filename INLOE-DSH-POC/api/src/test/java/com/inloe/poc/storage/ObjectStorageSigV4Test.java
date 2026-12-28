@@ -77,6 +77,11 @@ class ObjectStorageSigV4Test {
             }
 
             @Override
+            public PresignedUrl presignGetInternal(String key) {
+                throw new AssertionError("不应访问存储");
+            }
+
+            @Override
             public void put(String key, byte[] content, String contentType) {
                 throw new AssertionError("不应访问存储");
             }
@@ -110,6 +115,10 @@ class ObjectStorageSigV4Test {
         String url = new S3ObjectStorageClient(containerized)
                 .presignPut("tenant_001/project_001/a.txt", "text/plain").url();
         assertThat(url).startsWith("http://127.0.0.1:9102/inloe-staging/tenant_001/project_001/a.txt?");
+
+        String internal = new S3ObjectStorageClient(containerized)
+                .presignGetInternal("tenant_001/project_001/a.txt").url();
+        assertThat(internal).startsWith("http://minio:9000/inloe-staging/tenant_001/project_001/a.txt?");
 
         String fallback = new S3ObjectStorageClient(props(true))
                 .presignGet("tenant_001/project_001/a.txt").url();

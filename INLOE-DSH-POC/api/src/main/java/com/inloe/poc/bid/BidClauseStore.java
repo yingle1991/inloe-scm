@@ -19,6 +19,11 @@ public class BidClauseStore {
 
     private static final int MAX_KEYWORDS_CHARS = 512;
 
+    /** AI 分析结果融合出的条款（已带主题索引与定位）。 */
+    public record AiClause(String category, String code, String title, String body, String section,
+            Integer page, String locator, String sourceHash, String theme, String themeRule, String ruleRef) {
+    }
+
     private final JdbcTemplate jdbc;
 
     public BidClauseStore(JdbcTemplate jdbc) {
@@ -28,11 +33,17 @@ public class BidClauseStore {
     @Transactional
     public int replaceClauses(String tenantId, String projectId, String documentId,
             List<BidClauseDraft> clauses) {
-        jdbc.update("DELETE FROM bid_clause WHERE tenant_id = ? AND project_id = ? AND document_id = ?",
-                tenantId, projectId, documentId);
+        // 规则重跑只替换规则/模型条款；人工确认与 AI 分析融合条款保留
+        jdbc.update("DELETE FROM bid_clause WHERE tenant_id = ? AND project_id = ? AND document_id = ?"
+                + " AND method NOT IN ('manual', 'ai_analysis')", tenantId, projectId, documentId);
         if (clauses == null || clauses.isEmpty()) {
             return 0;
         }
+        Integer maxSeq = jdbc.queryForObject(
+                "SELECT COALESCE(MAX(seq), -1) FROM bid_clause WHERE tenant_id = ? AND project_id = ?"
+                        + " AND document_id = ? AND method IN ('manual', 'ai_analysis')",
+                Integer.class, tenantId, projectId, documentId);
+        int seqBase = (maxSeq == null ? -1 : maxSeq) + 1;
         List<Object[]> batch = new ArrayList<>(clauses.size());
         for (int i = 0; i < clauses.size(); i++) {
             BidClauseDraft clause = clauses.get(i);
@@ -52,7 +63,7 @@ public class BidClauseStore {
                     clause.sourceHash(),
                     keywords(clause.keywords()),
                     clause.enabled() ? 1 : 0,
-                    i,
+                    seqBase + i,
                     clause.method(),
                     clause.ruleRef()
             });
@@ -63,6 +74,67 @@ public class BidClauseStore {
                   (clause_id, tenant_id, project_id, document_id, category, code, title, body,
                    chapter, section, page, locator, source_hash, keywords, enabled, seq, method, rule_ref)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                batch);
+        return batch.size();
+    }
+
+    /**
+     * AI 分析结果融合：整篇替换该文件的 ai_analysis 条款，保留人工调整过的条款（按 source_hash 去重）。
+     * 主题与 index 时间在写入时直接落库，条款分布无需再次手工重建索引。
+     */
+    @Transactional
+    public int replaceAiClauses(String tenantId, String projectId, String documentId,
+            List<AiClause> clauses) {
+        java.util.Set<String> manualHashes = new java.util.HashSet<>(jdbc.queryForList(
+                "SELECT source_hash FROM bid_clause WHERE tenant_id = ? AND project_id = ?"
+                        + " AND document_id = ? AND method = 'manual' AND source_hash IS NOT NULL",
+                String.class, tenantId, projectId, documentId));
+        jdbc.update("DELETE FROM bid_clause WHERE tenant_id = ? AND project_id = ? AND document_id = ?"
+                + " AND method = 'ai_analysis'", tenantId, projectId, documentId);
+        if (clauses == null || clauses.isEmpty()) {
+            return 0;
+        }
+        Integer maxSeq = jdbc.queryForObject(
+                "SELECT COALESCE(MAX(seq), -1) FROM bid_clause WHERE tenant_id = ? AND project_id = ?"
+                        + " AND document_id = ?",
+                Integer.class, tenantId, projectId, documentId);
+        int seq = (maxSeq == null ? -1 : maxSeq) + 1;
+        List<Object[]> batch = new ArrayList<>(clauses.size());
+        for (AiClause clause : clauses) {
+            if (manualHashes.contains(clause.sourceHash())) {
+                continue;
+            }
+            batch.add(new Object[] {
+                    newClauseId(),
+                    tenantId,
+                    projectId,
+                    documentId,
+                    clause.category(),
+                    clause.theme(),
+                    clause.code(),
+                    clause.title(),
+                    clause.body(),
+                    clause.section(),
+                    clause.page(),
+                    clause.locator(),
+                    clause.sourceHash(),
+                    clause.themeRule(),
+                    seq++,
+                    clause.ruleRef()
+            });
+        }
+        if (batch.isEmpty()) {
+            return 0;
+        }
+        jdbc.batchUpdate(
+                """
+                INSERT INTO bid_clause
+                  (clause_id, tenant_id, project_id, document_id, category, theme, code, title, body,
+                   chapter, section, page, locator, source_hash, theme_rule, enabled, seq, method,
+                   rule_ref, indexed_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'AI 分析', ?, ?, ?, ?, ?, 1, ?, 'ai_analysis', ?,
+                        CURRENT_TIMESTAMP(3))
                 """,
                 batch);
         return batch.size();
@@ -92,7 +164,7 @@ public class BidClauseStore {
         if (enabledOnly) {
             sql.append(" AND enabled = 1");
         }
-        sql.append(" ORDER BY document_id, seq LIMIT ? OFFSET ?");
+        sql.append(" ORDER BY CASE WHEN method = 'ai_analysis' THEN 0 ELSE 1 END, document_id, seq LIMIT ? OFFSET ?");
         args.add(limit);
         args.add(offset);
         List<Map<String, Object>> rows = jdbc.queryForList(sql.toString(), args.toArray());

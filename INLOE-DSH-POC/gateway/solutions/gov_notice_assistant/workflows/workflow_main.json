@@ -1,0 +1,50 @@
+{
+  "workflow_id": "wf_gov_notice_assistant",
+  "name": "科技部通知公告助手标准工作流",
+  "description": "面向科技部通知公告问答：问题识别 → 加载技能 → 只读检索 inloe_most_notice 数据表 → 按需取全文/翻页 → 提炼要点与办理建议 → 结构化信封提交。",
+  "steps": [
+    {
+      "order": 1,
+      "name": "识别用户问题类型：最新公告列表、关键词/来源/日期检索、单条公告全文解读、要点汇总，或定时爬取与数据更新咨询；提取关键词、来源单位、时间范围与关注重点",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 2,
+      "name": "调用 skill 工具加载匹配技能：检索类加载 most-notice-query；要点提炼加载 most-notice-digest；定时/更新咨询加载 most-notice-crawl-schedule；引用口径核对加载 most-notice-citation-policy",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 3,
+      "name": "调用 inloe_most_notice_query 检索 inloe_most_notice 数据表：按关键词 keyword、来源 source、发布日期 dateFrom/dateTo 筛选，默认按发布日期倒序、limit 10；结果 total 大于 returned 时用 offset 翻页或收窄条件",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 4,
+      "name": "核对返回的 rows（id、title、publishDate、source、excerpt、external、contentLength、url）与 stats；需要解读正文时按 id 再次调用 inloe_most_notice_query 取全文（单条最多 6000 字）；external=true 的条目仅说明元信息并附原文链接",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 5,
+      "name": "无命中时调整关键词/时间范围最多重试 1-2 次；仍无结果或工具返回 MOST_NOTICE_UNAVAILABLE 时标记 status=uncertain 并在 issues 说明缺口，禁止编造公告标题、日期或条款",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 6,
+      "name": "基于实际检索结果提炼结论、公告清单/要点与办理建议；定时配置与立即爬取类问题引导管理员到“通知公告”页面操作，并引用工具返回的 schedule 与 lastCrawledAt",
+      "type": "task",
+      "expected_output": "结构化结果"
+    },
+    {
+      "order": 7,
+      "name": "调用 inloe_result_submit 提交结果信封；citations 按“《标题》发布日期（原文链接）”格式写明依据（最多 3 条、每条不超过 60 字），summary/decision 各不超过 100 字",
+      "type": "task",
+      "expected_output": "结构化结果"
+    }
+  ],
+  "handoff_policy": "数据表无匹配、数据表未初始化（MOST_NOTICE_UNAVAILABLE）、外链公告无法获取正文、问题超出科技部通知公告范围（如其他部委政策或企业内部数据）、需要修改数据或定时配置、或涉及具体申报决策时转人工或建议以科技部官网原文和主管部门通知为准；严禁联网抓取、调用未授权工具、编造公告内容或跳过 inloe_most_notice_query 直接作答。"
+}

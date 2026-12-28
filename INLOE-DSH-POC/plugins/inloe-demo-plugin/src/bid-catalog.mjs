@@ -286,6 +286,17 @@ const HR_TOOLS = [
   },
 ]
 
+/** 科技部通知公告数字员工专属工具（T1 只读）：经 Java 代理查询定时爬虫写入的 inloe_most_notice 数据表，不进入 bid-ask/bid-review 白名单。 */
+const MOST_NOTICE_TOOLS = [
+  {
+    name: 'inloe_most_notice_query',
+    level: 'T1',
+    title: '科技部通知公告检索',
+    description: '检索已抓取入库的国家科技部通知公告（标题、发布日期、来源、正文摘要/全文、原文链接），可按关键词、来源单位、发布日期范围筛选并按发布日期倒序返回；传 id 返回单条公告全文。数据由定时爬虫写入数据表，只读。',
+    params: 'id（公告ID，返回全文，忽略其他条件）/keyword（匹配标题、来源或正文）/source（来源单位关键词）/dateFrom（YYYY-MM-DD）/dateTo（YYYY-MM-DD）/limit（1..50，默认 10）/offset（0..10000，默认 0）/includeContent（默认 false 仅摘要）均可选',
+  },
+]
+
 /** 智能助手扩展只读工具（T1）：企业资料概览与我的任务列表，经 Java 代理按任务创建人身份收口。 */
 const ASSISTANT_EXTRA_TOOLS = [
   {
@@ -301,6 +312,87 @@ const ASSISTANT_EXTRA_TOOLS = [
     title: '我的任务列表',
     description: '按当前账号的组织与角色范围读取可见任务（任务 ID、类型、状态、时间、是否待审批）；只读，不返回结果正文。',
     params: 'state（任务状态枚举）/limit（1..20，默认 10）可选',
+  },
+]
+
+/** 对话式应用工坊专属工具：只注册给 inloe-app-builder，不进入招采/方案/问数白名单。 */
+const APP_BUILDER_TOOL_LIST = [
+  {
+    name: 'inloe_app_list',
+    level: 'T1',
+    title: '我的应用列表',
+    description: '列出当前账号在应用工坊创建的应用（ID、名称、slug、状态、访问方式、当前版本），可按关键词过滤。只读。',
+    params: 'keyword 可选',
+  },
+  {
+    name: 'inloe_app_status',
+    level: 'T1',
+    title: '应用状态详情',
+    description: '读取应用详情：名称、访问方式、当前/已部署版本、文件版本列表、运行时状态、访问 URL 与清单。只读。',
+    params: 'appId 必填',
+  },
+  {
+    name: 'inloe_app_spec_save',
+    level: 'T1',
+    title: '保存应用规格',
+    description: '创建应用草稿或更新已有应用的规格（名称、描述、访问标识、访问方式）。accessMode 默认 AUTH；用户要求免登录直接访问时传 PUBLIC。',
+    params: 'appId 可选；name 新建必填；description/slug/accessMode(AUTH|PUBLIC)/accessRoles/accessUsers 可选',
+  },
+  {
+    name: 'inloe_app_files_write',
+    level: 'T2',
+    title: '写入应用文件版本',
+    description: '写入应用新版本。推荐只传紧凑 blueprint 对象（title、desc、layout、itemLabel、fields、features），由服务端生成完整静态应用（index.html/styles.css/app.js，支持增删改查、localStorage、搜索筛选、统计、CSV 导出）；也可传 files 静态文件数组（需含 index.html）。服务端自动生成 inloe-app.json 清单。',
+    params: 'appId 必填；blueprint 对象（推荐，如 {title,layout:"list",itemLabel:"待办",fields:"title:text,done:checkbox,priority:select:高|中|低,due:date",features:"add,edit,delete,search,filter,stats,export"}）或 files 数组二选一；note 可选',
+  },
+  {
+    name: 'inloe_app_preview',
+    level: 'T1',
+    title: '预览应用',
+    description: '检查当前版本是否可预览，返回预览地址、入口 URL、文件大小与清单。不部署。',
+    params: 'appId 必填',
+  },
+  {
+    name: 'inloe_app_deploy',
+    level: 'T3',
+    title: '部署应用',
+    description: '把指定版本（默认当前版本）部署到 inloe-apps 容器命名空间，生成独立 Deployment + Service，返回访问 URL 与运行时状态。需要用户审批。',
+    params: 'appId 必填；version/accessMode/accessRoles/accessUsers 可选',
+  },
+  {
+    name: 'inloe_app_access_set',
+    level: 'T3',
+    title: '设置应用访问方式',
+    description: '修改应用访问方式：PUBLIC 免登录公开访问；AUTH 需要 Inloe 登录，可进一步限制角色或用户名单。需要用户审批。',
+    params: 'appId 必填；accessMode 必填(PUBLIC|AUTH)；accessRoles/accessUsers 可选',
+  },
+  {
+    name: 'inloe_app_rollback',
+    level: 'T3',
+    title: '回滚应用版本',
+    description: '把已部署应用回滚到指定历史版本。需要用户审批。',
+    params: 'appId 必填；version 必填',
+  },
+  {
+    name: 'inloe_app_stop',
+    level: 'T3',
+    title: '停止应用',
+    description: '停止应用运行时（副本数缩为 0，访问返回 503），版本与数据保留。需要用户审批。',
+    params: 'appId 必填',
+  },
+  {
+    name: 'inloe_app_restart',
+    level: 'T3',
+    title: '重启应用',
+    description: '重新启动已停止或异常的应用（副本数恢复为 1）。需要用户审批。',
+    params: 'appId 必填',
+  },
+  {
+    name: 'inloe_app_delete',
+    level: 'T3',
+    title: '删除应用',
+    description: '删除应用及全部容器运行时资源、版本与绑定，不可恢复。需要用户审批。',
+    params: 'appId 必填',
   },
 ]
 
@@ -327,7 +419,11 @@ export const PROCUREMENT_ONTOLOGY_ALLOWLIST = Object.freeze(
 )
 export const HR_ONTOLOGY_TOOLS = Object.freeze(HR_TOOLS.map((tool) => Object.freeze(tool)))
 export const HR_ALLOWLIST = Object.freeze(HR_ONTOLOGY_TOOLS.map((tool) => tool.name))
+export const MOST_NOTICE_QUERY_TOOLS = Object.freeze(MOST_NOTICE_TOOLS.map((tool) => Object.freeze(tool)))
+export const MOST_NOTICE_ALLOWLIST = Object.freeze(MOST_NOTICE_QUERY_TOOLS.map((tool) => tool.name))
 export const ASSISTANT_EXTRA_TOOL_DEFS = Object.freeze(ASSISTANT_EXTRA_TOOLS.map((tool) => Object.freeze(tool)))
+export const APP_BUILDER_TOOL_DEFS = Object.freeze(APP_BUILDER_TOOL_LIST.map((tool) => Object.freeze(tool)))
+export const APP_BUILDER_ALLOWLIST = Object.freeze(APP_BUILDER_TOOL_DEFS.map((tool) => tool.name))
 export const ASSISTANT_EXTRA_ALLOWLIST = Object.freeze(ASSISTANT_EXTRA_TOOL_DEFS.map((tool) => tool.name))
 export const MATERIALS_ALLOWLIST = Object.freeze(['inloe_materials_overview'])
 export const TASK_ALLOWLIST = Object.freeze(['inloe_task_list'])
@@ -336,7 +432,7 @@ const BID_DOMAIN_LEVELS = Object.freeze(
 )
 export const INLOE_TOOL_LEVELS = Object.freeze(
   Object.fromEntries(
-    [...INLOE_TOOLS, ...LEDGER_QUERY_TOOLS, ...DATAHUB_TOOLS, ...QIANFAN_DB_QUERY_TOOLS, ...PROCUREMENT_ONTOLOGY_TOOLS, ...HR_ONTOLOGY_TOOLS, ...ASSISTANT_EXTRA_TOOL_DEFS]
+    [...INLOE_TOOLS, ...LEDGER_QUERY_TOOLS, ...DATAHUB_TOOLS, ...QIANFAN_DB_QUERY_TOOLS, ...PROCUREMENT_ONTOLOGY_TOOLS, ...HR_ONTOLOGY_TOOLS, ...MOST_NOTICE_QUERY_TOOLS, ...ASSISTANT_EXTRA_TOOL_DEFS, ...APP_BUILDER_TOOL_DEFS]
       .map((tool) => [tool.name, tool.level]),
   ),
 )
@@ -379,10 +475,12 @@ export function bidToolLevel(name) {
 
 export const ASSISTANT_TOOLS = Object.freeze([
   ...HR_ONTOLOGY_TOOLS,
+  ...MOST_NOTICE_QUERY_TOOLS,
   ...ASSISTANT_EXTRA_TOOL_DEFS,
 ])
 
+export const APP_BUILDER_TOOLS = APP_BUILDER_TOOL_DEFS
 export function bidTool(name) {
-  return [...INLOE_TOOLS, ...LEDGER_QUERY_TOOLS, ...DATAHUB_TOOLS, ...QIANFAN_DB_QUERY_TOOLS, ...ONTOLOGY_TOOLS, ...ASSISTANT_TOOLS]
+  return [...INLOE_TOOLS, ...LEDGER_QUERY_TOOLS, ...DATAHUB_TOOLS, ...QIANFAN_DB_QUERY_TOOLS, ...ONTOLOGY_TOOLS, ...ASSISTANT_TOOLS, ...APP_BUILDER_TOOL_DEFS]
     .find((tool) => tool.name === name) ?? null
 }

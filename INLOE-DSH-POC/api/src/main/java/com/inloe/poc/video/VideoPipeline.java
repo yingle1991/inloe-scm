@@ -263,9 +263,12 @@ public class VideoPipeline {
             }
         }
         if (segments == null || segments.isEmpty()) {
-            if (!props.forceMock() && props.asrConfigured()) {
+            if (props.forceMock()) {
+                segments = VideoMockLibrary.segments(asset.title(), asset.category(), duration);
+                notes.add("mock 模式使用确定性模拟转写（MOCK）");
+            } else if (props.asrConfigured()) {
                 try {
-                    ObjectStorageClient.PresignedUrl url = storage.presignGet(asset.tenantId(), asset.projectId(),
+                    ObjectStorageClient.PresignedUrl url = storage.presignGetInternal(asset.tenantId(), asset.projectId(),
                             asset.storageKey());
                     List<VideoProviders.AsrSegment> asr = providers.asr(asset.assetId(), asset.filename(),
                             url.url(), duration, asset.language());
@@ -277,20 +280,13 @@ public class VideoPipeline {
                     segments = limitSegments(drafts);
                     notes.add("转写来源：ASR 服务");
                 } catch (RuntimeException e) {
-                    if ("http".equals(props.providerMode())) {
-                        throw new VideoException(502, VideoException.PROCESSING_FAILED,
-                                "ASR 调用失败：" + VideoModelClient.safeMessage(e));
-                    }
-                    notes.add("ASR 调用失败，降级为模拟转写：" + VideoModelClient.safeMessage(e));
+                    throw new VideoException(502, VideoException.PROCESSING_FAILED,
+                            "ASR 调用失败，无法读取真实转写：" + VideoModelClient.safeMessage(e));
                 }
-            } else if ("http".equals(props.providerMode())) {
+            } else {
                 throw new VideoException(502, VideoException.PROCESSING_FAILED,
-                        "http 模式要求配置 ASR 端点（INLOE_VIDEO_ASR_URL）或提供旁路字幕");
+                        "未配置 ASR 且无旁路字幕，无法读取真实转写（INLOE_VIDEO_ASR_URL）");
             }
-        }
-        if (segments == null || segments.isEmpty()) {
-            segments = VideoMockLibrary.segments(asset.title(), asset.category(), duration);
-            notes.add("未配置 ASR 且无旁路字幕，使用确定性模拟转写（MOCK）");
         }
         store.replaceSegments(asset.tenantId(), asset.assetId(), segments);
         return segments;
@@ -365,7 +361,8 @@ public class VideoPipeline {
                                 excerpt.isEmpty() ? "关键帧画面" : "画面转写上下文：" + excerpt, "画面截图", "FFMPEG"));
                         if (storedKey != null) {
                             try {
-                                String url = storage.presignGet(asset.tenantId(), asset.projectId(), storedKey).url();
+                                String url = storage.presignGetInternal(asset.tenantId(), asset.projectId(), storedKey)
+                                        .url();
                                 ocrFrames.add(new VideoProviders.OcrFrame(i, timeMs, url));
                             } catch (RuntimeException ignored) {
                                 // 预签名失败时跳过 OCR 输入
@@ -419,9 +416,14 @@ public class VideoPipeline {
             }
         }
         if (!extracted) {
-            keyframes = new ArrayList<>(VideoMockLibrary.keyframes(asset.title(), asset.category(), duration,
-                    segments, interval, props.maxKeyframes()));
-            notes.add("关键帧来源：模拟数据（MOCK）");
+            if (props.forceMock()) {
+                keyframes = new ArrayList<>(VideoMockLibrary.keyframes(asset.title(), asset.category(), duration,
+                        segments, interval, props.maxKeyframes()));
+                notes.add("mock 模式使用确定性模拟关键帧（MOCK）");
+            } else {
+                throw new VideoException(502, VideoException.PROCESSING_FAILED,
+                        "ffmpeg 抽帧失败，无法读取真实画面");
+            }
         }
         store.replaceKeyframes(asset.tenantId(), asset.assetId(), keyframes);
         return keyframes;

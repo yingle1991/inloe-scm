@@ -35,6 +35,13 @@ public class BidDocumentRepository {
                 BidDocumentRepository::map, tenantId, projectId, documentId).stream().findFirst();
     }
 
+    /** 按租户 + 文档 ID 查（任务看板选择文件时项目从文档反查，管理员可跨项目）。 */
+    public Optional<BidDocumentView> findInTenant(String tenantId, String documentId) {
+        return jdbc.query(
+                "SELECT " + COLUMNS + " FROM bid_document WHERE tenant_id = ? AND document_id = ?",
+                BidDocumentRepository::map, tenantId, documentId).stream().findFirst();
+    }
+
     public Optional<BidDocumentView> findByRuntimeFileId(String tenantId, String projectId, String runtimeFileId) {
         return jdbc.query(
                 "SELECT " + COLUMNS
@@ -66,6 +73,41 @@ public class BidDocumentRepository {
                 "SELECT COUNT(*) FROM bid_document WHERE tenant_id = ? AND project_id = ?",
                 Long.class, tenantId, projectId);
         return count == null ? 0L : count;
+    }
+
+    /**
+     * 任务看板可选的已解析项目文件：仅 READY + PARSED，且桥接抽取器支持的 PDF/Word/文本。
+     * projectId 为空时跨项目列出（管理员）。
+     */
+    public List<Map<String, Object>> listParsedForAnalysis(String tenantId, String projectId, int limit) {
+        StringBuilder sql = new StringBuilder("""
+                SELECT d.document_id, d.project_id, p.name AS project_name, d.filename, d.kind, d.subject, d.version
+                FROM bid_document d
+                LEFT JOIN bid_project p ON p.project_id = d.project_id AND p.tenant_id = d.tenant_id
+                WHERE d.tenant_id = ?
+                  AND d.status = 'READY'
+                  AND COALESCE(d.parse_status, '') = 'PARSED'
+                  AND LOWER(d.filename) NOT LIKE '%.xlsx'
+                """);
+        List<Object> args = new ArrayList<>();
+        args.add(tenantId);
+        if (projectId != null && !projectId.isBlank()) {
+            sql.append(" AND d.project_id = ?");
+            args.add(projectId);
+        }
+        sql.append(" ORDER BY d.created_at DESC LIMIT ?");
+        args.add(limit);
+        return jdbc.query(sql.toString(), (rs, rowNum) -> {
+            Map<String, Object> row = new java.util.LinkedHashMap<>();
+            row.put("documentId", rs.getString("document_id"));
+            row.put("projectId", rs.getString("project_id"));
+            row.put("projectName", rs.getString("project_name"));
+            row.put("filename", rs.getString("filename"));
+            row.put("kind", rs.getString("kind"));
+            row.put("subject", rs.getString("subject"));
+            row.put("version", rs.getString("version"));
+            return row;
+        }, args.toArray());
     }
 
     /** 成套文件按投标人取：subject 精确匹配，供评判池与导出复用。 */

@@ -1,0 +1,28 @@
+{
+  "login": {
+    "enabled": true,
+    "authUrl": "http://127.0.0.1:18081",
+    "gatewayUrl": "http://zc-mcp-gateway:8710",
+    "sessionHours": 12,
+    "title": "BBMG Buddy",
+    "subtitle": "请输入管理员账号以继续使用 DSH"
+  },
+  "sidebar": {
+    "brandName": "Inloe/迎乐",
+    "logoUrl": "/inloe/brand/icon.png",
+    "showBrandName": true,
+    "showWorkspaces": true,
+    "menus": [
+      {
+        "id": "inloe-overview",
+        "label": "BBMG 控制",
+        "description": "查看登录控制与左侧栏个性化配置。",
+        "visible": true,
+        "order": 10
+      }
+    ]
+  },
+  "memory": {
+    "autoSummarize": false
+  }
+}

@@ -109,6 +109,25 @@ class BidPrecheckServiceTest {
     }
 
     @Test
+    void baselineMatrixListsPendingClausesWithoutSubject() {
+        Map<String, Object> clause1 = clause("clc_1", "qualification", "营业执照");
+        Map<String, Object> clause2 = clause("clc_2", "disqualify", "废标条款");
+        when(clauses.listBaseline("t1", "p1", null, 1000)).thenReturn(List.of(clause1, clause2));
+
+        Map<String, Object> matrix = service.baselineMatrix("t1", "p1", 1000);
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) matrix.get("rows");
+        assertThat(rows).hasSize(2);
+        assertThat(rows.get(0)).containsEntry("clauseId", "clc_1").containsEntry("status", "pending")
+                .containsEntry("verdictLabel", "待检查");
+        assertThat(matrix).containsEntry("clausesTotal", 2).containsEntry("checked", 0)
+                .containsEntry("pending", 2).containsEntry("subject", "");
+        assertThat(String.valueOf(matrix.get("method"))).contains("条款底账");
+        verify(findings, never()).list(any(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt());
+    }
+
+    @Test
     void reportCarriesMatrixRowsAndSummary() {
         when(clauses.listBaseline("t1", "p1", null, 1000)).thenReturn(List.of(clause("clc_1", "format", "签章")));
         when(findings.list("t1", "p1", null, null, null, null, null, "北京示例科技有限公司", null, 5000))

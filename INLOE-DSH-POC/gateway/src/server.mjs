@@ -29,6 +29,7 @@ import { normalizeTenderAnalysis } from './results/tenderAnalysis.mjs';
 import { normalizeBidAskResult } from './results/bidAsk.mjs';
 import { isBbmgTaskType, validateBbmgEnvelope } from './profiles/bbmg.mjs';
 import { isSolutionTaskType, validateSolutionEnvelope } from './profiles/solutions.mjs';
+import { isAppBuilderTaskType, validateAppBuilderResult } from './profiles/appBuilderProfile.mjs';
 import { LIMITS, readScopedBuffer } from '../../plugins/inloe-demo-plugin/src/sandbox.mjs';
 import { loadScopeForTask, validateTaskFiles, writeFileOwner, writeScopeForTask } from './scope.mjs';
 import { normalizeChecklistInput } from './checklist.mjs';
@@ -208,6 +209,9 @@ export function createGateway({
   instanceId = process.env.INLOE_INSTANCE_ID ?? null,
   broadcaster = null,
   resultRoot = process.env.INLOE_RESULT_ROOT ?? path.resolve(process.cwd(), 'data/results'),
+  appApiBaseUrl = process.env.INLOE_APP_API_BASE_URL ?? process.env.INLOE_BID_API_BASE_URL ?? 'http://127.0.0.1:8080',
+  appPublicRateLimit = positiveInt(process.env.INLOE_APP_PUBLIC_RATE_LIMIT, 120),
+  appPublicRateWindowMs = positiveInt(process.env.INLOE_APP_PUBLIC_RATE_WINDOW_MS, 60000),
   recoverOnStart = false,
   metrics: metricsOption = null,
 } = {}) {
@@ -293,8 +297,169 @@ export function createGateway({
   const executions = new Map();
   const taskScopes = new Map();
   const sseClients = new Set();
+  const appPublicHits = new Map();
+  const appApiBase = String(appApiBaseUrl).replace(/\/+$/, '');
   let draining = false;
   let ready = false;
+
+  // ---------- 应用工坊运行时入口 /apps/{slug}/：访问判定由 Java 业务层负责，网关只做代理与公共访问限流 ----------
+
+  function escapeHtml(value) {
+    return String(value ?? '')
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function sendAppError(res, status, code, message) {
+    const safeStatus = Number.isInteger(status) && status >= 400 && status <= 599 ? status : 502;
+    const title = code === 'AUTH_REQUIRED' ? '需要登录后访问'
+      : code === 'APP_STOPPED' ? '应用已停止'
+        : code === 'APP_RATE_LIMITED' ? '访问过于频繁'
+          : code === 'APP_FORBIDDEN' ? '无权访问该应用'
+            : code === 'APP_NOT_FOUND' ? '应用不存在'
+              : '应用暂时不可用';
+    const login = code === 'AUTH_REQUIRED'
+      ? '<p><a href="/login">前往登录</a></p>'
+      : '';
+    const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#e2e8f0;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}.card{max-width:440px;margin:24px;padding:28px 32px;border-radius:16px;background:#1e293b;border:1px solid #334155;box-shadow:0 20px 50px rgba(0,0,0,.35)}h1{margin:0 0 12px;font-size:20px}code{color:#93c5fd;font-size:12px}p{line-height:1.7;color:#cbd5e1;margin:8px 0}a{color:#93c5fd}</style></head><body><div class="card"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p><p><code>${escapeHtml(code)}</code></p>${login}</div></body></html>`;
+    res.writeHead(safeStatus, {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+    });
+    res.end(html);
+  }
+
+  function clientIpOf(req) {
+    const raw = req.headers['x-real-ip']
+      ?? String(req.headers['x-forwarded-for'] ?? '').split(',')[0]
+      ?? req.socket?.remoteAddress
+      ?? 'unknown';
+    return String(raw).trim().slice(0, 64) || 'unknown';
+  }
+
+  function allowPublicRequest(key, now = Date.now()) {
+    if (appPublicHits.size > 5000) {
+      for (const [entryKey, entry] of appPublicHits) {
+        if (entry.resetAt <= now) appPublicHits.delete(entryKey);
+      }
+    }
+    const current = appPublicHits.get(key);
+    if (!current || current.resetAt <= now) {
+      appPublicHits.set(key, { count: 1, resetAt: now + appPublicRateWindowMs });
+      return true;
+    }
+    current.count += 1;
+    return current.count <= appPublicRateLimit;
+  }
+
+  async function fetchProxyDecision(slug, cookieHeader) {
+    const headers = { accept: 'application/json' };
+    if (cookieHeader) headers.cookie = cookieHeader;
+    const response = await fetch(`${appApiBase}/internal/apps/${encodeURIComponent(slug)}/proxy-target`, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(4000),
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok || !payload) {
+      throw Object.assign(new Error(`访问判定服务返回 HTTP ${response.status}`), { code: 'APP_PROXY_UNAVAILABLE' });
+    }
+    return payload;
+  }
+
+  async function handleAppProxy(req, res, url) {
+    if (!['GET', 'HEAD'].includes(req.method)) {
+      res.setHeader('allow', 'GET, HEAD');
+      return sendAppError(res, 405, 'APP_METHOD_NOT_ALLOWED', '应用入口仅支持 GET/HEAD');
+    }
+    if (url.pathname === '/apps' || url.pathname === '/apps/') {
+      return sendAppError(res, 404, 'APP_NOT_FOUND', '缺少应用访问标识');
+    }
+    const match = /^\/apps\/([a-z0-9][a-z0-9-]{2,40})(\/.*)?$/.exec(url.pathname);
+    if (!match) {
+      return sendAppError(res, 404, 'APP_NOT_FOUND', '应用不存在');
+    }
+    const slug = match[1];
+    const rest = match[2] ?? '';
+    if (rest === '') {
+      res.writeHead(301, { location: `/apps/${slug}/${url.search}`, 'cache-control': 'no-store' });
+      return res.end();
+    }
+    if (rest.includes('..') || rest.includes('\\')) {
+      return sendAppError(res, 400, 'APP_BAD_PATH', '应用访问路径非法');
+    }
+
+    let decision;
+    try {
+      decision = await fetchProxyDecision(slug, req.headers.cookie ?? '');
+    } catch (err) {
+      console.error('[gateway:apps] proxy-target failed', slug, err.code ?? err.message);
+      return sendAppError(res, 502, 'APP_GATEWAY_UNAVAILABLE', '应用服务暂时不可用，请稍后重试');
+    }
+    if (!decision?.allowed) {
+      const status = Number.isInteger(decision?.status) ? decision.status : 403;
+      return sendAppError(res, status, decision?.code ?? 'APP_FORBIDDEN', decision?.message ?? '无权访问该应用');
+    }
+    if (decision.accessMode === 'PUBLIC' && !allowPublicRequest(`${clientIpOf(req)}:${slug}`)) {
+      res.setHeader('retry-after', '60');
+      return sendAppError(res, 429, 'APP_RATE_LIMITED', '公开应用访问过于频繁，请稍后再试');
+    }
+
+    // 目标必须是 inloe-apps 命名空间内与 slug 对应的应用 Service，防止任何 SSRF 偏移
+    const expectedHost = `inloe-app-${slug}.inloe-apps.svc.cluster.local:8080`;
+    if (decision.targetHost !== expectedHost) {
+      console.error('[gateway:apps] unexpected target host', slug, decision.targetHost);
+      return sendAppError(res, 502, 'APP_TARGET_INVALID', '应用目标地址校验失败');
+    }
+    const upstreamUrl = new URL(`http://${decision.targetHost}`);
+    const headers = {
+      host: decision.targetHost,
+      accept: req.headers.accept ?? '*/*',
+      'accept-encoding': 'identity',
+      'user-agent': req.headers['user-agent'] ?? 'inloe-gateway-app-proxy',
+    };
+    const proxyReq = http.request({
+      protocol: 'http:',
+      hostname: upstreamUrl.hostname,
+      port: upstreamUrl.port || 80,
+      method: req.method,
+      path: `${rest}${url.search}`,
+      headers,
+      timeout: 15000,
+    }, (upstream) => {
+      const allowedHeaders = new Set([
+        'content-type', 'content-length',
+        'content-encoding', 'x-content-type-options', 'content-security-policy',
+        'referrer-policy', 'permissions-policy', 'x-frame-options', 'location',
+      ]);
+      const outHeaders = { 'cache-control': 'no-store' };
+      for (const [name, value] of Object.entries(upstream.headers)) {
+        if (!allowedHeaders.has(name)) continue;
+        if (name === 'location' && typeof value === 'string' && value.startsWith('/') && !value.startsWith('/apps/')) {
+          outHeaders[name] = `/apps/${slug}${value}`;
+        } else {
+          outHeaders[name] = value;
+        }
+      }
+      res.writeHead(upstream.statusCode ?? 502, outHeaders);
+      upstream.pipe(res);
+    });
+    proxyReq.on('timeout', () => {
+      proxyReq.destroy(Object.assign(new Error('应用响应超时'), { code: 'APP_UPSTREAM_TIMEOUT' }));
+    });
+    proxyReq.on('error', (err) => {
+      console.error('[gateway:apps] upstream failed', slug, err.code ?? err.message);
+      if (!res.headersSent) {
+        sendAppError(res, err.code === 'APP_UPSTREAM_TIMEOUT' ? 504 : 502,
+          err.code === 'APP_UPSTREAM_TIMEOUT' ? 'APP_UPSTREAM_TIMEOUT' : 'APP_UPSTREAM_UNAVAILABLE',
+          '应用暂时无法访问，请稍后重试');
+      } else {
+        res.destroy();
+      }
+    });
+    proxyReq.end();
+  }
 
   const staleBefore = (now = Date.now()) => new Date(now - ownerLeaseMs).toISOString();
   const ownershipOf = (task) => task?.ownerInstanceId ?? null;
@@ -719,6 +884,13 @@ export function createGateway({
       return { approvalId, promise };
     },
     async setResult(result) {
+      if (isAppBuilderTaskType(task.taskType) || isAppBuilderTaskType(task.agentProfile)) {
+        const invalid = validateAppBuilderResult(result);
+        if (invalid) {
+          throw Object.assign(new Error(`应用工坊结果不符合契约：${invalid}`), { code: 'GW_RESULT_INVALID' });
+        }
+        return store.setResult(task.taskId, result);
+      }
       if (isBbmgTaskType(task.taskType)) {
         // BBMG 九个环节返回 {status,data,issues} 信封，不走 tender-analysis 归一化；不合契约直接失败
         const invalid = validateBbmgEnvelope(task.taskType, result);
@@ -1081,6 +1253,10 @@ export function createGateway({
     const p = url.pathname.replace(/\/+$/, '') || '/';
 
     try {
+      if (url.pathname === '/apps' || url.pathname.startsWith('/apps/')) {
+        return await handleAppProxy(req, res, url);
+      }
+
       if (req.method === 'GET' && p === '/healthz') {
         // 存活探针不依赖 MySQL：数据库故障时由 /readyz 摘流，避免重启所有 Pod
         let tasks = null;
@@ -1219,7 +1395,7 @@ export function createGateway({
         if (orgId && (orgId.length > 32 || !/^[A-Za-z0-9_-]+$/.test(orgId))) {
           throw new GatewayError('GW_BAD_REQUEST', 400, 'x-inloe-org 格式非法');
         }
-        const allowlist = resolveToolAllowlist(body.context?.toolAllowlist, body.agentProfile);
+        const allowlist = resolveToolAllowlist(body.context?.toolAllowlist, body.agentProfile, body.taskType);
 
         // 幂等重放不再校验文件与截止时间（可能已被清理/时间已过）；新任务在入队前完成校验
         const existing = body.clientRequestId

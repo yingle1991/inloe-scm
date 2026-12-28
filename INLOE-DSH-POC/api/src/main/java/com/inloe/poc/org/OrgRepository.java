@@ -195,6 +195,18 @@ public class OrgRepository {
         return count == null ? 0 : count;
     }
 
+    /** 按组织分组统计用户数，避免组织列表逐条查询。 */
+    public Map<String, Long> userCounts(String tenantId) {
+        Map<String, Long> counts = new LinkedHashMap<>();
+        jdbc.query(
+                "SELECT org_id, COUNT(*) AS cnt FROM sys_user WHERE tenant_id = ? AND org_id IS NOT NULL"
+                        + " GROUP BY org_id",
+                rs -> {
+                    counts.put(rs.getString("org_id"), rs.getLong("cnt"));
+                }, tenantId);
+        return counts;
+    }
+
     public List<String> tenantIds() {
         List<String> ids = new ArrayList<>();
         ids.addAll(jdbc.query("SELECT DISTINCT tenant_id FROM sys_user",

@@ -12,7 +12,9 @@
 """
 import hashlib
 import json
+import os
 import sys
+import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -264,6 +266,46 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(200, {"ok": True})
 
     # ---------------- 用户记忆（数据口） ----------------
+    def _java_token_identity(self, raw):
+        """用 INLOE API 内部校验接口把 Java 令牌换成身份与权限；不可用时返回 None。"""
+        base = (os.environ.get("INLOE_API_BASE_URL") or "").strip().rstrip("/")
+        secret = (os.environ.get("INLOE_INTERNAL_TOKEN_SECRET") or "").strip()
+        if not base or not secret or not raw:
+            return None
+        request = urllib.request.Request(
+            base + "/internal/auth/verify",
+            data=json.dumps({"token": raw}).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "X-Internal-Token": secret,
+                "Accept": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=3) as response:
+                body = json.loads(response.read().decode("utf-8"))
+        except Exception:
+            return None
+        if not isinstance(body, dict) or not body.get("ok"):
+            return None
+        identity = body.get("identity")
+        permissions = body.get("permissions")
+        if not isinstance(identity, dict) or not isinstance(permissions, list):
+            return None
+        perms = [p for p in permissions if isinstance(p, str)]
+        if not perms:
+            return None
+        return {
+            "username": str(identity.get("username") or ""),
+            "name": str(identity.get("name") or ""),
+            "dept": str(identity.get("dept") or ""),
+            "role": str(identity.get("role") or ""),
+            "user_id": str(identity.get("user_id") or ""),
+            "tenant_id": str(identity.get("tenant_id") or ""),
+            "_permissions": perms,
+        }
+
     def _memory_user(self):
         """解析 Bearer 会话并校验 Inloe 权限；失败时已应答，返回 None。"""
         raw = ""
@@ -272,6 +314,9 @@ class Handler(BaseHTTPRequestHandler):
             raw = authz[7:].strip()
         record, _session = users_mod.session_identity(raw)
         if record is None:
+            record = self._java_token_identity(raw)
+            if record is not None:
+                return record
             self._send_json(401, {"error": "unauthorized",
                                   "reason": "会话缺失、过期或用户已禁用"})
             return None
@@ -333,7 +378,7 @@ class Handler(BaseHTTPRequestHandler):
         if not app:
             self._send_json(400, {"error": "bad_param", "hint": "缺少 app 参数"})
             return
-        data = managed_mod.get_managed(app)
+        data = managed_mod.get_managed_for_app(app)
         users_mod.ops_log(self.server.policy, "managed_get",
                           "拉取受管设置（%s）" % app, self._peer_ip(), ok=True)
         self._send_json(200, {"ok": True, "app": app, "sections": data})

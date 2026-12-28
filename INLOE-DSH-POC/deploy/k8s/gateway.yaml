@@ -31,8 +31,8 @@ data:
   INLOE_OWNER_LEASE_MS: "30000"
   INLOE_DRAIN_TIMEOUT_MS: "30000"
   INLOE_APPROVAL_TIMEOUT_MINUTES: "0"
-  # 复杂行业方案在多步检索下可能超过 5 分钟，默认放宽到 10 分钟；仍可用 context.deadlineAt 覆盖
-  INLOE_TASK_TIMEOUT_MS: "600000"
+  # 复杂行业方案/按百条清单逐条审核可能超过 10 分钟，默认放宽到 30 分钟；仍可用 context.deadlineAt 覆盖
+  INLOE_TASK_TIMEOUT_MS: "1800000"
   # K8s 节点首次拉起 DSH 进程 initialize 握手实测约 8.6–9.2s，默认 8000ms 会误超时
   INLOE_DSH_STARTUP_TIMEOUT_MS: "30000"
   INLOE_DSH_MAX_PROCESSES: "8"

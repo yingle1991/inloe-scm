@@ -389,7 +389,7 @@ class AdminHandler(BaseHTTPRequestHandler):
             return
         if path == "/admin/api/managed":
             self._send_json(200, {
-                "apps": {app: managed_mod.get_managed_masked(app)
+                "apps": {app: managed_mod.admin_view(app)
                          for app in ((load_policy().get("apps") or {}).keys())},
             })
             return
@@ -624,7 +624,7 @@ class AdminHandler(BaseHTTPRequestHandler):
             _ops_log(policy, "managed_set", "更新受管设置（%s，%d 段）"
                      % (app, len(saved) - 1), ip, ok=True)
             self._send_json(200, {"ok": True, "app": app,
-                                  "sections": managed_mod.get_managed_masked(app)})
+                                  "sections": managed_mod.admin_view(app)})
             return
 
         if path == "/admin/api/packages/managed":

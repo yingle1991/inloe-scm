@@ -1,6 +1,7 @@
 package com.inloe.poc.web;
 
 import com.inloe.poc.auth.PilotUserPrincipal;
+import com.inloe.poc.persistence.TaskLiveHub;
 import com.inloe.poc.persistence.TaskPage;
 import jakarta.validation.Valid;
 import java.util.List;
@@ -17,6 +18,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 /**
  * 业务侧任务 API。授权、网关调用、落库与审计统一由 TaskService 完成。
@@ -26,9 +28,11 @@ import org.springframework.web.bind.annotation.RestController;
 public class TaskController {
 
     private final TaskService tasks;
+    private final TaskLiveHub liveHub;
 
-    public TaskController(TaskService tasks) {
+    public TaskController(TaskService tasks, TaskLiveHub liveHub) {
         this.tasks = tasks;
+        this.liveHub = liveHub;
     }
 
     @PostMapping
@@ -75,6 +79,27 @@ public class TaskController {
             @PathVariable String taskId,
             @AuthenticationPrincipal PilotUserPrincipal user) {
         return tasks.get(taskId, user);
+    }
+
+    /** 任务实时进度：先做访问校验并触发事件订阅，再由本地事件落库广播轻量快照。 */
+    @GetMapping(value = "/{taskId}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter stream(
+            @PathVariable String taskId,
+            @AuthenticationPrincipal PilotUserPrincipal user) {
+        String id = safeTaskId(taskId);
+        tasks.get(id, user);
+        SseEmitter emitter = new SseEmitter(0L);
+        liveHub.register(id, emitter);
+        liveHub.publish(id);
+        return emitter;
+    }
+
+    /** 思考原文按需加载：事件只带 turn/step 元信息。 */
+    @GetMapping("/{taskId}/thinking")
+    public Map<String, Object> thinking(
+            @PathVariable String taskId,
+            @AuthenticationPrincipal PilotUserPrincipal user) {
+        return tasks.thinking(safeTaskId(taskId), user);
     }
 
     @GetMapping("/{taskId}/result")
@@ -136,5 +161,9 @@ public class TaskController {
             @PathVariable String taskId,
             @AuthenticationPrincipal PilotUserPrincipal user) {
         return tasks.cancel(taskId, user);
+    }
+
+    private static String safeTaskId(String taskId) {
+        return taskId == null ? "" : taskId.replaceAll("[^A-Za-z0-9_-]", "");
     }
 }

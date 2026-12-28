@@ -8,7 +8,7 @@ const SECTIONS = ['qualifications', 'keyTerms', 'risks', 'clarifications'];
 // 结果对象的一级字段：修复后必须与原文出现过的字段一一对应，避免“补括号补成合法 JSON 但整段被吞”
 const RESULT_KEYS = [
   'status', 'summary', 'overview', 'qualifications', 'scoring',
-  'keyTerms', 'risks', 'checklistFindings', 'clarifications', 'meta',
+  'keyTerms', 'risks', 'checklistFindings', 'clarifications', 'logicIssues', 'meta',
 ];
 
 export function salvageSubmittedResult(message) {
@@ -79,6 +79,7 @@ const SECTION_FIELDS = {
   risks: 'description',
   clarifications: 'question',
   checklistFindings: 'itemId',
+  logicIssues: 'title',
 };
 
 function repairJsonBySections(args) {

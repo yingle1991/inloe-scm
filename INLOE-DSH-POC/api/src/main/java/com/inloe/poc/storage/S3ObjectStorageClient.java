@@ -59,6 +59,13 @@ public class S3ObjectStorageClient implements ObjectStorageClient {
     }
 
     @Override
+    public PresignedUrl presignGetInternal(String key) {
+        SigV4Signer.Presigned presigned = signer.presign(
+                "GET", objectUri(key, endpoint), Duration.ofSeconds(props.presignTtlSeconds()));
+        return new PresignedUrl(presigned.url(), presigned.expiresAt());
+    }
+
+    @Override
     public void put(String key, byte[] content, String contentType) {
         HttpResponse<byte[]> res = execute("PUT", objectUri(key, endpoint),
                 Map.of("content-type", contentType == null ? "application/octet-stream" : contentType),
@@ -86,8 +93,7 @@ public class S3ObjectStorageClient implements ObjectStorageClient {
     @Override
     public InputStream open(String key) {
         // 服务端读取走内网 endpoint；外部预签名地址在容器内不可达
-        String url = signer.presign(
-                "GET", objectUri(key, endpoint), Duration.ofSeconds(props.presignTtlSeconds())).url();
+        String url = presignGetInternal(key).url();
         HttpRequest req = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofSeconds(30))
                 .GET()

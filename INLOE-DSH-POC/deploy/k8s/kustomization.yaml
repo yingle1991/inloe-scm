@@ -5,10 +5,12 @@ kind: Kustomization
 resources:
   - gateway.yaml
   - zc-mcp-gateway.yaml
+  - dsh-web.yaml
   - mysql.yaml
   - redis.yaml
   - minio.yaml
   - api.yaml
+  - video-provider.yaml
   - web.yaml
   - ingress.yaml
   - hpa.yaml

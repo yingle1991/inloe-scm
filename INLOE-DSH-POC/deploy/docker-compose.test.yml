@@ -51,6 +51,7 @@ services:
       - ../db/migrations/20261223_bid_supplier_materials.sql:/docker-entrypoint-initdb.d/21-bid-supplier-materials.sql:ro
       - ../db/migrations/20261224_video_knowledge.sql:/docker-entrypoint-initdb.d/22-video-knowledge.sql:ro
       - ../db/migrations/20261225_video_kb_chunk_map.sql:/docker-entrypoint-initdb.d/23-video-kb-chunk-map.sql:ro
+      - ../db/migrations/20261235_bid_document_task.sql:/docker-entrypoint-initdb.d/24-bid-document-task.sql:ro
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-p${MYSQL_ROOT_PASSWORD:-inloe_poc}"]
       interval: 10s

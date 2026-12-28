@@ -24,7 +24,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class BidUploadService {
 
-    private static final long DEFAULT_MAX_BYTES = 20L * 1024 * 1024;
+    private static final long DEFAULT_MAX_BYTES = 100L * 1024 * 1024;
 
     /** 与原文解析器能力对齐：旧版 .doc 是二进制格式，解析出来是乱码，直接拒收并提示另存。 */
     private static final Map<String, String> CONTENT_TYPES = Map.of(

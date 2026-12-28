@@ -35,7 +35,7 @@ public record ObjectStorageProperties(
             presignTtlSeconds = 600;
         }
         if (maxObjectBytes <= 0) {
-            maxObjectBytes = 20L * 1024 * 1024;
+            maxObjectBytes = 100L * 1024 * 1024;
         }
     }
 

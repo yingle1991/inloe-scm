@@ -6,6 +6,7 @@ import com.inloe.poc.auth.TaskAccessGuard;
 import com.inloe.poc.files.DocumentBridge;
 import com.inloe.poc.gateway.AgentGatewayClient;
 import com.inloe.poc.metrics.TaskMetrics;
+import com.inloe.poc.persistence.EventDescriptions;
 import com.inloe.poc.persistence.ReviewRecord;
 import com.inloe.poc.persistence.TaskAccess;
 import com.inloe.poc.persistence.TaskEventRecord;
@@ -373,8 +374,17 @@ public class TaskService {
             Map<String, Object> view = new LinkedHashMap<>();
             view.put("taskId", local.taskId());
             view.put("eventId", event.eventId());
+            Map<String, Object> described = EventDescriptions.view(event);
             view.put("seq", event.seq());
             view.put("type", event.type());
+            view.put("label", described.get("label"));
+            view.put("detail", described.get("detail"));
+            if (described.containsKey("turn")) {
+                view.put("turn", described.get("turn"));
+            }
+            if (described.containsKey("step")) {
+                view.put("step", described.get("step"));
+            }
             view.put("payload", event.payload());
             view.put("at", event.at() == null ? null : event.at().toString());
             eventViews.add(view);
@@ -457,7 +467,11 @@ public class TaskService {
 
     public Map<String, Object> approve(
             String taskId, ApiDtos.ApprovalRequest approval, PilotUserPrincipal user) {
-        accessGuard.requireApprove(taskId, user);
+        boolean appWorkshop = persistence.findTask(taskId)
+                .map(task -> "inloe-app-builder".equals(task.agentProfile())
+                        || "inloe-app-builder".equals(task.taskType()))
+                .orElse(false);
+        accessGuard.requireApprove(taskId, user, appWorkshop);
         ApiDtos.ApprovalRequest effective = new ApiDtos.ApprovalRequest(
                 approval.approvalId(), approval.decision(), user.userId(), approval.reason());
         Map<String, Object> response = gateway.approve(taskId, effective, user.tenantId());

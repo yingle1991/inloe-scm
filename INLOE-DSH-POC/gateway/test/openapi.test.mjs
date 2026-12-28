@@ -144,6 +144,13 @@ const EXPECTED_OPERATIONS = [
   'get /api/notice-sites/runs',
   'get /api/notice-sites/articles',
   'get /api/notice-sites/articles/{id}',
+  'post /api/notice-sites/articles/push',
+  'get /api/notice-sites/articles/push/status',
+  'get /api/notice-sites/push/config',
+  'put /api/notice-sites/push/config',
+  'post /api/notice-sites/push/targets',
+  'put /api/notice-sites/push/targets/{id}',
+  'delete /api/notice-sites/push/targets/{id}',
   'get /api/notice-sites/schedule',
   'put /api/notice-sites/schedule',
 ];

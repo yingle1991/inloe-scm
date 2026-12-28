@@ -5,6 +5,7 @@ import com.inloe.poc.notice.BatchConflictException;
 import com.inloe.poc.notice.MostNoticeCrawler;
 import com.inloe.poc.notice.MostNoticeCron;
 import com.inloe.poc.notice.NoticeArticleAiClassifier;
+import com.inloe.poc.notice.NoticeArticlePushService;
 import com.inloe.poc.notice.NoticeSiteCrawlService;
 import com.inloe.poc.notice.NoticeSiteRepository;
 import com.inloe.poc.notice.SiteCrawlConflictException;
@@ -23,6 +24,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -44,6 +46,8 @@ public class NoticeSiteController {
     private static final DateTimeFormatter TS = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final String DEFAULT_CRON = "0 30 8 * * *";
     private static final String SCHEDULE_OBJECT = "inloe_notice_site_schedule";
+    private static final String PUSH_TARGET_OBJECT = "inloe_notice_push_target";
+    private static final String DEFAULT_PUSH_TARGET_NAME = "默认推送目标";
     private static final String CHANNEL_GENERIC = "GENERIC";
     private static final String CHANNEL_MOST = "MOST_KJJH";
     private static final List<String> RUN_STATUSES = List.of("QUEUED", "RUNNING", "SUCCEEDED", "FAILED");
@@ -52,13 +56,16 @@ public class NoticeSiteController {
     private final NoticeSiteRepository repository;
     private final NoticeSiteCrawlService crawlService;
     private final NoticeArticleAiClassifier classifier;
+    private final NoticeArticlePushService pushService;
     private final TaskPersistence persistence;
 
     public NoticeSiteController(NoticeSiteRepository repository, NoticeSiteCrawlService crawlService,
-            NoticeArticleAiClassifier classifier, TaskPersistence persistence) {
+            NoticeArticleAiClassifier classifier, NoticeArticlePushService pushService,
+            TaskPersistence persistence) {
         this.repository = repository;
         this.crawlService = crawlService;
         this.classifier = classifier;
+        this.pushService = pushService;
         this.persistence = persistence;
     }
 
@@ -76,6 +83,15 @@ public class NoticeSiteController {
     }
 
     public record ClassifyRequest(Boolean force) {
+    }
+
+    public record PushRequest(Boolean force, Long articleId, String province, Integer limit, Long targetId) {
+    }
+
+    public record PushConfigRequest(String endpointUrl) {
+    }
+
+    public record PushTargetRequest(String name, String endpointUrl, Boolean enabled) {
     }
 
     @GetMapping
@@ -351,6 +367,185 @@ public class NoticeSiteController {
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(classifyStatusMap());
     }
 
+    @GetMapping("/push/config")
+    public Map<String, Object> pushConfig() {
+        return pushConfigMap();
+    }
+
+    @PutMapping("/push/config")
+    public Map<String, Object> updatePushConfig(@RequestBody(required = false) PushConfigRequest request,
+            @AuthenticationPrincipal PilotUserPrincipal user) {
+        requireAdmin(user);
+        if (request == null || request.endpointUrl() == null || request.endpointUrl().isBlank()) {
+            throw new IllegalArgumentException("推送端点地址不能为空");
+        }
+        String endpointUrl = NoticeArticlePushService.normalizeEndpointUrl(request.endpointUrl());
+        if (repository.existsPushTargetEndpoint(endpointUrl, 1L)) {
+            throw new IllegalArgumentException("该推送端点已被其他推送目标使用：" + endpointUrl);
+        }
+        Optional<NoticeSiteRepository.PushTarget> existing = repository.findPushTarget(1L);
+        String name = existing.map(NoticeSiteRepository.PushTarget::name).orElse(DEFAULT_PUSH_TARGET_NAME);
+        boolean enabled = existing.map(NoticeSiteRepository.PushTarget::enabled).orElse(true);
+        repository.upsertDefaultPushTarget(name, endpointUrl, enabled, user.userId());
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("targetId", 1L);
+        detail.put("name", name);
+        detail.put("endpointUrl", endpointUrl);
+        detail.put("enabled", enabled);
+        audit(user, "NOTICE_PUSH_CONFIG_UPDATED", PUSH_TARGET_OBJECT, detail);
+        return pushConfigMap();
+    }
+
+    @PostMapping("/push/targets")
+    public Map<String, Object> createPushTarget(@RequestBody(required = false) PushTargetRequest request,
+            @AuthenticationPrincipal PilotUserPrincipal user) {
+        requireAdmin(user);
+        String name = normalizePushTargetName(request == null ? null : request.name());
+        String endpointUrl = NoticeArticlePushService.normalizeEndpointUrl(
+                request == null ? null : request.endpointUrl());
+        boolean enabled = request == null || request.enabled() == null || request.enabled();
+        pushService.ensureDefaultTargetPersisted(user.userId());
+        if (repository.existsPushTargetEndpoint(endpointUrl, null)) {
+            throw new IllegalArgumentException("该推送端点已被其他推送目标使用：" + endpointUrl);
+        }
+        long id = repository.createPushTarget(name, endpointUrl, enabled, user.userId());
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("targetId", id);
+        detail.put("name", name);
+        detail.put("endpointUrl", endpointUrl);
+        detail.put("enabled", enabled);
+        audit(user, "NOTICE_PUSH_TARGET_CREATED", PUSH_TARGET_OBJECT, detail);
+        return pushConfigMap();
+    }
+
+    @PutMapping("/push/targets/{id}")
+    public ResponseEntity<Map<String, Object>> updatePushTarget(@PathVariable long id,
+            @RequestBody(required = false) PushTargetRequest request,
+            @AuthenticationPrincipal PilotUserPrincipal user) {
+        requireAdmin(user);
+        pushService.ensureDefaultTargetPersisted(user.userId());
+        Optional<NoticeSiteRepository.PushTarget> existingOpt = repository.findPushTarget(id);
+        if (existingOpt.isEmpty()) {
+            return notFound("NOTICE_PUSH_TARGET_NOT_FOUND", "推送目标不存在：" + id);
+        }
+        NoticeSiteRepository.PushTarget existing = existingOpt.get();
+        String name = request != null && request.name() != null
+                ? normalizePushTargetName(request.name())
+                : existing.name();
+        String endpointUrl = request != null && request.endpointUrl() != null
+                ? NoticeArticlePushService.normalizeEndpointUrl(request.endpointUrl())
+                : existing.endpointUrl();
+        boolean enabled = request != null && request.enabled() != null ? request.enabled() : existing.enabled();
+        if (repository.existsPushTargetEndpoint(endpointUrl, id)) {
+            throw new IllegalArgumentException("该推送端点已被其他推送目标使用：" + endpointUrl);
+        }
+        repository.updatePushTarget(id, name, endpointUrl, enabled, user.userId());
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("targetId", id);
+        detail.put("name", name);
+        detail.put("endpointUrl", endpointUrl);
+        detail.put("enabled", enabled);
+        audit(user, "NOTICE_PUSH_TARGET_UPDATED", PUSH_TARGET_OBJECT, detail);
+        return ResponseEntity.ok(pushConfigMap());
+    }
+
+    @DeleteMapping("/push/targets/{id}")
+    public ResponseEntity<Map<String, Object>> deletePushTarget(@PathVariable long id,
+            @AuthenticationPrincipal PilotUserPrincipal user) {
+        requireAdmin(user);
+        pushService.ensureDefaultTargetPersisted(user.userId());
+        Optional<NoticeSiteRepository.PushTarget> existingOpt = repository.findPushTarget(id);
+        if (existingOpt.isEmpty()) {
+            return notFound("NOTICE_PUSH_TARGET_NOT_FOUND", "推送目标不存在：" + id);
+        }
+        if (pushService.status().targets().size() <= 1) {
+            throw new IllegalArgumentException("至少保留一个推送目标；如不再推送可将其停用");
+        }
+        NoticeSiteRepository.PushTarget existing = existingOpt.get();
+        repository.deletePushTarget(id);
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("targetId", id);
+        detail.put("name", existing.name());
+        detail.put("endpointUrl", existing.endpointUrl());
+        audit(user, "NOTICE_PUSH_TARGET_DELETED", PUSH_TARGET_OBJECT, detail);
+        return ResponseEntity.ok(pushConfigMap());
+    }
+
+    @GetMapping("/articles/push/status")
+    public Map<String, Object> pushStatus() {
+        return pushStatusMap();
+    }
+
+    @PostMapping("/articles/push")
+    public ResponseEntity<Map<String, Object>> pushArticles(
+            @RequestBody(required = false) PushRequest request,
+            @AuthenticationPrincipal PilotUserPrincipal user) {
+        requireAdmin(user);
+        boolean force = request != null && Boolean.TRUE.equals(request.force());
+        Long articleId = request == null ? null : request.articleId();
+        String province = request == null ? null : request.province();
+        Integer limit = request == null ? null : request.limit();
+        Long targetId = request == null ? null : request.targetId();
+        NoticeArticlePushService.PushStatus current = pushService.status();
+        if (!current.tokenConfigured()) {
+            return pushConfigError("NOTICE_PUSH_NOT_CONFIGURED",
+                    "未配置资讯推送令牌（INLOE_NOTICE_PUSH_TOKEN）");
+        }
+        if (targetId == null) {
+            boolean hasEnabled = current.targets().stream()
+                    .anyMatch(t -> t.enabled() && t.configured());
+            if (!hasEnabled) {
+                return pushConfigError("NOTICE_PUSH_NOT_CONFIGURED",
+                        "没有启用的推送目标，请先在“推送配置”中维护");
+            }
+        } else {
+            NoticeArticlePushService.TargetPushStatus target = current.targets().stream()
+                    .filter(t -> t.targetId() == targetId)
+                    .findFirst()
+                    .orElse(null);
+            if (target == null) {
+                return notFound("NOTICE_PUSH_TARGET_NOT_FOUND", "推送目标不存在：" + targetId);
+            }
+            if (!target.enabled()) {
+                throw new IllegalArgumentException("推送目标已停用：" + target.targetName());
+            }
+            if (!target.configured()) {
+                throw new IllegalArgumentException("推送目标未配置端点地址：" + target.targetName());
+            }
+        }
+        if (!pushService.start(force, articleId, province, limit, targetId)) {
+            Map<String, Object> error = new LinkedHashMap<>();
+            error.put("code", "NOTICE_PUSH_RUNNING");
+            error.put("message", "已有资讯推送任务在运行，请等待完成后再发起");
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", error));
+        }
+        NoticeArticlePushService.PushStatus status = pushService.status();
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("force", force);
+        detail.put("articleId", articleId);
+        detail.put("province", province);
+        detail.put("limit", limit);
+        detail.put("targetId", targetId);
+        if (targetId == null) {
+            detail.put("targetIds", current.targets().stream()
+                    .filter(t -> t.enabled() && t.configured())
+                    .map(NoticeArticlePushService.TargetPushStatus::targetId)
+                    .toList());
+        }
+        detail.put("total", status.total());
+        detail.put("succeeded", status.succeeded());
+        detail.put("failed", status.failed());
+        audit(user, "NOTICE_ARTICLE_PUSH_STARTED", "inloe_notice_article", detail);
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(pushStatusMap());
+    }
+
+    private static ResponseEntity<Map<String, Object>> pushConfigError(String code, String message) {
+        Map<String, Object> error = new LinkedHashMap<>();
+        error.put("code", code);
+        error.put("message", message);
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("error", error));
+    }
+
     @GetMapping("/schedule")
     public Map<String, Object> schedule() {
         return repository.findSchedule().map(NoticeSiteController::scheduleMap).orElseGet(() -> {
@@ -523,9 +718,108 @@ public class NoticeSiteController {
         return map;
     }
 
+    private Map<String, Object> pushStatusMap() {
+        NoticeArticlePushService.PushStatus s = pushService.status();
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("configured", s.configured());
+        map.put("running", s.running());
+        map.put("total", s.total());
+        map.put("processed", s.processed());
+        map.put("succeeded", s.succeeded());
+        map.put("failed", s.failed());
+        map.put("startedAt", s.startedAt());
+        map.put("finishedAt", s.finishedAt());
+        map.put("message", s.message());
+        map.put("error", s.error());
+        map.put("force", s.force());
+        map.put("tokenConfigured", s.tokenConfigured());
+        List<Map<String, Object>> targetMaps = new ArrayList<>();
+        NoticeSiteRepository.PushStats primaryStats = null;
+        for (NoticeArticlePushService.TargetPushStatus t : s.targets()) {
+            NoticeSiteRepository.PushStats stats = repository.pushStats(t.targetId());
+            if (primaryStats == null) {
+                primaryStats = stats;
+            }
+            Map<String, Object> tm = new LinkedHashMap<>();
+            tm.put("targetId", t.targetId());
+            tm.put("name", t.targetName());
+            tm.put("endpointUrl", t.endpointUrl());
+            tm.put("enabled", t.enabled());
+            tm.put("source", t.source());
+            tm.put("configured", t.configured());
+            tm.put("running", t.running());
+            tm.put("total", t.total());
+            tm.put("processed", t.processed());
+            tm.put("succeeded", t.succeeded());
+            tm.put("failed", t.failed());
+            tm.put("startedAt", t.startedAt());
+            tm.put("finishedAt", t.finishedAt());
+            tm.put("message", t.message());
+            tm.put("error", t.error());
+            tm.put("force", t.force());
+            tm.put("updatedBy", t.updatedBy());
+            tm.put("updatedAt", t.updatedAt());
+            tm.put("eligibleArticles", stats.eligibleArticles());
+            tm.put("pushedArticles", stats.pushedArticles());
+            tm.put("totalDocuments", stats.totalDocuments());
+            tm.put("pushedDocuments", stats.pushedDocuments());
+            tm.put("failedDocuments", stats.failedDocuments());
+            tm.put("lastPushedAt", format(stats.lastPushedAt()));
+            targetMaps.add(tm);
+        }
+        NoticeArticlePushService.TargetPushStatus primary = s.targets().isEmpty() ? null : s.targets().get(0);
+        map.put("targetCount", targetMaps.size());
+        map.put("targets", targetMaps);
+        map.put("eligibleArticles", primaryStats == null ? 0 : primaryStats.eligibleArticles());
+        map.put("pushedArticles", primaryStats == null ? 0 : primaryStats.pushedArticles());
+        map.put("totalDocuments", primaryStats == null ? 0 : primaryStats.totalDocuments());
+        map.put("pushedDocuments", primaryStats == null ? 0 : primaryStats.pushedDocuments());
+        map.put("failedDocuments", primaryStats == null ? 0 : primaryStats.failedDocuments());
+        map.put("lastPushedAt", primaryStats == null ? null : format(primaryStats.lastPushedAt()));
+        map.put("endpointUrl", primary == null ? "" : primary.endpointUrl());
+        map.put("endpointSource", primary == null ? "" : primary.source());
+        return map;
+    }
+
+    private Map<String, Object> pushConfigMap() {
+        NoticeArticlePushService.PushStatus s = pushService.status();
+        NoticeArticlePushService.TargetPushStatus primary = s.targets().isEmpty() ? null : s.targets().get(0);
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("endpointUrl", primary == null ? "" : primary.endpointUrl());
+        map.put("source", primary == null ? "" : primary.source());
+        map.put("tokenConfigured", s.tokenConfigured());
+        map.put("updatedBy", primary == null ? null : primary.updatedBy());
+        map.put("updatedAt", primary == null ? null : primary.updatedAt());
+        List<Map<String, Object>> targets = new ArrayList<>();
+        for (NoticeArticlePushService.TargetPushStatus t : s.targets()) {
+            Map<String, Object> tm = new LinkedHashMap<>();
+            tm.put("id", t.targetId());
+            tm.put("name", t.targetName());
+            tm.put("endpointUrl", t.endpointUrl());
+            tm.put("enabled", t.enabled());
+            tm.put("source", t.source());
+            tm.put("configured", t.configured());
+            tm.put("updatedBy", t.updatedBy());
+            tm.put("updatedAt", t.updatedAt());
+            targets.add(tm);
+        }
+        map.put("targets", targets);
+        return map;
+    }
+
+    private static String normalizePushTargetName(String raw) {
+        String value = raw == null ? "" : raw.trim();
+        if (value.isEmpty()) {
+            throw new IllegalArgumentException("推送目标名称不能为空");
+        }
+        if (value.length() > 128) {
+            throw new IllegalArgumentException("推送目标名称过长（上限 128 字符）");
+        }
+        return value;
+    }
+
     private List<String> allAiCategories() {
         java.util.LinkedHashSet<String> labels = new java.util.LinkedHashSet<>(NoticeArticleAiClassifier.taxonomy());
-        labels.addAll(repository.distinctSiteCategories());
         labels.addAll(repository.distinctAiCategories());
         return new ArrayList<>(labels);
     }

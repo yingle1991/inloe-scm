@@ -9,6 +9,8 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -122,13 +124,82 @@ public class NoticeSiteRepository {
             LocalDateTime lastCrawledAt) {
     }
 
-    public record ArticleClassifyRow(long id, long siteId, String title, String excerpt) {
+    public record ArticleClassifyRow(
+            long id,
+            long siteId,
+            String title,
+            String excerpt,
+            String siteCategory,
+            String institution,
+            String source) {
+
+        public ArticleClassifyRow(long id, long siteId, String title, String excerpt) {
+            this(id, siteId, title, excerpt, null, null, null);
+        }
     }
 
     public record ArticleClassifyStats(long total, long classified, long unclassified) {
     }
 
     public record ArticlePage(long total, List<ArticleSummary> items) {
+    }
+
+    public record ArticleQuery(
+            Long siteId,
+            String keyword,
+            String source,
+            LocalDate publishDateFrom,
+            LocalDate publishDateTo,
+            LocalDateTime crawledAtFrom,
+            LocalDateTime crawledAtTo,
+            String region,
+            List<String> aiCategories,
+            boolean matchAllAiCategories,
+            int limit,
+            int offset) {
+    }
+
+    public record ArticleTagStats(long totalArticles, Map<String, Long> countsByLabel) {
+    }
+
+    public record PushCandidate(
+            long id,
+            String url,
+            String title,
+            String content,
+            String region,
+            LocalDate publishDate,
+            String aiCategory,
+            LocalDateTime lastCrawledAt) {
+    }
+
+    public record PushRecord(
+            long targetId,
+            long articleId,
+            String labelKey,
+            String contentHash,
+            String status,
+            LocalDateTime pushedAt) {
+    }
+
+    public record PushStats(
+            long eligibleArticles,
+            long pushedArticles,
+            long totalDocuments,
+            long pushedDocuments,
+            long failedDocuments,
+            LocalDateTime lastPushedAt) {
+    }
+
+    public record PushTarget(
+            long id,
+            String name,
+            String endpointUrl,
+            boolean enabled,
+            String createdBy,
+            String updatedBy,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt) {
     }
 
     public record Run(
@@ -372,8 +443,10 @@ public class NoticeSiteRepository {
 
     public List<ArticleClassifyRow> listArticlesForClassify(boolean force, Long siteId) {
         StringBuilder sql = new StringBuilder("""
-                SELECT a.id, a.site_id, a.title, LEFT(a.content, 240) AS excerpt
+                SELECT a.id, a.site_id, a.title, LEFT(a.content, 240) AS excerpt,
+                       s.category AS site_category, s.institution AS institution, a.source AS source
                 FROM inloe_notice_article a
+                LEFT JOIN inloe_notice_site s ON s.id = a.site_id
                 WHERE 1 = 1
                 """);
         List<Object> args = new ArrayList<>();
@@ -389,7 +462,10 @@ public class NoticeSiteRepository {
                 rs.getLong("id"),
                 rs.getLong("site_id"),
                 rs.getString("title") == null ? "" : rs.getString("title"),
-                rs.getString("excerpt") == null ? "" : rs.getString("excerpt")), args.toArray());
+                rs.getString("excerpt") == null ? "" : rs.getString("excerpt"),
+                rs.getString("site_category"),
+                rs.getString("institution"),
+                rs.getString("source")), args.toArray());
     }
 
     public void updateArticleClassification(long id, String aiCategory) {
@@ -512,6 +588,105 @@ public class NoticeSiteRepository {
         return new ArticlePage(total == null ? 0 : total, items);
     }
 
+    public ArticlePage searchArticles(ArticleQuery query) {
+        StringBuilder where = new StringBuilder(" WHERE 1 = 1");
+        List<Object> args = new ArrayList<>();
+        if (query.siteId() != null) {
+            where.append(" AND a.site_id = ?");
+            args.add(query.siteId());
+        }
+        if (notBlank(query.keyword())) {
+            String like = "%" + escapeLike(query.keyword().trim()) + "%";
+            where.append(" AND (a.title LIKE ? OR a.source LIKE ? OR a.content LIKE ?"
+                    + " OR a.ai_category LIKE ? OR COALESCE(NULLIF(a.region, ''), s.region) LIKE ?"
+                    + " OR s.site_name LIKE ? OR s.institution LIKE ?)");
+            for (int i = 0; i < 7; i++) {
+                args.add(like);
+            }
+        }
+        if (notBlank(query.source())) {
+            where.append(" AND a.source LIKE ?");
+            args.add("%" + escapeLike(query.source().trim()) + "%");
+        }
+        if (notBlank(query.region())) {
+            where.append(" AND COALESCE(NULLIF(a.region, ''), s.region) LIKE ?");
+            args.add("%" + escapeLike(query.region().trim()) + "%");
+        }
+        if (query.publishDateFrom() != null) {
+            where.append(" AND a.publish_date >= ?");
+            args.add(Date.valueOf(query.publishDateFrom()));
+        }
+        if (query.publishDateTo() != null) {
+            where.append(" AND a.publish_date <= ?");
+            args.add(Date.valueOf(query.publishDateTo()));
+        }
+        if (query.crawledAtFrom() != null) {
+            where.append(" AND a.last_crawled_at >= ?");
+            args.add(toTimestamp(query.crawledAtFrom()));
+        }
+        if (query.crawledAtTo() != null) {
+            where.append(" AND a.last_crawled_at <= ?");
+            args.add(toTimestamp(query.crawledAtTo()));
+        }
+        if (query.aiCategories() != null && !query.aiCategories().isEmpty()) {
+            List<String> clauses = new ArrayList<>();
+            for (String label : query.aiCategories()) {
+                if (notBlank(label)) {
+                    clauses.add("FIND_IN_SET(?, a.ai_category) > 0");
+                    args.add(label.trim());
+                }
+            }
+            if (!clauses.isEmpty()) {
+                where.append(" AND (").append(String.join(
+                        query.matchAllAiCategories() ? " AND " : " OR ", clauses)).append(")");
+            }
+        }
+        Long total = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM inloe_notice_article a JOIN inloe_notice_site s ON s.id = a.site_id" + where,
+                Long.class, args.toArray());
+        List<Object> pageArgs = new ArrayList<>(args);
+        pageArgs.add(query.limit());
+        pageArgs.add(query.offset());
+        List<ArticleSummary> items = jdbc.query("""
+                SELECT a.id, a.site_id, s.site_name,
+                       COALESCE(NULLIF(a.region, ''), s.region) AS region,
+                       a.title, a.url, a.publish_date, a.source, a.ai_category, a.ai_classified_at,
+                       LEFT(a.content, 240) AS excerpt, a.content_length, a.external,
+                       a.first_crawled_at, a.last_crawled_at
+                FROM inloe_notice_article a
+                JOIN inloe_notice_site s ON s.id = a.site_id
+                """ + where + " ORDER BY a.publish_date DESC, a.id DESC LIMIT ? OFFSET ?",
+                (rs, i) -> mapArticleSummary(rs), pageArgs.toArray());
+        return new ArticlePage(total == null ? 0 : total, items);
+    }
+
+    public ArticleTagStats articleTagStats() {
+        Long total = jdbc.queryForObject("SELECT COUNT(*) FROM inloe_notice_article", Long.class);
+        List<String> rows = jdbc.queryForList("SELECT ai_category FROM inloe_notice_article", String.class);
+        Map<String, Long> counts = new LinkedHashMap<>();
+        for (String label : NoticeArticleAiClassifier.taxonomy()) {
+            counts.put(label, 0L);
+        }
+        for (String row : rows) {
+            LinkedHashSet<String> labels = new LinkedHashSet<>();
+            if (row != null) {
+                for (String part : row.split("[,，、;；]")) {
+                    String label = NoticeArticleAiClassifier.canonicalLabel(part);
+                    if (label != null) {
+                        labels.add(label);
+                    }
+                }
+            }
+            if (labels.isEmpty()) {
+                labels.add(NoticeArticleAiClassifier.canonicalOrOther(null));
+            }
+            for (String label : labels) {
+                counts.merge(label, 1L, Long::sum);
+            }
+        }
+        return new ArticleTagStats(total == null ? 0 : total, counts);
+    }
+
     public Optional<ArticleDetail> findArticle(long id) {
         return jdbc.query("""
                 SELECT a.id, a.site_id, s.site_name, s.institution,
@@ -543,6 +718,86 @@ public class NoticeSiteRepository {
                 toLocalTime(rs.getTimestamp("first_crawled_at")),
                 toLocalTime(rs.getTimestamp("last_crawled_at"))),
                 id).stream().findFirst();
+    }
+
+    public List<PushCandidate> listPushCandidates() {
+        return jdbc.query("""
+                SELECT a.id, a.url, a.title, a.content,
+                       COALESCE(NULLIF(a.region, ''), s.region) AS region,
+                       a.publish_date, a.ai_category, a.last_crawled_at
+                FROM inloe_notice_article a
+                JOIN inloe_notice_site s ON s.id = a.site_id
+                WHERE a.content IS NOT NULL AND TRIM(a.content) <> ''
+                ORDER BY a.id
+                """, (rs, i) -> new PushCandidate(
+                rs.getLong("id"),
+                rs.getString("url") == null ? "" : rs.getString("url"),
+                rs.getString("title") == null ? "" : rs.getString("title"),
+                rs.getString("content") == null ? "" : rs.getString("content"),
+                rs.getString("region") == null ? "" : rs.getString("region"),
+                toLocalDate(rs.getDate("publish_date")),
+                rs.getString("ai_category") == null ? "" : rs.getString("ai_category"),
+                toLocalTime(rs.getTimestamp("last_crawled_at"))));
+    }
+
+    public List<PushRecord> listPushRecords(long targetId) {
+        return jdbc.query("""
+                SELECT target_id, article_id, label_key, content_hash, status, pushed_at
+                FROM inloe_notice_article_push
+                WHERE target_id = ?
+                """, (rs, i) -> new PushRecord(
+                rs.getLong("target_id"),
+                rs.getLong("article_id"),
+                rs.getString("label_key"),
+                rs.getString("content_hash"),
+                rs.getString("status"),
+                toLocalTime(rs.getTimestamp("pushed_at"))), targetId);
+    }
+
+    public PushStats pushStats(long targetId) {
+        return jdbc.queryForObject("""
+                SELECT
+                  (SELECT COUNT(*) FROM inloe_notice_article
+                    WHERE content IS NOT NULL AND TRIM(content) <> '') AS eligible_articles,
+                  (SELECT COUNT(DISTINCT article_id) FROM inloe_notice_article_push
+                    WHERE target_id = ? AND status = 'SUCCEEDED') AS pushed_articles,
+                  (SELECT COUNT(*) FROM inloe_notice_article_push
+                    WHERE target_id = ?) AS total_documents,
+                  (SELECT COUNT(*) FROM inloe_notice_article_push
+                    WHERE target_id = ? AND status = 'SUCCEEDED') AS pushed_documents,
+                  (SELECT COUNT(*) FROM inloe_notice_article_push
+                    WHERE target_id = ? AND status = 'FAILED') AS failed_documents,
+                  (SELECT MAX(pushed_at) FROM inloe_notice_article_push
+                    WHERE target_id = ?) AS last_pushed_at
+                """, (rs, i) -> new PushStats(
+                rs.getLong("eligible_articles"),
+                rs.getLong("pushed_articles"),
+                rs.getLong("total_documents"),
+                rs.getLong("pushed_documents"),
+                rs.getLong("failed_documents"),
+                toLocalTime(rs.getTimestamp("last_pushed_at"))),
+                targetId, targetId, targetId, targetId, targetId);
+    }
+
+    public void upsertPushRecord(long targetId, long articleId, String labelKey, String labelValue,
+            String contentHash, boolean succeeded, String error) {
+        String status = succeeded ? "SUCCEEDED" : "FAILED";
+        String message = error == null ? "" : (error.length() > 500 ? error.substring(0, 500) : error);
+        jdbc.update("""
+                INSERT INTO inloe_notice_article_push
+                  (target_id, article_id, label_key, label_value, content_hash, status, last_error,
+                   last_attempt_at, pushed_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, NOW(3), IF(? = 'SUCCEEDED', NOW(3), NULL))
+                ON DUPLICATE KEY UPDATE
+                  label_value = VALUES(label_value),
+                  content_hash = VALUES(content_hash),
+                  status = VALUES(status),
+                  last_error = VALUES(last_error),
+                  last_attempt_at = NOW(3),
+                  pushed_at = IF(VALUES(status) = 'SUCCEEDED', NOW(3), pushed_at)
+                """, targetId, articleId, labelKey == null ? "other" : labelKey,
+                labelValue == null ? "" : labelValue, contentHash == null ? "" : contentHash,
+                status, message, status);
     }
 
     public long createRun(String batchId, long siteId, String triggerType, String mode, String operator,
@@ -685,6 +940,98 @@ public class NoticeSiteRepository {
                 ORDER BY id DESC LIMIT 1
                 """, String.class);
         return ids.isEmpty() ? Optional.empty() : batchStats(ids.get(0));
+    }
+
+    public List<PushTarget> listPushTargets() {
+        return jdbc.query("""
+                SELECT id, name, endpoint_url, enabled, created_by, updated_by, created_at, updated_at
+                FROM inloe_notice_push_target
+                ORDER BY id
+                """, (rs, i) -> mapPushTarget(rs));
+    }
+
+    public Optional<PushTarget> findPushTarget(long id) {
+        return jdbc.query("""
+                SELECT id, name, endpoint_url, enabled, created_by, updated_by, created_at, updated_at
+                FROM inloe_notice_push_target
+                WHERE id = ?
+                """, (rs, i) -> mapPushTarget(rs), id).stream().findFirst();
+    }
+
+    public boolean existsPushTargetEndpoint(String endpointUrl, Long excludeId) {
+        Long count;
+        if (excludeId == null) {
+            count = jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM inloe_notice_push_target WHERE endpoint_url = ?
+                    """, Long.class, endpointUrl);
+        } else {
+            count = jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM inloe_notice_push_target
+                    WHERE endpoint_url = ? AND id <> ?
+                    """, Long.class, endpointUrl, excludeId);
+        }
+        return count != null && count > 0;
+    }
+
+    public long createPushTarget(String name, String endpointUrl, boolean enabled, String actor) {
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        jdbc.update(con -> {
+            PreparedStatement ps = con.prepareStatement("""
+                    INSERT INTO inloe_notice_push_target
+                      (name, endpoint_url, enabled, created_by, updated_by)
+                    VALUES (?, ?, ?, ?, ?)
+                    """, Statement.RETURN_GENERATED_KEYS);
+            ps.setString(1, name);
+            ps.setString(2, endpointUrl);
+            ps.setInt(3, enabled ? 1 : 0);
+            ps.setString(4, actor == null ? "" : actor);
+            ps.setString(5, actor == null ? "" : actor);
+            return ps;
+        }, keyHolder);
+        Number key = keyHolder.getKey();
+        if (key == null) {
+            throw new IllegalStateException("创建推送目标失败：未返回主键");
+        }
+        return key.longValue();
+    }
+
+    public boolean updatePushTarget(long id, String name, String endpointUrl, boolean enabled, String actor) {
+        return jdbc.update("""
+                UPDATE inloe_notice_push_target
+                SET name = ?, endpoint_url = ?, enabled = ?, updated_by = ?, updated_at = NOW(3)
+                WHERE id = ?
+                """, name, endpointUrl, enabled ? 1 : 0, actor == null ? "" : actor, id) > 0;
+    }
+
+    public boolean deletePushTarget(long id) {
+        return jdbc.update("DELETE FROM inloe_notice_push_target WHERE id = ?", id) > 0;
+    }
+
+    public void upsertDefaultPushTarget(String name, String endpointUrl, boolean enabled, String actor) {
+        jdbc.update("""
+                INSERT INTO inloe_notice_push_target
+                  (id, name, endpoint_url, enabled, created_by, updated_by, updated_at)
+                VALUES (1, ?, ?, ?, ?, ?, NOW(3))
+                ON DUPLICATE KEY UPDATE
+                  name = VALUES(name),
+                  endpoint_url = VALUES(endpoint_url),
+                  enabled = VALUES(enabled),
+                  updated_by = VALUES(updated_by),
+                  updated_at = NOW(3)
+                """, name, endpointUrl, enabled ? 1 : 0, actor == null ? "" : actor,
+                actor == null ? "" : actor);
+    }
+
+    private static PushTarget mapPushTarget(java.sql.ResultSet rs) throws java.sql.SQLException {
+        return new PushTarget(
+                rs.getLong("id"),
+                rs.getString("name"),
+                rs.getString("endpoint_url"),
+                rs.getBoolean("enabled"),
+                rs.getString("created_by"),
+                rs.getString("updated_by"),
+                toLocalTime(rs.getTimestamp("created_at")),
+                toLocalTime(rs.getTimestamp("updated_at")));
     }
 
     public Optional<Schedule> findSchedule() {

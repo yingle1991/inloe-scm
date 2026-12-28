@@ -11063,6 +11063,630 @@
           }
         }
       }
+    },
+    "/api/notice-sites/articles/push": {
+      "post": {
+        "tags": [
+          "business-notice-site"
+        ],
+        "operationId": "pushNoticeArticles",
+        "summary": "发起公开公示资讯多目标增量推送",
+        "description": "仅 ADMIN。不传 targetId 时向全部已启用且已配置端点的目标依次推送；传 targetId 时只推送指定目标。每个目标独立按“文章 + AI 分类标签”内容指纹跳过已成功且未变化的记录；force=true 时忽略已推送记录全量重推。传 articleId/province/limit 可按文章或地区筛选并限制每个目标的条数。同一时刻只允许一个推送任务，冲突返回 409 NOTICE_PUSH_RUNNING。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "force": {
+                    "type": "boolean"
+                  },
+                  "articleId": {
+                    "type": "integer"
+                  },
+                  "province": {
+                    "type": "string"
+                  },
+                  "limit": {
+                    "type": "integer"
+                  },
+                  "targetId": {
+                    "type": "integer"
+                  }
+                }
+              },
+              "example": {
+                "force": false,
+                "targetId": 1
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "推送任务已受理，返回当前多目标聚合状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "未配置推送令牌/无启用目标或参数错误（NOTICE_PUSH_NOT_CONFIGURED / BAD_REQUEST）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "非管理员操作（FORBIDDEN）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "推送目标不存在（NOTICE_PUSH_TARGET_NOT_FOUND）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "已有推送任务运行中（NOTICE_PUSH_RUNNING）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据表未初始化或不可用（NOTICE_SITE_UNAVAILABLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notice-sites/articles/push/status": {
+      "get": {
+        "tags": [
+          "business-notice-site"
+        ],
+        "operationId": "getNoticeArticlePushStatus",
+        "summary": "读取公开公示资讯多目标推送状态",
+        "description": "返回全局推送开关、令牌配置状态与各目标的独立增量统计、运行进度、最近消息和错误；顶层同时保留首个目标的兼容统计字段。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "多目标推送状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "configured": {
+                      "type": "boolean"
+                    },
+                    "running": {
+                      "type": "boolean"
+                    },
+                    "tokenConfigured": {
+                      "type": "boolean"
+                    },
+                    "targetCount": {
+                      "type": "integer"
+                    },
+                    "targets": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "503": {
+            "description": "数据表未初始化或不可用（NOTICE_SITE_UNAVAILABLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notice-sites/push/config": {
+      "get": {
+        "tags": [
+          "business-notice-site"
+        ],
+        "operationId": "getNoticePushConfig",
+        "summary": "读取公开公示资讯多目标推送配置",
+        "description": "返回全部推送目标（id、name、endpointUrl、enabled、source、configured、updatedBy、updatedAt）与全局推送令牌配置状态；旧字段 endpointUrl/source/updatedBy/updatedAt 取首个目标以兼容旧前端。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "推送目标配置",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "required": [
+                    "tokenConfigured",
+                    "targets"
+                  ],
+                  "properties": {
+                    "endpointUrl": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string"
+                    },
+                    "tokenConfigured": {
+                      "type": "boolean"
+                    },
+                    "targets": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true,
+                        "required": [
+                          "id",
+                          "name",
+                          "endpointUrl",
+                          "enabled"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "integer"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "endpointUrl": {
+                            "type": "string"
+                          },
+                          "enabled": {
+                            "type": "boolean"
+                          },
+                          "source": {
+                            "type": "string"
+                          },
+                          "configured": {
+                            "type": "boolean"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "503": {
+            "description": "数据表未初始化或不可用（NOTICE_SITE_UNAVAILABLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "business-notice-site"
+        ],
+        "operationId": "updateNoticePushConfig",
+        "summary": "更新公开公示资讯默认推送目标端点（旧单目标配置兼容）",
+        "description": "仅 ADMIN；兼容旧前端单端点配置，保存到默认目标 id=1（保留其名称与启用状态），端点规范化与查重后立即生效，并记录审计 NOTICE_PUSH_CONFIG_UPDATED。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "endpointUrl"
+                ],
+                "properties": {
+                  "endpointUrl": {
+                    "type": "string"
+                  }
+                }
+              },
+              "example": {
+                "endpointUrl": "http://192.168.1.252:3000/api/admin/documents/bulk"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "更新后的多目标推送配置",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "端点非法或重复（BAD_REQUEST）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "非管理员操作（FORBIDDEN）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据表未初始化或不可用（NOTICE_SITE_UNAVAILABLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notice-sites/push/targets": {
+      "post": {
+        "tags": [
+          "business-notice-site"
+        ],
+        "operationId": "createNoticePushTarget",
+        "summary": "新增公开公示资讯推送目标",
+        "description": "仅 ADMIN；校验名称与规范化端点并查重；若当前仅有环境变量默认目标则先将其持久化为 id=1 默认目标，避免新目标抢占旧推送记录归属。记录审计 NOTICE_PUSH_TARGET_CREATED。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "endpointUrl"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "endpointUrl": {
+                    "type": "string"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                }
+              },
+              "example": {
+                "name": "集团门户文档库",
+                "endpointUrl": "http://192.168.1.252:3000",
+                "enabled": true
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "新增后的多目标推送配置",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "名称/端点非法或端点重复（BAD_REQUEST）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "非管理员操作（FORBIDDEN）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据表未初始化或不可用（NOTICE_SITE_UNAVAILABLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notice-sites/push/targets/{id}": {
+      "put": {
+        "tags": [
+          "business-notice-site"
+        ],
+        "operationId": "updateNoticePushTarget",
+        "summary": "更新公开公示资讯推送目标",
+        "description": "仅 ADMIN；支持 name/endpointUrl/enabled 部分字段覆盖，端点规范化并排除自身查重，立即生效并记录审计 NOTICE_PUSH_TARGET_UPDATED。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "endpointUrl": {
+                    "type": "string"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                }
+              },
+              "example": {
+                "name": "集团门户文档库",
+                "enabled": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "更新后的多目标推送配置",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "名称/端点非法或端点重复（BAD_REQUEST）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "非管理员操作（FORBIDDEN）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "推送目标不存在（NOTICE_PUSH_TARGET_NOT_FOUND）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据表未初始化或不可用（NOTICE_SITE_UNAVAILABLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "business-notice-site"
+        ],
+        "operationId": "deleteNoticePushTarget",
+        "summary": "删除公开公示资讯推送目标",
+        "description": "仅 ADMIN；至少保留一个推送目标，删除目标配置但保留其历史推送记录；记录审计 NOTICE_PUSH_TARGET_DELETED。",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "删除后的多目标推送配置",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "至少保留一个推送目标（BAD_REQUEST）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "非管理员操作（FORBIDDEN）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "推送目标不存在（NOTICE_PUSH_TARGET_NOT_FOUND）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "数据表未初始化或不可用（NOTICE_SITE_UNAVAILABLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {

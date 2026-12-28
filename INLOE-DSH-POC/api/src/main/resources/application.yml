@@ -139,6 +139,16 @@ inloe:
     browser-renderer-url: ${INLOE_NOTICE_SITE_BROWSER_RENDERER_URL:}
     browser-renderer-token: ${INLOE_NOTICE_SITE_BROWSER_RENDERER_TOKEN:}
     browser-timeout-seconds: ${INLOE_NOTICE_SITE_BROWSER_TIMEOUT_SECONDS:25}
+  notice-push:
+    # 公开公示资讯推送到外部文档检索端点（PUT documents/bulk）；令牌只从环境变量/Secret 注入
+    url: ${INLOE_NOTICE_PUSH_URL:http://192.168.1.252:3000/api/admin/documents/bulk}
+    token: ${INLOE_NOTICE_PUSH_TOKEN:}
+    # 可选 HTTP 代理（Pod 无法直连目标网段时使用，如 http://host.docker.internal:7877）
+    proxy-url: ${INLOE_NOTICE_PUSH_PROXY:}
+    batch-size: ${INLOE_NOTICE_PUSH_BATCH_SIZE:50}
+    timeout-seconds: ${INLOE_NOTICE_PUSH_TIMEOUT_SECONDS:30}
+    max-attempts: ${INLOE_NOTICE_PUSH_MAX_ATTEMPTS:2}
+    retry-delay-ms: ${INLOE_NOTICE_PUSH_RETRY_DELAY_MS:500}
   internal:
     # 与 DSH 网关共享的 HMAC 密钥；未配置时启动使用随机密钥，仅单进程可用
     token-secret: ${INLOE_INTERNAL_TOKEN_SECRET:}

@@ -14,7 +14,7 @@ public record NoticeSiteProperties(
         @DefaultValue("true") boolean schedulerEnabled,
         @DefaultValue("") String browserRendererUrl,
         @DefaultValue("") String browserRendererToken,
-        @DefaultValue("25") int browserTimeoutSeconds) {
+        @DefaultValue("30") int browserTimeoutSeconds) {
 
     public NoticeSiteProperties {
         delayMs = Math.max(0, delayMs);

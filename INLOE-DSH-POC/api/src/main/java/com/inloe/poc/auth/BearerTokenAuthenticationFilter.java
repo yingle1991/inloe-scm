@@ -31,7 +31,7 @@ public class BearerTokenAuthenticationFilter extends OncePerRequestFilter {
             HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
         String token = bearerToken(request);
-        if (token == null || isInternalRequest(request)) {
+        if (token == null || isInternalRequest(request) || isMcpRequest(request)) {
             chain.doFilter(request, response);
             return;
         }
@@ -63,14 +63,25 @@ public class BearerTokenAuthenticationFilter extends OncePerRequestFilter {
         chain.doFilter(request, response);
     }
 
+    /** 公开公示资讯 MCP 使用独立 Bearer 令牌，由 /mcp 控制器校验，不按登录令牌处理。 */
+    private static boolean isMcpRequest(HttpServletRequest request) {
+        String path = normalizedPath(request);
+        return path.equals("/mcp") || path.startsWith("/mcp/");
+    }
+
     /** 内部调用使用独立 HMAC 任务令牌，由 /internal/** 控制器自行验签，不能按登录令牌处理。 */
     private static boolean isInternalRequest(HttpServletRequest request) {
+        String path = normalizedPath(request);
+        return path.equals("/internal") || path.startsWith("/internal/");
+    }
+
+    private static String normalizedPath(HttpServletRequest request) {
         String path = request.getRequestURI();
         String context = request.getContextPath();
         if (context != null && !context.isEmpty() && path.startsWith(context)) {
             path = path.substring(context.length());
         }
-        return path.equals("/internal") || path.startsWith("/internal/");
+        return path;
     }
 
     static String bearerToken(HttpServletRequest request) {

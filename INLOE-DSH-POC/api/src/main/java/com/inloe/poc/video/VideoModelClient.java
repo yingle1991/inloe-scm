@@ -111,6 +111,7 @@ public class VideoModelClient {
                     Map.of("role", "user", "content", call.user())));
             if (call.disableThinking()) {
                 body.put("enable_thinking", false);
+                body.put("chat_template_kwargs", Map.of("enable_thinking", false));
             }
             try {
                 // 流式请求：部分网关对非流式长响应有 10s 超时，流式可立即返回并在读取超时内持续接收

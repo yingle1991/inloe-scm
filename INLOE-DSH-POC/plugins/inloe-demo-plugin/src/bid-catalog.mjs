@@ -286,13 +286,13 @@ const HR_TOOLS = [
   },
 ]
 
-/** 科技部通知公告数字员工专属工具（T1 只读）：经 Java 代理查询定时爬虫写入的 inloe_most_notice 数据表，不进入 bid-ask/bid-review 白名单。 */
+/** 科技部通知公告数字员工专属工具（T1 只读）：经 Java 代理查询公开公示数据（most_kjjh 站点）中的科技部通知公告，不进入 bid-ask/bid-review 白名单。 */
 const MOST_NOTICE_TOOLS = [
   {
     name: 'inloe_most_notice_query',
     level: 'T1',
     title: '科技部通知公告检索',
-    description: '检索已抓取入库的国家科技部通知公告（标题、发布日期、来源、正文摘要/全文、原文链接），可按关键词、来源单位、发布日期范围筛选并按发布日期倒序返回；传 id 返回单条公告全文。数据由定时爬虫写入数据表，只读。',
+    description: '检索公开公示数据中已抓取入库的国家科技部通知公告（标题、发布日期、来源、正文摘要/全文、原文链接），可按关键词、来源单位、发布日期范围筛选并按发布日期倒序返回；传 id 返回单条公告全文。数据来自公开公示科技部通知公告通道（most_kjjh），只读。',
     params: 'id（公告ID，返回全文，忽略其他条件）/keyword（匹配标题、来源或正文）/source（来源单位关键词）/dateFrom（YYYY-MM-DD）/dateTo（YYYY-MM-DD）/limit（1..50，默认 10）/offset（0..10000，默认 0）/includeContent（默认 false 仅摘要）均可选',
   },
 ]

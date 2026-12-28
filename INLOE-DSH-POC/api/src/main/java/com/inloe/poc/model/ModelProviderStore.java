@@ -226,6 +226,15 @@ public class ModelProviderStore {
         if (!enabled) {
             jdbc.update("UPDATE inloe_model_provider SET is_default = 0, is_fallback = 0"
                     + " WHERE tenant_id = ? AND provider_id = ?", tenantId, providerId);
+        } else {
+            Long activeDefaults = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM inloe_model_provider"
+                            + " WHERE tenant_id = ? AND is_default = 1 AND enabled = 1",
+                    Long.class, tenantId);
+            if (activeDefaults == null || activeDefaults == 0) {
+                jdbc.update("UPDATE inloe_model_provider SET is_default = 1"
+                        + " WHERE tenant_id = ? AND provider_id = ?", tenantId, providerId);
+            }
         }
         return view(find(tenantId, providerId).orElseThrow(
                 () -> ModelProviderException.notFound(providerId)));

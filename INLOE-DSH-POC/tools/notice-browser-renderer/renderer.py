@@ -28,7 +28,15 @@ DEFAULT_UA = (
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 RENDER_TOKEN = os.environ.get("RENDER_TOKEN", "").strip()
+RENDER_WORKERS = max(1, min(int(os.environ.get("RENDER_WORKERS", "4") or 4), 8))
 JOBS = queue.Queue()
+
+
+def error_message(exc):
+    text = str(exc).strip()
+    if not text:
+        return type(exc).__name__
+    return f"{type(exc).__name__}: {text.splitlines()[0][:200]}"
 
 
 def find_chrome():
@@ -67,7 +75,54 @@ def validate_url(url):
     return url.strip()
 
 
-def render_one(browser, url, wait_ms, timeout_ms):
+DATE_RE = re.compile(r"20\d{2}[-/.年]\d{1,2}[-/.月]\d{1,2}")
+SCRIPT_STYLE_RE = re.compile(r"<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>", re.I | re.S)
+ARTICLE_HREF_RE = re.compile(r'<a\b[^>]*href="([^"]*(?:20\d{6}|\b\d{5,}\b)[^"]*)"[^>]*>', re.I)
+
+
+def raw_list_score(html):
+    if not isinstance(html, str) or not html:
+        return 0
+    stripped = SCRIPT_STYLE_RE.sub(" ", html)
+    score = 0
+    for m in ARTICLE_HREF_RE.finditer(stripped):
+        if DATE_RE.search(stripped[m.start():m.start() + 500]):
+            score += 1
+    return score
+INFO_JS = (
+    "() => {"
+    "  const text = document.body ? (document.body.innerText || '') : '';"
+    "  const dates = (text.match(/20\\d{2}[-/年]\\d{1,2}[-/月]\\d{1,2}/g) || []).length;"
+    "  let news = 0;"
+    "  document.querySelectorAll('a[href]').forEach(a => {"
+    "    const href = a.getAttribute('href') || '';"
+    "    if (!/20\\d{6}|\\b\\d{5,}\\b/.test(href)) return;"
+    "    const box = a.closest('li,tr,dd,article') || a;"
+    "    const txt = box.innerText || '';"
+    "    if (txt.length > 4000) return;"
+    "    if (/20\\d{2}[-/.年]\\d{1,2}[-/.月]\\d{1,2}/.test(txt)) news++;"
+    "  });"
+    "  return {anchors: document.querySelectorAll('a').length, text: text.length, "
+    "          dates: dates, news: news, title: document.title || ''};"
+    "}"
+)
+RAW_FETCH_JS = """
+async (u) => {
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    const r = await fetch(u, {cache: 'no-store', credentials: 'same-origin', signal: ctrl.signal});
+    clearTimeout(timer);
+    if (!r.ok) return null;
+    return await r.text();
+  } catch (e) {
+    return null;
+  }
+}
+"""
+
+
+def render_attempt(browser, url, wait_ms, timeout_ms, block_foreign_scripts, page_host, started):
     context = browser.new_context(
         ignore_https_errors=True,
         locale="zh-CN",
@@ -90,90 +145,174 @@ def render_one(browser, url, wait_ms, timeout_ms):
             pass
 
     page.on("response", on_response)
-    started = time.time()
-    try:
-        try:
-            resp = page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
-            if resp is not None:
-                doc_state["status"] = resp.status
-                doc_state["url"] = resp.url
-                if doc_state["firstStatus"] is None:
-                    doc_state["firstStatus"] = resp.status
-        except Exception as e:
-            if doc_state["status"] is None:
-                raise RuntimeError(f"页面打开失败: {str(e).splitlines()[0][:160]}")
-
-        deadline = started + max(3.0, min(wait_ms, timeout_ms) / 1000.0)
-        info = {"anchors": 0, "text": 0, "dates": 0, "title": ""}
-        last_sig = None
-        stable_since = None
-        while time.time() < deadline:
-            page.wait_for_timeout(350)
+    if block_foreign_scripts:
+        def handler(route):
+            req = route.request
             try:
-                info = page.evaluate(
-                    "() => {"
-                    "  const text = document.body ? (document.body.innerText || '') : '';"
-                    "  const dates = (text.match(/20\\d{2}[-/年]\\d{1,2}[-/月]\\d{1,2}/g) || []).length;"
-                    "  return {anchors: document.querySelectorAll('a').length, text: text.length, "
-                    "          dates: dates, title: document.title || ''};"
-                    "}"
-                )
+                if req.resource_type == "script":
+                    host = (urllib.parse.urlparse(req.url).hostname or "").lower()
+                    if host and host != page_host and not host.endswith("." + page_host):
+                        route.abort()
+                        return
+                route.continue_()
             except Exception:
-                continue
-            status = doc_state["status"] or 0
-            elapsed = time.time() - started
-            sig = (info["anchors"], info["text"], info["dates"])
-            if sig != last_sig:
-                last_sig = sig
-                stable_since = time.time()
-            stable_ms = (time.time() - (stable_since or time.time())) * 1000.0
-            if status and status < 400:
-                loaded = info["text"] > 200 and info["anchors"] > 3
-                dated = info["dates"] >= 2
-                if loaded and elapsed >= 1.5 and (dated or elapsed >= 3.0) and stable_ms >= 700:
-                    page.wait_for_timeout(900)
-                    html = page.content()
-                    final_url = page.url
-                    return {
-                        "status": status,
-                        "firstStatus": doc_state["firstStatus"] or status,
-                        "finalUrl": final_url,
-                        "html": html,
-                        "challengePassed": (doc_state["firstStatus"] or status) >= 400,
-                        "elapsedMs": int((time.time() - started) * 1000),
-                    }
+                pass
+        page.route("**/*", handler)
 
-        html = page.content()
+    nav_error = None
+    try:
+        resp = page.goto(url, wait_until="commit", timeout=min(timeout_ms, 10000))
+        if resp is not None:
+            doc_state["status"] = resp.status
+            doc_state["url"] = resp.url
+            if doc_state["firstStatus"] is None:
+                doc_state["firstStatus"] = resp.status
+    except Exception as e:
+        nav_error = error_message(e)
+
+    loop_started = time.time()
+    wait_seconds = max(3.5, min(wait_ms, timeout_ms) / 1000.0)
+    deadline = loop_started + wait_seconds
+    info = {"anchors": 0, "text": 0, "dates": 0, "news": 0, "title": ""}
+    last_sig = None
+    stable_since = None
+    while time.time() < deadline:
+        page.wait_for_timeout(350)
+        try:
+            info = page.evaluate(INFO_JS)
+            evaluated = True
+        except Exception:
+            evaluated = False
+            continue
         status = doc_state["status"] or 0
-        if status >= 400 or status == 0:
+        elapsed = time.time() - loop_started
+        sig = (info["anchors"], info["text"], info["dates"], info["news"])
+        if sig != last_sig:
+            last_sig = sig
+            stable_since = time.time()
+        stable_ms = (time.time() - (stable_since or time.time())) * 1000.0
+        if status and status < 400:
+            loaded = info["text"] > 200 and info["anchors"] > 3
+            has_list = info["news"] >= 4 and info["dates"] >= 2
+            if loaded and has_list and elapsed >= 2.5 and stable_ms >= 800:
+                break
+            if evaluated and elapsed >= 3.0 and info["text"] < 50 and info["anchors"] < 2:
+                break
+
+    html = ""
+    try:
+        html = page.content()
+    except Exception:
+        pass
+    status = doc_state["status"] or 0
+    return {
+        "context": context,
+        "page": page,
+        "status": status,
+        "firstStatus": doc_state["firstStatus"] or status,
+        "finalUrl": page.url or url,
+        "html": html,
+        "info": info,
+        "navError": nav_error,
+    }
+
+
+def result_payload(attempt, url, started):
+    status = attempt["status"]
+    return {
+        "status": status,
+        "firstStatus": attempt["firstStatus"] or status,
+        "finalUrl": attempt["finalUrl"] or url,
+        "html": attempt["html"],
+        "challengePassed": (attempt["firstStatus"] or status) >= 400,
+        "elapsedMs": int((time.time() - started) * 1000),
+    }
+
+
+def render_one(browser, url, wait_ms, timeout_ms):
+    started = time.time()
+    page_host = (urllib.parse.urlparse(url).hostname or "").lower()
+    attempts = []
+    try:
+        first = render_attempt(browser, url, wait_ms, timeout_ms, False, page_host, started)
+        attempts.append(first)
+        print(
+            f"[renderer] attempt url={url} blocked=False status={first['status']} "
+            f"news={first['info']['news']} bytes={len(first['html'])} "
+            f"elapsedMs={int((time.time() - started) * 1000)}",
+            flush=True,
+        )
+        if first["status"] and first["status"] < 400 and first["info"]["news"] >= 4:
+            return result_payload(first, url, started)
+
+        def try_raw(attempt):
+            if not attempt["html"]:
+                return None
+            fetch_url = attempt["page"].url
+            if not str(fetch_url).startswith(("http://", "https://")):
+                fetch_url = url
+            try:
+                raw = attempt["page"].evaluate(RAW_FETCH_JS, fetch_url)
+            except Exception:
+                return None
+            if isinstance(raw, str) and raw_list_score(raw) >= 5 and \
+                    raw_list_score(raw) > raw_list_score(attempt["html"]) and \
+                    len(raw) > len(attempt["html"]):
+                return raw
+            return None
+
+        raw = try_raw(first)
+        if raw is not None:
             return {
-                "status": status,
-                "firstStatus": doc_state["firstStatus"] or status,
-                "finalUrl": page.url,
-                "html": html,
+                "status": 200,
+                "firstStatus": 200,
+                "finalUrl": url,
+                "html": raw,
                 "challengePassed": False,
                 "elapsedMs": int((time.time() - started) * 1000),
             }
-        return {
-            "status": status,
-            "firstStatus": doc_state["firstStatus"] or status,
-            "finalUrl": page.url,
-            "html": html,
-            "challengePassed": (doc_state["firstStatus"] or status) >= 400,
-            "elapsedMs": int((time.time() - started) * 1000),
-        }
+
+        second = render_attempt(browser, url, wait_ms, timeout_ms, True, page_host, started)
+        attempts.append(second)
+        print(
+            f"[renderer] attempt url={url} blocked=True status={second['status']} "
+            f"news={second['info']['news']} bytes={len(second['html'])} "
+            f"elapsedMs={int((time.time() - started) * 1000)}",
+            flush=True,
+        )
+        if second["status"] and second["status"] < 400 and second["info"]["news"] >= 4:
+            return result_payload(second, url, started)
+
+        raw = try_raw(second)
+        if raw is not None:
+            return {
+                "status": 200,
+                "firstStatus": 200,
+                "finalUrl": url,
+                "html": raw,
+                "challengePassed": False,
+                "elapsedMs": int((time.time() - started) * 1000),
+            }
+
+        ok = [a for a in attempts if a["status"] and a["status"] < 400 and a["html"]]
+        if ok:
+            best = max(ok, key=lambda a: (a["info"]["news"], len(a["html"])))
+            return result_payload(best, url, started)
+        errors = [a["navError"] for a in attempts if a["navError"]]
+        raise RuntimeError("页面打开失败: " + (errors[0] if errors else "未知错误"))
     finally:
-        try:
-            context.close()
-        except Exception:
-            pass
+        for attempt in attempts:
+            try:
+                attempt["context"].close()
+            except Exception:
+                pass
 
 
-def worker_loop():
+def worker_loop(index):
     from playwright.sync_api import sync_playwright
 
     chrome = find_chrome()
-    print(f"[renderer] chromium={chrome or 'playwright-default'}", flush=True)
+    print(f"[renderer] worker={index} chromium={chrome or 'playwright-default'}", flush=True)
     with sync_playwright() as p:
         launch_args = {
             "headless": True,
@@ -190,10 +329,14 @@ def worker_loop():
         while True:
             url, wait_ms, timeout_ms, future = JOBS.get()
             try:
+                if future.cancelled():
+                    continue
                 result = render_one(browser, url, wait_ms, timeout_ms)
-                future.set_result(result)
+                if not future.cancelled():
+                    future.set_result(result)
             except Exception as e:
-                future.set_exception(e)
+                if not future.cancelled():
+                    future.set_exception(e)
             finally:
                 JOBS.task_done()
 
@@ -246,12 +389,15 @@ class Handler(BaseHTTPRequestHandler):
             )
             self._json(200, result)
         except Exception as e:
-            print(f"[renderer] {url} -> ERROR {type(e).__name__}: {str(e)[:160]}", flush=True)
-            self._json(200, {"error": f"{type(e).__name__}: {str(e).splitlines()[0][:200]}"})
+            future.cancel()
+            message = error_message(e)
+            print(f"[renderer] {url} -> ERROR {message}", flush=True)
+            self._json(200, {"error": message})
 
 
 class DualStackServer(ThreadingHTTPServer):
     allow_reuse_address = True
+    daemon_threads = True
     address_family = __import__("socket").AF_INET6
 
     def server_bind(self):
@@ -264,10 +410,14 @@ class DualStackServer(ThreadingHTTPServer):
 
 def main():
     port = int(os.environ.get("RENDER_PORT", "19090"))
-    worker = threading.Thread(target=worker_loop, name="render-worker", daemon=True)
-    worker.start()
+    for i in range(RENDER_WORKERS):
+        worker = threading.Thread(target=worker_loop, args=(i + 1,), name=f"render-worker-{i + 1}", daemon=True)
+        worker.start()
     server = DualStackServer(("::", port), Handler)
-    print(f"[renderer] listening on :{port} token={'on' if RENDER_TOKEN else 'off'}", flush=True)
+    print(
+        f"[renderer] listening on :{port} token={'on' if RENDER_TOKEN else 'off'} workers={RENDER_WORKERS}",
+        flush=True,
+    )
     server.serve_forever()
 
 

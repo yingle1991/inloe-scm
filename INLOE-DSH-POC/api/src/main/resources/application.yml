@@ -138,7 +138,7 @@ inloe:
     # 宿主机 Playwright 渲染服务（最后兜底）；未配置时保持纯 HTTP 抓取
     browser-renderer-url: ${INLOE_NOTICE_SITE_BROWSER_RENDERER_URL:}
     browser-renderer-token: ${INLOE_NOTICE_SITE_BROWSER_RENDERER_TOKEN:}
-    browser-timeout-seconds: ${INLOE_NOTICE_SITE_BROWSER_TIMEOUT_SECONDS:25}
+    browser-timeout-seconds: ${INLOE_NOTICE_SITE_BROWSER_TIMEOUT_SECONDS:30}
   notice-push:
     # 公开公示资讯推送到外部文档检索端点（PUT documents/bulk）；令牌只从环境变量/Secret 注入
     url: ${INLOE_NOTICE_PUSH_URL:http://192.168.1.252:3000/api/admin/documents/bulk}
@@ -149,6 +149,14 @@ inloe:
     timeout-seconds: ${INLOE_NOTICE_PUSH_TIMEOUT_SECONDS:30}
     max-attempts: ${INLOE_NOTICE_PUSH_MAX_ATTEMPTS:2}
     retry-delay-ms: ${INLOE_NOTICE_PUSH_RETRY_DELAY_MS:500}
+  notice-mcp:
+    # 公开公示资讯只读 MCP（Streamable HTTP /mcp）；Bearer 令牌只从环境变量/Secret 注入
+    token: ${INLOE_NOTICE_MCP_TOKEN:}
+    default-page-size: ${INLOE_NOTICE_MCP_DEFAULT_PAGE_SIZE:10}
+    max-page-size: ${INLOE_NOTICE_MCP_MAX_PAGE_SIZE:50}
+    search-content-chars: ${INLOE_NOTICE_MCP_SEARCH_CONTENT_CHARS:2000}
+    detail-content-chars: ${INLOE_NOTICE_MCP_DETAIL_CONTENT_CHARS:6000}
+    max-detail-content-chars: ${INLOE_NOTICE_MCP_MAX_DETAIL_CONTENT_CHARS:20000}
   internal:
     # 与 DSH 网关共享的 HMAC 密钥；未配置时启动使用随机密钥，仅单进程可用
     token-secret: ${INLOE_INTERNAL_TOKEN_SECRET:}

@@ -1,7 +1,7 @@
 {
   "workflow_id": "wf_gov_notice_assistant",
   "name": "科技部通知公告助手标准工作流",
-  "description": "面向科技部通知公告问答：问题识别 → 加载技能 → 只读检索 inloe_most_notice 数据表 → 按需取全文/翻页 → 提炼要点与办理建议 → 结构化信封提交。",
+  "description": "面向科技部通知公告问答：问题识别 → 加载技能 → 只读检索公开公示中的科技部通知公告（inloe_notice_article / most_kjjh） → 按需取全文/翻页 → 提炼要点与办理建议 → 结构化信封提交。",
   "steps": [
     {
       "order": 1,
@@ -17,7 +17,7 @@
     },
     {
       "order": 3,
-      "name": "调用 inloe_most_notice_query 检索 inloe_most_notice 数据表：按关键词 keyword、来源 source、发布日期 dateFrom/dateTo 筛选，默认按发布日期倒序、limit 10；结果 total 大于 returned 时用 offset 翻页或收窄条件",
+      "name": "调用 inloe_most_notice_query 检索公开公示科技部通知公告（inloe_notice_article 中 site_key=most_kjjh 的站点文章）：按关键词 keyword、来源 source、发布日期 dateFrom/dateTo 筛选，默认按发布日期倒序、limit 10；结果 total 大于 returned 时用 offset 翻页或收窄条件",
       "type": "task",
       "expected_output": "结构化结果"
     },
@@ -35,7 +35,7 @@
     },
     {
       "order": 6,
-      "name": "基于实际检索结果提炼结论、公告清单/要点与办理建议；定时配置与立即爬取类问题引导管理员到“通知公告”页面操作，并引用工具返回的 schedule 与 lastCrawledAt",
+      "name": "基于实际检索结果提炼结论、公告清单/要点与办理建议；定时配置与立即爬取类问题引导管理员到“公开公示”页面操作，并引用工具返回的 schedule 与 lastCrawledAt",
       "type": "task",
       "expected_output": "结构化结果"
     },
@@ -46,5 +46,5 @@
       "expected_output": "结构化结果"
     }
   ],
-  "handoff_policy": "数据表无匹配、数据表未初始化（MOST_NOTICE_UNAVAILABLE）、外链公告无法获取正文、问题超出科技部通知公告范围（如其他部委政策或企业内部数据）、需要修改数据或定时配置、或涉及具体申报决策时转人工或建议以科技部官网原文和主管部门通知为准；严禁联网抓取、调用未授权工具、编造公告内容或跳过 inloe_most_notice_query 直接作答。"
+  "handoff_policy": "公开公示数据无匹配、数据未初始化或暂不可用（MOST_NOTICE_UNAVAILABLE）、外链公告无法获取正文、问题超出科技部通知公告范围（如其他部委政策或企业内部数据）、需要修改数据或定时配置、或涉及具体申报决策时转人工或建议以科技部官网原文和主管部门通知为准；严禁联网抓取、调用未授权工具、编造公告内容或跳过 inloe_most_notice_query 直接作答。"
 }

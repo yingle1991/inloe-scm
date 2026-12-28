@@ -96,6 +96,11 @@ kubectl -n inloe create secret generic inloe-api-secrets \
   ```
 - POC 命名空间需用 `-n inloe-poc` 重复创建同一组 Secret。
 - 招采工具调用需在 `inloe-api-secrets` 增加 `data-mcp-token`（与 `zc-mcp-gateway` 的 `tokens.json` 中启用令牌的 sha256 对应），由 `api.yaml` 注入为 `INLOE_DATA_MCP_TOKEN`；接口地址由 `inloe-api-config` 的 `INLOE_DATA_MCP_URL` 控制。
+- 公开公示资讯只读 MCP 需在 `inloe-api-secrets` 增加 `notice-mcp-token`，由 `api.yaml` 注入为 `INLOE_NOTICE_MCP_TOKEN`（未配置时 `/mcp` 返回 503 `NOTICE_MCP_UNCONFIGURED`，不影响其他功能）；已有 Secret 补键：
+  ```bash
+  kubectl -n inloe-poc patch secret inloe-api-secrets \
+    --type merge -p '{"stringData":{"notice-mcp-token":"***"}}'
+  ```
 
 ## 四、数据库初始化
 
@@ -232,3 +237,28 @@ kubectl -n inloe exec deploy/minio -- sh -c '
    ```
    - 管理控制台：`inloe-web` nginx 已把 `/admin/` 同源反代到 `zc-mcp-gateway:8711`，POC 环境打开 `http://127.0.0.1:18082/admin/` 即可访问（登录密码来自 `zc-mcp-gateway-secrets/admin.json`，修改用 `python -m zc_gateway.cli adminpass set`）；也可保留独立端口 `18731` 访问。
    - 数据口 `/mcp` 需要 `Authorization: Bearer <data-mcp-token>`；从 `inloe-api` Pod 内可直接验证 `http://zc-mcp-gateway:8710/health` 与 MCP `tools/list` 返回 5 个工具。
+
+## 十一、公开公示资讯只读 MCP（inloe-notice）
+
+`inloe-api` 内置公开公示资讯爬虫内容只读 MCP，协议为 Streamable HTTP（无状态、JSON 响应），端点为 `POST /mcp`，通过 `inloe-web` nginx 以同源 `/mcp` 暴露，也可直接访问 `http://api:8080/mcp`。认证使用独立的 `Authorization: Bearer <notice-mcp-token>`，不复用浏览器会话或普通应用用户令牌；令牌仅来自 `inloe-api-secrets/notice-mcp-token`。
+
+1. 配置令牌并部署（本地 POC 示例，令牌不落仓库）：
+   ```bash
+   kubectl -n inloe-poc patch secret inloe-api-secrets --type merge \
+     -p '{"stringData":{"notice-mcp-token":"***"}}'
+   # 更新 inloe-api 镜像标签与清单中的 INLOE_NOTICE_MCP_TOKEN 映射后滚动更新
+   kubectl -n inloe-poc rollout status deploy/inloe-api --timeout=180s
+   ```
+2. 工具：
+   - `search_notice_articles`：按 `keyword`（标题/正文/来源/站点/机构/AI 标签/地区）、`tags`（AI 分类 key 或中文标签，支持 `tag_match=any|all`）、`publish_date_from/to`（发布日期）、`crawled_at_from/to`（最近抓取时间）、`region`、`source`、`site_id`、`limit`、`offset`、`include_content` 检索，返回命中总数、标签映射与摘要。
+   - `get_notice_article`：按 `id` 返回元信息与正文全文，可用 `max_content_chars` 控制返回字数（默认 6000，上限 20000）。
+   - `list_notice_tags`：返回全部关键标签的 `key`/`value` 及入库文章数量。
+3. 验证（占位令牌，勿回显真实值）：
+   ```bash
+   curl -s http://127.0.0.1:18082/mcp/health
+   curl -s -X POST http://127.0.0.1:18082/mcp \
+     -H 'Authorization: Bearer <REDACTED_TOKEN>' \
+     -H 'Content-Type: application/json' \
+     -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+   ```
+   可选调优环境变量（`inloe-api-config`）：`INLOE_NOTICE_MCP_DEFAULT_PAGE_SIZE`、`INLOE_NOTICE_MCP_MAX_PAGE_SIZE`、`INLOE_NOTICE_MCP_SEARCH_CONTENT_CHARS`、`INLOE_NOTICE_MCP_DETAIL_CONTENT_CHARS`、`INLOE_NOTICE_MCP_MAX_DETAIL_CONTENT_CHARS`。

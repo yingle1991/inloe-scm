@@ -355,15 +355,15 @@ const HR_QUERY_PROTOCOL = [
 ].join('\n');
 
 const NOTICE_TOOL_PROTOCOL = [
-  '本方案不绑定知识库，唯一业务数据来源是 inloe_most_notice 数据表（国家科技管理信息系统公共服务平台 https://service.most.gov.cn/kjjh_tztg/ 通知公告栏目，由 inloe-api 内置爬虫按定时配置抓取写入），必须严格遵守：',
+  '本方案不绑定知识库，唯一业务数据来源是公开公示数据中的科技部通知公告通道（inloe_notice_article 中 site_key=most_kjjh 的站点文章，来源为国家科技管理信息系统公共服务平台 https://service.most.gov.cn/kjjh_tztg/ 通知公告栏目，由公开公示定时爬虫抓取写入），必须严格遵守：',
   '- 唯一允许的查询工具是 inloe_most_notice_query（只读）；禁止调用 inloe_kb_query、inloe_kb_list、inloe_db_query 或其他未授权工具，禁止联网抓取，禁止使用模型记忆编造公告标题、发布日期、来源或正文条款。',
   '- 参数：keyword（匹配标题/来源/正文）、source（来源单位关键词，如“科技部”“江苏省科学技术厅”）、dateFrom/dateTo（YYYY-MM-DD）、limit（1..50，默认 10）、offset（默认 0）、includeContent（默认 false 仅返回 240 字摘要）、id（返回该条全文，忽略其他筛选条件）。',
   '- 问“最近/最新”时直接按默认排序（发布日期倒序）取前 5-10 条；问主题时用 1-3 个核心关键词；问地区/单位时用 source；问时间段时转成 dateFrom/dateTo。',
   '- 返回 total、returned、rows（id、title、publishDate、source、excerpt、external、contentLength、url）与 stats（totalAll、latestPublishDate、lastCrawledAt）、schedule（enabled、cron、nextRunAt）；total 大于 returned 时用 offset 翻页或收窄条件。',
   '- 解读正文时按 id 查询全文（单条最多 6000 字，contentTruncated=true 表示截断）；external=true 的条目为外链公告，仅有列表元信息、没有正文，回答时说明并附原文链接。',
-  '- 无命中时调整关键词/时间范围最多重试 1-2 次；仍无结果或工具返回 MOST_NOTICE_UNAVAILABLE（数据表未初始化/不可用）时 status 使用 uncertain 并在 issues 说明缺口，不得编造。',
+  '- 无命中时调整关键词/时间范围最多重试 1-2 次；仍无结果或工具返回 MOST_NOTICE_UNAVAILABLE（公开公示数据未初始化/不可用）时 status 使用 uncertain 并在 issues 说明缺口，不得编造。',
   '- citations 按“《公告标题》发布日期（原文链接）”格式写明依据，最多 3 条、每条不超过 60 字；公告正文未提及的截止时间、金额、联系人等不得猜测。',
-  '- 定时爬取与立即爬取由管理员在“通知公告”页面（路由 /most-notices）配置，数字员工只读、不能修改数据或配置；用户询问时引导其到该页面操作并说明当前 stats/schedule 状态。',
+  '- 公开公示定时爬取与立即爬取由管理员在“公开公示”页面（路由 /notice-sites）配置，数字员工只读、不能修改数据或配置；用户询问时引导其到该页面操作并说明当前 stats/schedule 状态。',
   '- 证据足够后立即调用 inloe_result_submit 提交紧凑 JSON 结果信封，不要重复查询或粘贴整段公告原文；提交成功后只回复“已提交”。',
 ].join('\n');
 
@@ -460,7 +460,7 @@ export function buildSolutionPrompt({ task, payloadText = '', skills = null }) {
       : hrOntology
         ? `本方案工具白名单：inloe_result_submit（提交结果）+ ${HR_TOOL_NAMES.join(' / ')}（HR 本体语义与只读数据下钻）；其他工具均不可用。`
         : noticeTools
-          ? '本方案工具白名单：inloe_result_submit（提交结果）+ inloe_most_notice_query（科技部通知公告数据表只读检索）；其他工具均不可用。'
+          ? '本方案工具白名单：inloe_result_submit（提交结果）+ inloe_most_notice_query（公开公示科技部通知公告只读检索）；其他工具均不可用。'
           : '',
     `可用技能（已注册到 DSH 的 skill 工具；回答用户问题时必须结合技能：先根据问题判断匹配的技能，再调用 skill 工具加载，name 必须原样使用下列调用名，不要自行猜测或翻译技能名；可调用多个）：\n${skillsText}`,
     `标准工作流「${template.workflow.name}」：\n${stepsText}${template.workflow.handoffPolicy ? `\n交接策略：${template.workflow.handoffPolicy}` : ''}`,
@@ -469,7 +469,7 @@ export function buildSolutionPrompt({ task, payloadText = '', skills = null }) {
       : hrOntology
         ? `以下为本方案的 HR 知识库优先层与分层查询约束（必须严格遵守）：\n${boundedKnowledgeText}`
         : noticeTools
-          ? `以下为本方案的数据查询约束（科技部通知公告数据表 inloe_most_notice，必须严格遵守）：\n${boundedKnowledgeText}`
+          ? `以下为本方案的数据查询约束（公开公示科技部通知公告 inloe_notice_article 的 most_kjjh 站点，必须严格遵守）：\n${boundedKnowledgeText}`
           : `以下是本方案的知识库资料（回答优先引用；引用时在 citations 写出文档标题；知识库没有明确依据时应说明并提示补充材料或转人工）：\n${boundedKnowledgeText}`,
     `用户请求与材料：\n${material || '（未提供用户请求，请返回 status=uncertain 并说明缺少用户请求）'}`,
     COMMON_ENVELOPE,

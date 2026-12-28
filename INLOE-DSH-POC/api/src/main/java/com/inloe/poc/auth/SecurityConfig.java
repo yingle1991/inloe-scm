@@ -56,7 +56,7 @@ public class SecurityConfig {
                 new BearerTokenAuthenticationFilter(tokenService);
         http
                 .csrf(csrf -> csrf
-                        .ignoringRequestMatchers("/internal/**", "/api/auth/token/**")
+                        .ignoringRequestMatchers("/internal/**", "/api/auth/token/**", "/mcp", "/mcp/**")
                         .ignoringRequestMatchers(BEARER_REQUEST))
                 .headers(headers -> headers
                         .frameOptions(frame -> frame.deny())
@@ -65,7 +65,8 @@ public class SecurityConfig {
                                         + "form-action 'self'; frame-ancestors 'none'; base-uri 'self'")))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/login", "/actuator/health", "/error",
-                                "/api/auth/csrf", "/api/auth/login", "/api/auth/token/**", "/internal/**").permitAll()
+                                "/api/auth/csrf", "/api/auth/login", "/api/auth/token/**",
+                                "/internal/**", "/mcp", "/mcp/**").permitAll()
                         .anyRequest().authenticated())
                 .formLogin(form -> form
                         .loginPage("/login")

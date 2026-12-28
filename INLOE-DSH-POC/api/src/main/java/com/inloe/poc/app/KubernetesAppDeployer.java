@@ -52,10 +52,13 @@ public class KubernetesAppDeployer {
         this.runtimeImage = runtimeImage;
         this.apiBase = apiBase();
         this.inCluster = Files.isReadable(SA_DIR.resolve("token"));
-        this.http = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(5))
-                .sslContext(sslContext())
-                .build();
+        HttpClient.Builder httpBuilder = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(5));
+        SSLContext ssl = sslContext();
+        if (ssl != null) {
+            httpBuilder.sslContext(ssl);
+        }
+        this.http = httpBuilder.build();
     }
 
     public String configMapName(String slug, int version) {

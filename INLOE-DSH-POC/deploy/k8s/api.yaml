@@ -43,6 +43,12 @@ data:
   INLOE_QIANFAN_KB_TIMEOUT_SECONDS: "20"
   # 千帆数据库问答应用调用超时（AppID/APIKey 由 inloe-api-secrets 的可选键注入）
   INLOE_QIANFAN_APP_TIMEOUT_SECONDS: "45"
+  # 公开公示资讯推送端点（令牌由 inloe-api-secrets/notice-push-token 注入，不写入 ConfigMap）
+  INLOE_NOTICE_PUSH_URL: http://172.17.10.233:3000/api/admin/documents/bulk
+  # 目标仅内网可达且集群直连不通时配置代理，如 http://host.docker.internal:7877；默认为空直连
+  INLOE_NOTICE_PUSH_PROXY: ""
+  INLOE_NOTICE_PUSH_BATCH_SIZE: "50"
+  INLOE_NOTICE_PUSH_TIMEOUT_SECONDS: "30"
   JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError
 ---
 apiVersion: apps/v1
@@ -176,6 +182,20 @@ spec:
                 secretKeyRef:
                   name: inloe-api-secrets
                   key: data-mcp-token
+                  optional: true
+            # 公开公示资讯推送令牌（PUT documents/bulk）
+            - name: INLOE_NOTICE_PUSH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: inloe-api-secrets
+                  key: notice-push-token
+                  optional: true
+            # 公开公示资讯只读 MCP（/mcp）Bearer 令牌
+            - name: INLOE_NOTICE_MCP_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: inloe-api-secrets
+                  key: notice-mcp-token
                   optional: true
           startupProbe:
             httpGet:

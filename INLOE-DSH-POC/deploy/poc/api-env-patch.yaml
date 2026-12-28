@@ -28,3 +28,8 @@ data:
   # HR 数字员工：主机侧 HR 只读桥接（127.0.0.1:18710，经 host.docker.internal 访问；令牌由 inloe-api-secrets/hr-bridge-token 注入）
   INLOE_HR_BRIDGE_URL: "http://host.docker.internal:18710"
   INLOE_HR_BRIDGE_TIMEOUT_SECONDS: "55"
+  # 公开公示资讯推送端点（令牌由 inloe-api-secrets/notice-push-token 注入）
+  INLOE_NOTICE_PUSH_URL: "http://172.17.10.233:3000/api/admin/documents/bulk"
+  INLOE_NOTICE_PUSH_PROXY: "http://host.docker.internal:7877"
+  INLOE_NOTICE_PUSH_BATCH_SIZE: "50"
+  INLOE_NOTICE_PUSH_TIMEOUT_SECONDS: "30"

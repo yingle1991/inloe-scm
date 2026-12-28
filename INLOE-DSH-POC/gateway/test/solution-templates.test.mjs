@@ -474,7 +474,7 @@ test('HR 内置技能自定义指令透传并渲染到 SKILL.md', async (t) => {
   assert.ok(policyMd.includes('inloe_result_submit'));
 });
 
-test('科技部通知公告数字员工提示词与技能约束只读查询 inloe_most_notice 数据表', async (t) => {
+test('科技部通知公告数字员工提示词与技能约束只读查询公开公示 inloe_notice_article（most_kjjh）数据', async (t) => {
   const profile = solutionProfile(NOTICE);
   assert.equal(profile.label, '科技部通知公告助手');
   assert.equal(profile.knowledgeDocs.length, 0);
@@ -490,14 +490,16 @@ test('科技部通知公告数字员工提示词与技能约束只读查询 inlo
     payloadText: '科技部最近发布了哪些通知公告？',
   });
   assert.ok(prompt.includes('科技部通知公告助手'));
-  assert.ok(prompt.includes('本方案工具白名单：inloe_result_submit（提交结果）+ inloe_most_notice_query（科技部通知公告数据表只读检索）；其他工具均不可用。'));
-  assert.ok(prompt.includes('以下为本方案的数据查询约束（科技部通知公告数据表 inloe_most_notice，必须严格遵守）：'));
+  assert.ok(prompt.includes('本方案工具白名单：inloe_result_submit（提交结果）+ inloe_most_notice_query（公开公示科技部通知公告只读检索）；其他工具均不可用。'));
+  assert.ok(prompt.includes('以下为本方案的数据查询约束（公开公示科技部通知公告 inloe_notice_article 的 most_kjjh 站点，必须严格遵守）：'));
   assert.ok(prompt.includes('inloe_most_notice_query'));
-  assert.ok(prompt.includes('inloe_most_notice'));
+  assert.ok(prompt.includes('inloe_notice_article'));
+  assert.ok(prompt.includes('most_kjjh'));
   assert.ok(prompt.includes('MOST_NOTICE_UNAVAILABLE'));
   assert.ok(prompt.includes('external=true'));
   assert.ok(prompt.includes('《公告标题》发布日期（原文链接）'));
-  assert.ok(prompt.includes('/most-notices'));
+  assert.ok(prompt.includes('/notice-sites'));
+  assert.ok(!prompt.includes('/most-notices'));
   assert.ok(prompt.includes('most-notice-query'));
   assert.ok(prompt.includes('most-notice-digest'));
   assert.ok(prompt.includes('most-notice-crawl-schedule'));
@@ -512,9 +514,11 @@ test('科技部通知公告数字员工提示词与技能约束只读查询 inlo
   assert.equal(active.length, 4);
   const queryMd = await readFile(path.join(root, 'most-notice-query', 'SKILL.md'), 'utf8');
   assert.ok(queryMd.includes('inloe_most_notice_query'));
-  assert.ok(queryMd.includes('inloe_most_notice'));
+  assert.ok(queryMd.includes('inloe_notice_article'));
+  assert.ok(queryMd.includes('most_kjjh'));
   const scheduleMd = await readFile(path.join(root, 'most-notice-crawl-schedule', 'SKILL.md'), 'utf8');
-  assert.ok(scheduleMd.includes('/most-notices'));
+  assert.ok(scheduleMd.includes('/notice-sites'));
+  assert.ok(!scheduleMd.includes('/most-notices'));
   const citationMd = await readFile(path.join(root, 'most-notice-citation-policy', 'SKILL.md'), 'utf8');
   assert.ok(citationMd.includes('external'));
 });

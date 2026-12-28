@@ -207,6 +207,70 @@ class NoticeSiteCrawlerTest {
     }
 
     @Test
+    void parsesDateAndSourceAfterLongTagRunWithoutStackOverflow() {
+        String longTags = "<span></span>".repeat(3000);
+        String html = "<html><body>"
+                + "<h1>关于长标签串的通知</h1>"
+                + "<div class=\"info\">发布时间：" + longTags + "2026-12-25 09:30</div>"
+                + "<div class=\"info\">来源：" + longTags + "某省科学技术厅</div>"
+                + "<div class=\"article-content\"><p>各有关单位：现组织开展项目申报工作。</p></div>"
+                + "</body></html>";
+        NoticeSiteCrawler.Detail detail = crawler.parseDetail(html, "备用标题");
+        assertThat(detail.publishDate()).isEqualTo(LocalDate.of(2026, 12, 25));
+        assertThat(detail.source()).isEqualTo("某省科学技术厅");
+        assertThat(detail.content()).contains("现组织开展项目申报工作");
+    }
+
+    @Test
+    void parsesHunanGovernmentListVariants() {
+        String fgw = """
+                <ul class="hy-list-box">
+                  <li><a href="/fgw/xxgk_70899/tzgg/202612/t20261225_34135405.html" target="_blank">2026-12-25关于调整我省招标投标信用评价结果应用有关事项的通知</a></li>
+                  <li><a href="/fgw/xxgk_70899/tzgg/202612/t20261223_34133951.html" target="_blank">2026-12-23关于申报2027年中央预算内水利投资建议计划的公示</a></li>
+                </ul>
+                """;
+        List<NoticeSiteCrawler.ListItem> fgwItems = crawler.parseList(fgw,
+                "https://fgw.hunan.gov.cn/fgw/xxgk_70899/tzgg/newxxgklist_nochn.html", 10);
+        assertThat(fgwItems).hasSize(2);
+        assertThat(fgwItems.get(0).title()).isEqualTo("关于调整我省招标投标信用评价结果应用有关事项的通知");
+        assertThat(fgwItems.get(0).date()).isEqualTo(LocalDate.of(2026, 12, 25));
+        assertThat(fgwItems.get(0).url()).isEqualTo(
+                "https://fgw.hunan.gov.cn/fgw/xxgk_70899/tzgg/202612/t20261225_34135405.html");
+
+        String kjt = """
+                <ul class="list_gkzd_content">
+                  <li><a href="/kjt/xxgk/tzgg/tzgg_1/202612/t20261228_34135825.html" target="_blank" title="关于开展2026年度科技型企业孵化器统计调查工作的通知">
+                    关于开展2026年度科技型企业孵化器统计调查工作的通知
+                  </a><span>2026-12-28</span></li>
+                  <li><a href="/kjt/xxgk/tzgg/tzgg_1/202612/t20261227_34135681.html" target="_blank" title="湖南省科学技术厅关于2026年湖南省科技政策宣贯短视频作品创作大赛报名的通知">
+                    湖南省科学技术厅关于2026年湖南省科技政策宣贯短视频作品创作大赛报名的通知
+                  </a><span>2026-12-27</span></li>
+                </ul>
+                """;
+        List<NoticeSiteCrawler.ListItem> kjtItems = crawler.parseList(kjt,
+                "https://kjt.hunan.gov.cn/kjt/xxgk/tzgg/tzgg_1/index.html", 10);
+        assertThat(kjtItems).hasSize(2);
+        assertThat(kjtItems.get(0).date()).isEqualTo(LocalDate.of(2026, 12, 28));
+        assertThat(kjtItems.get(0).url()).isEqualTo(
+                "https://kjt.hunan.gov.cn/kjt/xxgk/tzgg/tzgg_1/202612/t20261228_34135825.html");
+
+        String gxt = """
+                <table class="table"><tbody id="list">
+                  <tr><td align="center"> 430S00/2026-072788</td><td><a href="/gxt/xxgk_71033/tzgg/202612/t20261225_34135414.html" title="关于组织推荐第二批国家中小企业公共服务示范平台（基地）创建对象及开展第一批创建对象中期评测工作的通知" target="_blank">关于组织推荐第二批国家中小企业公共服务示范平台（基...</a></td><td align="center">2026-12-25</td></tr>
+                  <tr><td align="center"> 430S00/2026-072660</td><td><a href="/gxt/xxgk_71033/tzgg/202612/t20261225_34134993.html" title="关于公布湖南省重点工业行业能效头雁企业名单（2026年度）的通知" target="_blank">关于公布湖南省重点工业行业能效头雁企业名单（202...</a></td><td align="center">2026-12-25</td></tr>
+                </tbody></table>
+                """;
+        List<NoticeSiteCrawler.ListItem> gxtItems = crawler.parseList(gxt,
+                "https://gxt.hunan.gov.cn/gxt/xxgk_71033/tzgg/index.html", 10);
+        assertThat(gxtItems).hasSize(2);
+        assertThat(gxtItems.get(0).title()).isEqualTo(
+                "关于组织推荐第二批国家中小企业公共服务示范平台（基地）创建对象及开展第一批创建对象中期评测工作的通知");
+        assertThat(gxtItems.get(0).date()).isEqualTo(LocalDate.of(2026, 12, 25));
+        assertThat(gxtItems.get(0).url()).isEqualTo(
+                "https://gxt.hunan.gov.cn/gxt/xxgk_71033/tzgg/202612/t20261225_34135414.html");
+    }
+
+    @Test
     void acceptsNumericArticleDirectoryIndexAndHanwebArticleUrls() {
         String html = """
                 <ul class="nav">

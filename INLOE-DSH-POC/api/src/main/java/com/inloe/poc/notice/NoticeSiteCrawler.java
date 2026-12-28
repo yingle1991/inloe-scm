@@ -121,14 +121,13 @@ public class NoticeSiteCrawler {
             "返回顶部", "网站声明", "版权所有", "主办单位", "技术支持", "ICP备", "京ICP", "访问量",
             "当前位置", "您的位置", "责任编辑");
 
-    private static final List<String> DATE_LABEL_PATTERNS = List.of(
-            "(?:发布时间|发布日期|公开日期|公开时间|信息发布时间|时间)\\s*[：:]?\\s*(?:<[^>]+>|\\s)*"
-                    + "(20\\d{2}\\s*[-/.年]\\s*(?:1[0-2]|0?[1-9])\\s*[-/.月]\\s*(?:3[01]|[12]\\d|0?[1-9])\\s*日?)",
-            "(?:成文日期|发文日期|发文时间|印发日期)\\s*[：:]?\\s*(?:<[^>]+>|\\s)*"
-                    + "(20\\d{2}\\s*[-/.年]\\s*(?:1[0-2]|0?[1-9])\\s*[-/.月]\\s*(?:3[01]|[12]\\d|0?[1-9])\\s*日?)");
+    private static final Pattern PUBLISH_DATE_LABEL = Pattern.compile(
+            "发布时间|发布日期|公开日期|公开时间|信息发布时间|时间");
+    private static final Pattern ISSUE_DATE_LABEL = Pattern.compile(
+            "成文日期|发文日期|发文时间|印发日期");
 
     private static final Pattern SOURCE_LABEL = Pattern.compile(
-            "(?:来源|信息来源|来源单位|发布机构|发布单位|供稿单位)\\s*[：:]\\s*(?:<[^>]+>\\s*)*([^<\\s\\n|]{2,60})");
+            "(?:信息来源|来源单位|发布机构|发布单位|供稿单位|来源)\\s*[：:]");
 
     private static final Pattern ATTACHMENT_EXT = Pattern.compile(
             "\\.(?:pdf|docx?|xlsx?|xlsm|pptx?|wps|ofd|zip|rar|7z|gz|tar|txt|csv|et|dps)(?:$|[?#&])",
@@ -1297,10 +1296,45 @@ public class NoticeSiteCrawler {
             return cleanSource(fromMeta);
         }
         Matcher m = SOURCE_LABEL.matcher(page);
-        if (m.find()) {
-            return cleanSource(cleanInline(m.group(1)));
+        while (m.find()) {
+            int pos = skipTagsAndWhitespace(page, m.end());
+            if (pos >= page.length()) {
+                break;
+            }
+            int end = pos;
+            while (end < page.length() && end - pos < 60) {
+                char c = page.charAt(end);
+                if (c == '<' || c == '|' || Character.isWhitespace(c)) {
+                    break;
+                }
+                end++;
+            }
+            if (end - pos >= 2) {
+                return cleanSource(page.substring(pos, end));
+            }
         }
         return "";
+    }
+
+    private static int skipTagsAndWhitespace(String page, int from) {
+        int i = from;
+        while (i < page.length()) {
+            char c = page.charAt(i);
+            if (Character.isWhitespace(c)) {
+                i++;
+                continue;
+            }
+            if (c == '<') {
+                int gt = page.indexOf('>', i + 1);
+                if (gt <= i + 1) {
+                    break;
+                }
+                i = gt + 1;
+                continue;
+            }
+            break;
+        }
+        return i;
     }
 
     private static String cleanSource(String raw) {
@@ -1329,6 +1363,32 @@ public class NoticeSiteCrawler {
         return s;
     }
 
+    private static LocalDate extractLabeledDate(String page, Pattern labelPattern) {
+        Matcher m = labelPattern.matcher(page);
+        while (m.find()) {
+            int pos = m.end();
+            while (pos < page.length() && Character.isWhitespace(page.charAt(pos))) {
+                pos++;
+            }
+            if (pos < page.length() && (page.charAt(pos) == '：' || page.charAt(pos) == ':')) {
+                pos++;
+            }
+            pos = skipTagsAndWhitespace(page, pos);
+            if (pos >= page.length()) {
+                continue;
+            }
+            Matcher dm = DATE_TEXT.matcher(page);
+            dm.region(pos, page.length());
+            if (dm.lookingAt()) {
+                LocalDate d = safeDate(dm.group(1), dm.group(2), dm.group(3));
+                if (d != null) {
+                    return d;
+                }
+            }
+        }
+        return null;
+    }
+
     private static LocalDate extractPublishDate(String page, Map<String, String> meta) {
         String metaDate = firstMeta(meta, "pubdate", "publishdate", "articlepubdate", "firstpublishedtime",
                 "contentdate", "publish_time", "publishtime", "date");
@@ -1336,14 +1396,12 @@ public class NoticeSiteCrawler {
         if (d != null) {
             return d;
         }
-        for (String pattern : DATE_LABEL_PATTERNS) {
-            Matcher m = Pattern.compile(pattern, Pattern.CASE_INSENSITIVE).matcher(page);
-            if (m.find()) {
-                d = extractDate(m.group(1));
-                if (d != null) {
-                    return d;
-                }
-            }
+        d = extractLabeledDate(page, PUBLISH_DATE_LABEL);
+        if (d == null) {
+            d = extractLabeledDate(page, ISSUE_DATE_LABEL);
+        }
+        if (d != null) {
+            return d;
         }
         d = dateFromUrlFromLifecycle(page);
         if (d != null) {

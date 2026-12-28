@@ -5,9 +5,17 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.inloe.poc.auth.PilotAuthProperties;
 import com.inloe.poc.video.VideoModelClient;
 import jakarta.annotation.PreDestroy;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -39,44 +47,183 @@ public class NoticeArticleAiClassifier {
     private static final DateTimeFormatter TS = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    public static final List<String> TAXONOMY = List.of(
-            "城市更新", "六张网", "地下工程", "航空航天", "海洋工程", "核工业",
-            "循环经济", "固废", "好房子", "新能源", "石油化工", "建筑");
+    private static final String DEFAULT_CATEGORY_FILE = "notice/ai-categories.json";
+    private static final Map<String, String> CATEGORY_BY_KEY = loadCategoryMap();
+    private static final Map<String, String> CATEGORY_BY_LABEL = buildLabelMap(CATEGORY_BY_KEY);
+    private static final Map<String, String> CATEGORY_KEY_BY_LABEL = buildKeyMap(CATEGORY_BY_KEY);
+    private static final Map<String, String> CATEGORY_LABEL_BY_NORMALIZED_KEY =
+            buildNormalizedKeyMap(CATEGORY_BY_KEY);
+    public static final List<String> TAXONOMY = List.copyOf(CATEGORY_BY_LABEL.keySet());
+    private static final String OTHER_CATEGORY = CATEGORY_BY_KEY.get("other");
+    private static final List<String> MANDATORY_LABELS = List.of("发改", "工信", "科技");
+    private static final Set<String> MANDATORY_LABEL_SET = Set.copyOf(MANDATORY_LABELS);
+
+    private static final Map<String, String> CATEGORY_HINTS = Map.ofEntries(
+            Map.entry("发改", "发展改革领域的规划计划、投资项目管理、价格管理、产业政策、体制改革、招标投标等"),
+            Map.entry("工信", "工业和信息化领域的制造业、通信与信息产业、中小企业、数字经济、工业节能与技术改造等"),
+            Map.entry("科技", "科学技术与科技创新领域的科技政策、研发计划、科技成果转化、科技平台与人才、科技合作等"),
+            Map.entry("城市更新", "城市更新行动、老旧小区/街区改造、城中村改造、城市基础设施更新"),
+            Map.entry("数智化转型", "数字化转型、智能化转型、数智化改造、数字技术与智能化应用、产业数智升级"),
+            Map.entry("六张网（水网）", "水网建设、水利基础设施、水资源配置、供水排水、防洪排涝等"),
+            Map.entry("六张网（新型电网）", "新型电力系统、电网建设与升级、特高压、配电网、智能电网等"),
+            Map.entry("六张网（算力网）", "算力基础设施、数据中心、智算中心、全国一体化算力网等"),
+            Map.entry("六张网（新一代通信网）", "5G/6G、通信网络基础设施、光纤宽带、卫星互联网等"),
+            Map.entry("六张网（城市地下管网）", "城市地下管线、供排水/燃气/热力管网、综合管廊建设改造等"),
+            Map.entry("六张网（物流网）", "物流枢纽、冷链物流、快递网络、多式联运等物流基础设施"),
+            Map.entry("地下工程", "地下空间、隧道、基坑、地下储库等地下工程（不含城市地下管网）"),
+            Map.entry("循环经济", "资源循环利用、再生资源、绿色低碳循环发展、节能降碳等"),
+            Map.entry("固废", "固体废物、建筑垃圾、危险废物、生活垃圾、工业固废的处置与利用"),
+            Map.entry("好房子", "住房建设、绿色建筑、智能建造、老旧住房改造、宜居房屋等"),
+            Map.entry("新能源", "光伏、风电、储能、氢能、生物质能、新能源汽车、新能源装备等"),
+            Map.entry("AI建筑", "AI与智能建造、建筑施工、建筑材料、工程设计、装配式建筑、房地产业建设等"));
 
     private static final String SYSTEM_PROMPT = """
             你是产业政策与工程建设领域的公告分类助手。请严格从给定标签中选择，只输出合法 JSON，不要解释或复述思考过程。
             """;
 
-    private static final String LABEL_GUIDE = """
-            行业标签（可多选；只要标题或摘要与某领域相关，包括相关政策、价格、监管、项目、名单、会议、培训等，就选择对应标签）：
-            - 城市更新：城市更新行动、老旧小区/街区改造、城中村改造、城市基础设施更新
-            - 六张网：交通网、能源网、水网、信息网、物流网、地下管网等基础设施网络建设
-            - 地下工程：地下空间、隧道、管廊、基坑、地下储库等地下工程
-            - 航空航天：航空、航天、飞机、卫星、火箭、低空经济等
-            - 海洋工程：海洋工程装备、海上风电、船舶与海工、海洋资源开发等
-            - 核工业：核电、核能、核燃料、核技术应用等
-            - 循环经济：资源循环利用、再生资源、绿色低碳循环发展、节能降碳等
-            - 固废：固体废物、建筑垃圾、危险废物、生活垃圾、工业固废的处置与利用
-            - 好房子：住房建设、绿色建筑、智能建造、老旧住房改造、宜居房屋等
-            - 新能源：光伏、风电、储能、氢能、生物质能、新能源汽车、新能源装备等
-            - 石油化工：石油、天然气、成品油、炼化、化工、煤化工等
-            - 建筑：建筑施工、建筑材料、工程设计、装配式建筑、房地产业建设等
-            """;
-
     private static final String CLASSIFY_RULE = """
             分类规则：
-            1. 每篇文章至少给出 1 个分类，最多 3 个。
-            2. 优先复用上面列出的行业标签、清单分类和已新增分类；含义相近时选择已有标签，不要造新词。
-            3. 如果所有已有标签都不匹配，请新增 1-2 个简洁的分类名（2-6 个汉字，表示具体行业、技术或主题，如“人工智能”“低空经济”“生物医药”“科技管理”等），禁止使用“其他/综合/未分类/未知/无”等笼统词。
+            1. 每篇文章只能从上面列出的分类标签中选择，禁止新增、改写或输出列表外的标签。
+            2. “发改、工信、科技”是机构必选标签，只能根据条目给出的“机构重点标签”三选一并排在第一位，禁止输出其他机构必选标签。
+            3. 除机构必选标签外，再从其余分类标签中选择至少 1 个、最多 2 个最相关的标签，使总标签数最多 3 个；只要标题或摘要与某分类相关（包括相关政策、价格、监管、项目、名单、会议、培训等），就选择对应标签。
+            4. 如果其余分类都不匹配，或无法判断，请使用“%s”。
+            5. 若条目未给出“机构重点标签”，按相关性从列表中选择至少 1 个、最多 3 个；都无法匹配时请使用“%s”。
             """;
 
     private static final int BATCH_SIZE = 12;
     private static final int MAX_EXCERPT_CHARS = 180;
     private static final int WORKERS = 3;
-    private static final int MAX_LABEL_CHARS = 12;
-    private static final Set<String> REJECTED_LABELS = Set.of(
+    private static final Set<String> FALLBACK_LABEL_TOKENS = Set.of(
             "其他", "其它", "未知", "无", "无分类", "未分类", "综合", "其他分类", "其它分类",
-            "不确定", "暂无", "全部", "通用", "一般");
+            "不确定", "暂无", "全部", "通用", "一般", "other", "others", "unknown", "misc",
+            "miscellaneous");
+
+    private static Map<String, String> loadCategoryMap() {
+        String configured = System.getProperty("inloe.notice.ai-category-file");
+        if (configured == null || configured.isBlank()) {
+            configured = System.getenv("INLOE_NOTICE_AI_CATEGORY_FILE");
+        }
+        JsonNode root;
+        try {
+            if (configured == null || configured.isBlank()) {
+                root = readCategoryResource(DEFAULT_CATEGORY_FILE);
+            } else if (configured.startsWith("classpath:")) {
+                root = readCategoryResource(configured.substring("classpath:".length()));
+            } else {
+                Path path = configured.startsWith("file:")
+                        ? Path.of(URI.create(configured))
+                        : Path.of(configured);
+                try (InputStream in = Files.newInputStream(path)) {
+                    root = MAPPER.readTree(in);
+                }
+            }
+        } catch (Exception e) {
+            throw new IllegalStateException("加载AI分类映射文件失败: " + e.getMessage(), e);
+        }
+        if (root == null || !root.isObject() || root.isEmpty()) {
+            throw new IllegalStateException("AI分类映射文件必须是非空 JSON 对象");
+        }
+        Map<String, String> map = new LinkedHashMap<>();
+        Set<String> labels = new HashSet<>();
+        java.util.Iterator<Map.Entry<String, JsonNode>> fields = root.fields();
+        while (fields.hasNext()) {
+            Map.Entry<String, JsonNode> entry = fields.next();
+            String key = entry.getKey() == null ? "" : entry.getKey().trim();
+            String value = entry.getValue() != null && entry.getValue().isTextual()
+                    ? entry.getValue().asText().trim()
+                    : "";
+            if (key.isEmpty() || value.isEmpty()) {
+                throw new IllegalStateException("AI分类映射文件存在空 key/value");
+            }
+            if (!key.matches("^[A-Za-z0-9][A-Za-z0-9_]*$")) {
+                throw new IllegalStateException("AI分类映射文件 key 不合法（仅允许字母、数字、下划线）: " + key);
+            }
+            String normalizedKey = normalizeKey(key);
+            for (String existing : map.keySet()) {
+                if (normalizeKey(existing).equals(normalizedKey)) {
+                    throw new IllegalStateException("AI分类映射文件存在重复 key: " + key);
+                }
+            }
+            map.put(key, value);
+            if (!labels.add(value)) {
+                throw new IllegalStateException("AI分类映射文件存在重复分类: " + value);
+            }
+        }
+        if (!map.containsKey("other")) {
+            throw new IllegalStateException("AI分类映射文件缺少 other 分类");
+        }
+        return Collections.unmodifiableMap(map);
+    }
+
+    private static JsonNode readCategoryResource(String resource) throws IOException {
+        String normalized = resource.startsWith("/") ? resource.substring(1) : resource;
+        try (InputStream in = NoticeArticleAiClassifier.class.getClassLoader()
+                .getResourceAsStream(normalized)) {
+            if (in == null) {
+                throw new IllegalStateException("找不到AI分类映射资源: " + resource);
+            }
+            return MAPPER.readTree(in);
+        }
+    }
+
+    private static Map<String, String> buildLabelMap(Map<String, String> byKey) {
+        Map<String, String> byLabel = new LinkedHashMap<>();
+        for (String label : byKey.values()) {
+            byLabel.put(label, label);
+        }
+        return Collections.unmodifiableMap(byLabel);
+    }
+
+    private static Map<String, String> buildKeyMap(Map<String, String> byKey) {
+        Map<String, String> byLabel = new HashMap<>();
+        for (Map.Entry<String, String> entry : byKey.entrySet()) {
+            byLabel.put(entry.getValue(), entry.getKey());
+        }
+        return Collections.unmodifiableMap(byLabel);
+    }
+
+    private static String normalizeKey(String value) {
+        return value == null ? "" : value.toLowerCase(Locale.ROOT)
+                .replace("_", "")
+                .replace("-", "")
+                .replace(" ", "");
+    }
+
+    private static Map<String, String> buildNormalizedKeyMap(Map<String, String> byKey) {
+        Map<String, String> byNormalizedKey = new HashMap<>();
+        for (Map.Entry<String, String> entry : byKey.entrySet()) {
+            byNormalizedKey.put(normalizeKey(entry.getKey()), entry.getValue());
+        }
+        return Collections.unmodifiableMap(byNormalizedKey);
+    }
+
+    /** 推送场景：无法识别或空分类统一映射为映射文件 other 对应的标签。 */
+    public static String canonicalOrOther(String raw) {
+        String canonical = canonicalLabel(raw);
+        return canonical == null ? OTHER_CATEGORY : canonical;
+    }
+
+    /** 根据分类标签（中文值）获取映射文件中的 key；未知标签返回 other。 */
+    public static String categoryKey(String label) {
+        String canonical = canonicalOrOther(label);
+        return CATEGORY_KEY_BY_LABEL.getOrDefault(canonical, CATEGORY_KEY_BY_LABEL.getOrDefault(OTHER_CATEGORY, "other"));
+    }
+
+    private static String labelGuide() {
+        StringBuilder guide = new StringBuilder("可用分类标签（只能从以下标签中选择，可多选）：\n");
+        for (String label : TAXONOMY) {
+            guide.append("- ").append(label);
+            if (MANDATORY_LABEL_SET.contains(label)) {
+                guide.append("：机构必选标签（按机构重点标签三选一，排在第一位）");
+            } else if (label.equals(OTHER_CATEGORY)) {
+                guide.append("：其余分类都不匹配或无法判断时选择");
+            } else if (CATEGORY_HINTS.containsKey(label)) {
+                guide.append("：").append(CATEGORY_HINTS.get(label));
+            }
+            guide.append('\n');
+        }
+        return guide.toString();
+    }
 
     interface ModelCall {
         ModelReply complete(String tenantId, String system, String user);
@@ -282,17 +429,8 @@ public class NoticeArticleAiClassifier {
             String error) {
     }
 
-    private record PromptContext(List<String> siteCategories, List<String> existingLabels) {
-    }
-
     private BatchOutcome classifyBatch(List<NoticeSiteRepository.ArticleClassifyRow> batch) {
-        PromptContext context = loadPromptContext();
-        return classifyBatch(batch, context);
-    }
-
-    private BatchOutcome classifyBatch(List<NoticeSiteRepository.ArticleClassifyRow> batch,
-            PromptContext context) {
-        GroupOutcome group = tryGroup(batch, false, 2, context);
+        GroupOutcome group = tryGroup(batch, false, 2);
         Map<Long, List<String>> parsed = group.parsed();
         int succeeded = 0;
         int failed = 0;
@@ -300,6 +438,7 @@ public class NoticeArticleAiClassifier {
         for (NoticeSiteRepository.ArticleClassifyRow row : batch) {
             List<String> categories = parsed.get(row.id());
             if (categories != null && !categories.isEmpty()) {
+                categories = mergeWithPriority(priorityLabel(row), categories);
                 repository.updateArticleClassification(row.id(), String.join(",", categories));
                 succeeded++;
             } else {
@@ -314,8 +453,8 @@ public class NoticeArticleAiClassifier {
         }
         if (missing.size() > 1 && missing.size() == batch.size()) {
             int mid = missing.size() / 2;
-            BatchOutcome left = classifyBatch(missing.subList(0, mid), context);
-            BatchOutcome right = classifyBatch(missing.subList(mid, missing.size()), context);
+            BatchOutcome left = classifyBatch(missing.subList(0, mid));
+            BatchOutcome right = classifyBatch(missing.subList(mid, missing.size()));
             succeeded += left.succeeded() + right.succeeded();
             failed += left.failed() + right.failed();
             if (providerId == null) {
@@ -332,7 +471,7 @@ public class NoticeArticleAiClassifier {
             return new BatchOutcome(succeeded, failed, providerId, model, error);
         }
         for (NoticeSiteRepository.ArticleClassifyRow row : missing) {
-            GroupOutcome single = tryGroup(List.of(row), true, 2, context);
+            GroupOutcome single = tryGroup(List.of(row), true, 2);
             if (providerId == null && single.providerId() != null) {
                 providerId = single.providerId();
             }
@@ -341,6 +480,7 @@ public class NoticeArticleAiClassifier {
             }
             List<String> categories = single.parsed().get(row.id());
             if (categories != null && !categories.isEmpty()) {
+                categories = mergeWithPriority(priorityLabel(row), categories);
                 repository.updateArticleClassification(row.id(), String.join(",", categories));
                 succeeded++;
             } else {
@@ -353,22 +493,12 @@ public class NoticeArticleAiClassifier {
         return new BatchOutcome(succeeded, failed, providerId, model, error);
     }
 
-    private PromptContext loadPromptContext() {
-        try {
-            return new PromptContext(repository.distinctSiteCategories(),
-                    repository.distinctAiCategories());
-        } catch (RuntimeException e) {
-            log.warn("读取分类候选标签失败，使用基础标签: {}", safeMessage(e));
-            return new PromptContext(List.of(), List.of());
-        }
-    }
-
     private GroupOutcome tryGroup(List<NoticeSiteRepository.ArticleClassifyRow> batch,
-            boolean singleMode, int attempts, PromptContext context) {
+            boolean singleMode, int attempts) {
         String systemPrompt = buildSystemPrompt();
         String userPrompt = singleMode
-                ? buildSingleUserPrompt(batch.get(0), context)
-                : buildUserPrompt(batch, context);
+                ? buildSingleUserPrompt(batch.get(0))
+                : buildUserPrompt(batch);
         String lastError = null;
         String providerId = null;
         String model = null;
@@ -403,16 +533,16 @@ public class NoticeArticleAiClassifier {
     }
 
     static String buildSingleUserPrompt(NoticeSiteRepository.ArticleClassifyRow row) {
-        return buildSingleUserPrompt(row, new PromptContext(List.of(), List.of()));
-    }
-
-    private static String buildSingleUserPrompt(NoticeSiteRepository.ArticleClassifyRow row,
-            PromptContext context) {
         StringBuilder prompt = new StringBuilder();
-        appendLabelSections(prompt, context);
+        appendLabelSections(prompt);
         prompt.append("\n只输出 JSON，不要输出 Markdown 代码块或额外解释。格式：");
-        prompt.append("{\"id\":").append(row.id()).append(",\"categories\":[\"新能源\"]}\n");
+        prompt.append("{\"id\":").append(row.id()).append(",\"categories\":[\"科技\",\"新能源\"]}\n");
         prompt.append("标题：").append(safe(row.title())).append('\n');
+        String priority = priorityLabel(row);
+        if (priority != null) {
+            prompt.append("机构重点标签：").append(priority)
+                    .append("（必选并排在第一位，再从其余分类中补选 1-2 个）\n");
+        }
         String excerpt = compact(row.excerpt());
         if (!excerpt.isEmpty()) {
             prompt.append("摘要：").append(excerpt).append('\n');
@@ -425,23 +555,18 @@ public class NoticeArticleAiClassifier {
     }
 
     static String buildUserPrompt(List<NoticeSiteRepository.ArticleClassifyRow> batch) {
-        return buildUserPrompt(batch, new PromptContext(List.of(), List.of()));
-    }
-
-    static String buildUserPrompt(List<NoticeSiteRepository.ArticleClassifyRow> batch,
-            List<String> siteCategories, List<String> existingLabels) {
-        return buildUserPrompt(batch, new PromptContext(siteCategories, existingLabels));
-    }
-
-    private static String buildUserPrompt(List<NoticeSiteRepository.ArticleClassifyRow> batch,
-            PromptContext context) {
         StringBuilder prompt = new StringBuilder();
-        appendLabelSections(prompt, context);
+        appendLabelSections(prompt);
         prompt.append("\n只输出 JSON，不要输出 Markdown 代码块或额外解释。格式：");
-        prompt.append("{\"items\":[{\"id\":123,\"categories\":[\"新能源\",\"建筑\"]}]}\n");
+        prompt.append("{\"items\":[{\"id\":123,\"categories\":[\"科技\",\"新能源\",\"AI建筑\"]}]}\n");
         prompt.append("待分类内容：\n");
         for (NoticeSiteRepository.ArticleClassifyRow row : batch) {
-            prompt.append('[').append(row.id()).append("] 标题：").append(safe(row.title())).append('\n');
+            prompt.append('[').append(row.id()).append("] 标题：").append(safe(row.title()));
+            String priority = priorityLabel(row);
+            if (priority != null) {
+                prompt.append("（机构重点标签：").append(priority).append("）");
+            }
+            prompt.append('\n');
             String excerpt = compact(row.excerpt());
             if (!excerpt.isEmpty()) {
                 prompt.append("摘要：").append(excerpt).append('\n');
@@ -450,15 +575,79 @@ public class NoticeArticleAiClassifier {
         return prompt.toString();
     }
 
-    private static void appendLabelSections(StringBuilder prompt, PromptContext context) {
-        prompt.append(LABEL_GUIDE);
-        if (context != null && context.siteCategories() != null && !context.siteCategories().isEmpty()) {
-            prompt.append("\n站点清单分类（可选用）：").append(String.join("、", context.siteCategories())).append('\n');
+    static String priorityLabel(NoticeSiteRepository.ArticleClassifyRow row) {
+        if (row == null) {
+            return null;
         }
-        if (context != null && context.existingLabels() != null && !context.existingLabels().isEmpty()) {
-            prompt.append("已新增分类（可复用）：").append(String.join("、", context.existingLabels())).append('\n');
+        return priorityLabel(row.siteCategory(), row.institution(), row.source());
+    }
+
+    static String priorityLabel(String siteCategory, String institution, String source) {
+        String label = priorityLabelFromText(siteCategory);
+        if (label != null) {
+            return label;
         }
-        prompt.append('\n').append(CLASSIFY_RULE);
+        label = priorityLabelFromText(institution);
+        if (label != null) {
+            return label;
+        }
+        return priorityLabelFromText(source);
+    }
+
+    private static String priorityLabelFromText(String value) {
+        String text = safe(value);
+        if (text.isBlank()) {
+            return null;
+        }
+        if (text.contains("工业和信息化") || text.contains("经济和信息化") || text.contains("工信")) {
+            return "工信";
+        }
+        if (text.contains("发展改革") || text.contains("发展和改革") || text.contains("发改委")
+                || text.contains("发改局") || text.contains("发改厅")) {
+            return "发改";
+        }
+        if (text.contains("科学技术") || text.contains("科技创新") || text.contains("科技部")
+                || text.contains("科技厅") || text.contains("科技局") || text.contains("科委")) {
+            return "科技";
+        }
+        return null;
+    }
+
+    static List<String> mergeWithPriority(String priorityLabel, List<String> categories) {
+        LinkedHashSet<String> merged = new LinkedHashSet<>();
+        boolean hasPriority = priorityLabel != null && TAXONOMY.contains(priorityLabel);
+        if (hasPriority) {
+            merged.add(priorityLabel);
+        }
+        LinkedHashSet<String> optional = new LinkedHashSet<>();
+        if (categories != null) {
+            for (String category : categories) {
+                if (category == null || category.isBlank() || OTHER_CATEGORY.equals(category)) {
+                    continue;
+                }
+                if (hasPriority && MANDATORY_LABEL_SET.contains(category)) {
+                    continue;
+                }
+                optional.add(category);
+            }
+        }
+        for (String label : optional) {
+            if (merged.size() >= 3) {
+                break;
+            }
+            merged.add(label);
+        }
+        if (hasPriority && merged.size() < 2) {
+            merged.add(OTHER_CATEGORY);
+        } else if (merged.isEmpty()) {
+            merged.add(OTHER_CATEGORY);
+        }
+        return new ArrayList<>(merged);
+    }
+
+    private static void appendLabelSections(StringBuilder prompt) {
+        prompt.append(labelGuide());
+        prompt.append('\n').append(CLASSIFY_RULE.formatted(OTHER_CATEGORY, OTHER_CATEGORY));
     }
 
     static Map<Long, List<String>> parseClassifications(String content) {
@@ -573,7 +762,7 @@ public class NoticeArticleAiClassifier {
             }
             JsonNode value = entry.getValue();
             if (value == null || value.isNull()) {
-                result.put(id, List.of());
+                result.put(id, List.of(OTHER_CATEGORY));
             } else if (value.isObject()) {
                 result.put(id, normalizeCategories(categoryNode(value)));
             } else {
@@ -627,7 +816,7 @@ public class NoticeArticleAiClassifier {
 
     private static List<String> normalizeCategories(JsonNode raw) {
         if (raw == null || raw.isNull()) {
-            return List.of();
+            return List.of(OTHER_CATEGORY);
         }
         List<String> tokens = new ArrayList<>();
         if (raw.isArray()) {
@@ -659,16 +848,14 @@ public class NoticeArticleAiClassifier {
         }
         List<String> ordered = new ArrayList<>();
         for (String label : TAXONOMY) {
-            if (found.contains(label)) {
+            if (!label.equals(OTHER_CATEGORY) && found.contains(label)) {
                 ordered.add(label);
             }
         }
-        for (String label : found) {
-            if (!ordered.contains(label)) {
-                ordered.add(label);
-            }
+        if (ordered.isEmpty()) {
+            return List.of(OTHER_CATEGORY);
         }
-        return ordered.size() > 4 ? new ArrayList<>(ordered.subList(0, 4)) : ordered;
+        return ordered;
     }
 
     static String canonicalLabel(String raw) {
@@ -682,41 +869,39 @@ public class NoticeArticleAiClassifier {
         if (text.isEmpty()) {
             return null;
         }
-        if (TAXONOMY.contains(text)) {
-            return text;
+        String exact = CATEGORY_BY_LABEL.get(text);
+        if (exact != null) {
+            return exact;
         }
-        String base = text.replaceAll("(产业|行业|领域|类|相关)$", "").trim();
-        if (TAXONOMY.contains(base)) {
-            return base;
+        String byKey = CATEGORY_LABEL_BY_NORMALIZED_KEY.get(normalizeKey(text));
+        if (byKey != null) {
+            return byKey;
         }
         String lower = text.toLowerCase(Locale.ROOT);
         String mapped = switch (lower) {
             case "固废处理", "固体废物", "固体废弃物", "固废利用" -> "固废";
-            case "石化", "石油化学", "石油化学工业", "炼化", "煤化工" -> "石油化工";
-            case "建筑业", "建筑工程", "建筑施工", "建筑材料" -> "建筑";
+            case "建筑", "建筑业", "建筑工程", "建筑施工", "建筑材料", "ai建筑" -> "AI建筑";
             case "城市更新行动", "城市更新改造" -> "城市更新";
-            case "航空航天产业", "航空", "航天", "低空经济" -> "航空航天";
-            case "海洋工程装备", "船舶海工", "海上风电" -> "海洋工程";
-            case "核能", "核电", "核燃料", "核技术应用" -> "核工业";
             case "新能源产业", "光伏", "风电", "储能", "氢能" -> "新能源";
             case "循环经济产业", "资源循环利用" -> "循环经济";
             case "好房子建设", "绿色建筑", "智能建造", "宜居房屋" -> "好房子";
-            case "地下空间", "地下管网", "管廊", "隧道工程" -> "地下工程";
-            case "六网", "基础设施六张网" -> "六张网";
+            case "地下空间", "管廊", "隧道工程" -> "地下工程";
+            case "数智化", "数字化转型", "智能化转型", "数智转型", "数字智能化转型" -> "数智化转型";
+            case "水网", "六张网(水网)" -> "六张网（水网）";
+            case "新型电网", "新型电力系统", "六张网(新型电网)" -> "六张网（新型电网）";
+            case "算力网", "六张网(算力网)" -> "六张网（算力网）";
+            case "新一代通信网", "通信网", "六张网(新一代通信网)" -> "六张网（新一代通信网）";
+            case "地下管网", "城市地下管网", "六张网(城市地下管网)" -> "六张网（城市地下管网）";
+            case "物流网", "六张网(物流网)" -> "六张网（物流网）";
             default -> null;
         };
-        if (mapped != null) {
+        if (mapped != null && CATEGORY_BY_LABEL.containsKey(mapped)) {
             return mapped;
         }
-        if (REJECTED_LABELS.contains(base) || REJECTED_LABELS.contains(text)
-                || text.contains("其他") || text.contains("其它")
-                || text.contains("未分类") || text.contains("未知")) {
-            return null;
+        if (FALLBACK_LABEL_TOKENS.contains(text) || FALLBACK_LABEL_TOKENS.contains(lower)) {
+            return OTHER_CATEGORY;
         }
-        if (text.length() > MAX_LABEL_CHARS || !text.matches("^[\\p{IsHan}A-Za-z0-9]{2,}$")) {
-            return null;
-        }
-        return text;
+        return null;
     }
 
     private static String extractJson(String raw) {

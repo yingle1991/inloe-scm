@@ -61,7 +61,7 @@ public class NoticeBrowserRenderer {
                     "timeoutMs", timeoutSeconds * 1000,
                     "waitMs", Math.min(timeoutSeconds * 1000, 8000)));
             HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(endpoint))
-                    .timeout(Duration.ofSeconds(timeoutSeconds + 10L))
+                    .timeout(Duration.ofSeconds(timeoutSeconds + 30L))
                     .header("Content-Type", "application/json")
                     .header("Accept", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8));
@@ -94,7 +94,9 @@ public class NoticeBrowserRenderer {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("浏览器渲染被中断: " + url, e);
         } catch (Exception e) {
-            throw new IllegalStateException("浏览器渲染失败: " + e.getMessage(), e);
+            String message = e.getMessage() == null || e.getMessage().isBlank()
+                    ? e.getClass().getSimpleName() : e.getMessage();
+            throw new IllegalStateException("浏览器渲染失败: " + message, e);
         }
     }
 

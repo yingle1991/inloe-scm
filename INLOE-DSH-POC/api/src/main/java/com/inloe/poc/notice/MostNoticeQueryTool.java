@@ -19,8 +19,8 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Component;
 
 /**
- * 科技部通知公告检索（T1 只读）：供“科技部通知公告助手”数字员工查询 inloe_most_notice 数据表。
- * 数据由后台定时爬虫写入（国家科技管理信息系统公共服务平台 通知公告 栏目）。
+ * 科技部通知公告检索（T1 只读）：供“科技部通知公告助手”数字员工查询公开公示数据
+ * （inloe_notice_article 中 site_key=most_kjjh 的站点文章，来源为国家科技管理信息系统公共服务平台 通知公告 栏目）。
  */
 @Component
 public class MostNoticeQueryTool implements BidTool {
@@ -37,9 +37,9 @@ public class MostNoticeQueryTool implements BidTool {
     public MostNoticeQueryTool(MostNoticeRepository repository) {
         this.repository = repository;
         this.spec = new BidToolSpec(NAME, "科技部通知公告检索", BidToolLevel.T1,
-                "检索已抓取入库的国家科技部通知公告（标题、发布日期、来源、正文摘要/全文、原文链接）。"
+                "检索公开公示数据中已抓取入库的国家科技部通知公告（标题、发布日期、来源、正文摘要/全文、原文链接）。"
                         + "可按关键词、来源单位、发布日期范围筛选，按发布日期倒序返回；传 id 时返回单条公告全文。"
-                        + "数据由定时爬虫写入数据表，仅供只读查询。",
+                        + "数据来自公开公示科技部通知公告通道（most_kjjh），仅供只读查询。",
                 List.of(
                         BidToolParam.integer("id", false, "公告 ID（传入时返回该条公告全文，忽略其他筛选条件）"),
                         BidToolParam.string("keyword", false, "关键词，匹配标题、来源或正文（模糊匹配）"),
@@ -104,7 +104,7 @@ public class MostNoticeQueryTool implements BidTool {
             putStatsAndSchedule(result);
             result.put("note", found.total() > rows.size()
                     ? "共命中 " + found.total() + " 条，本次返回 " + rows.size() + " 条；可调大 limit（上限 50）或调整 offset 翻页。"
-                    : "以上为数据表中符合条件的最新记录（按发布日期倒序）。");
+                    : "以上为公开公示数据中符合条件的科技部通知公告最新记录（按发布日期倒序）。");
             return result;
         } catch (DataAccessException e) {
             throw unavailable();
@@ -141,8 +141,8 @@ public class MostNoticeQueryTool implements BidTool {
     private Map<String, Object> baseResult() {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("schemaVersion", BidConstants.SCHEMA_VERSION);
-        result.put("dataset", "inloe_most_notice");
-        result.put("dataSource", "国家科技管理信息系统公共服务平台（科技部）通知公告");
+        result.put("dataset", "inloe_notice_article");
+        result.put("dataSource", "国家科技管理信息系统公共服务平台（科技部）通知公告（公开公示 most_kjjh 通道）");
         result.put("dataSourceUrl", "https://service.most.gov.cn/kjjh_tztg/");
         return result;
     }
@@ -167,7 +167,7 @@ public class MostNoticeQueryTool implements BidTool {
 
     private static BidToolException unavailable() {
         return new BidToolException(503, UNAVAILABLE_CODE,
-                "科技部通知公告数据表尚未初始化或暂不可用，请联系管理员执行 db/migrations/20261236_most_notice.sql");
+                "公开公示科技部通知公告数据（most_kjjh）尚未初始化或暂不可用，请管理员检查公开公示数据表与爬取状态");
     }
 
     private static LocalDate parseDate(Object value, String field) {

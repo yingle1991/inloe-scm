@@ -53,6 +53,7 @@ const DB_UNAVAILABLE_CODES = new Set([
   'ER_CON_COUNT_ERROR',
   'ER_SERVER_SHUTDOWN',
   'ER_QUERY_INTERRUPTED',
+  'GW_DB_TIMEOUT',
 ]);
 
 function isDbUnavailable(err) {
@@ -200,6 +201,8 @@ export function createGateway({
   maxActiveTasksPerTenant = positiveInt(process.env.INLOE_MAX_ACTIVE_TASKS_PER_TENANT, 4),
   maxToolCallsPerTask = positiveInt(process.env.INLOE_MAX_TOOL_CALLS_PER_TASK, 16),
   maxDeadlineMs = positiveInt(process.env.INLOE_MAX_DEADLINE_MS, DAY_MS),
+  eventFlushTimeoutMs = positiveInt(process.env.INLOE_EVENT_FLUSH_TIMEOUT_MS, 1000),
+  eventWriteTimeoutMs = positiveInt(process.env.INLOE_EVENT_WRITE_TIMEOUT_MS, 10000),
   ownerLeaseMs = positiveInt(process.env.INLOE_OWNER_LEASE_MS, 30000),
   stateStore = process.env.INLOE_STATE_STORE ?? 'memory',
   repository = null,
@@ -242,9 +245,12 @@ export function createGateway({
   const taskTimeouts = new Map();
   const approvalTimeouts = new Map();
   const taskExecutions = new Map();
+  const timeoutLocks = new Map();
   const store = new TaskStore({
     bus,
     repository: taskRepository,
+    eventFlushTimeoutMs,
+    eventWriteTimeoutMs,
     async onTransition(task, _from, to) {
       const approvalTimer = approvalTimeouts.get(task.taskId);
       if (approvalTimer) clearTimeout(approvalTimer);
@@ -531,6 +537,53 @@ export function createGateway({
     console.error('[gateway] subscribeControl', err.code ?? err.message);
   }
 
+  // 同一任务的超时收敛串行执行：计时器与运行时晚到的 GW_TASK_TIMEOUT 不能再各写一条 ERROR_RAISED
+  function withTimeoutLock(taskId, fn) {
+    const prev = timeoutLocks.get(taskId) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(fn);
+    timeoutLocks.set(taskId, run);
+    run
+      .catch(() => {})
+      .finally(() => {
+        if (timeoutLocks.get(taskId) === run) timeoutLocks.delete(taskId);
+      });
+    return run;
+  }
+
+  async function retryOnDbUnavailable(fn, { attempts = 2, delayMs = 50 } = {}) {
+    let lastErr;
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      try {
+        return await fn();
+      } catch (err) {
+        if (err?.code === 'GW_STATE_CONFLICT' || err?.code === 'GW_TASK_TERMINAL') throw err;
+        if (!isDbUnavailable(err) || attempt === attempts) throw err;
+        lastErr = err;
+        console.error('[gateway] db retry', err.code ?? err.message);
+        if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
+    throw lastErr;
+  }
+
+  // 超时事件写库失败/变慢不能反过来拖住终态收敛；只做有界等待，事件本身仍按顺序排队补写
+  async function emitBounded(taskId, type, payload) {
+    let timer = null;
+    try {
+      await Promise.race([
+        store.emit(taskId, type, payload).catch((err) => {
+          console.error('[gateway] event emit', err.code ?? err.message);
+        }),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, eventFlushTimeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   // 超时/取消时统一处理未决审批：先落库为拒绝，返回唤醒函数。
   // 唤醒必须等终态落库后再执行，否则运行时可能抢先写入失败结果，导致终态迁移非法。
   async function rejectPendingApprovals(task, reason, reviewerId = 'system') {
@@ -538,13 +591,23 @@ export function createGateway({
     const rejectedApprovalIds = [];
     for (const approval of task.approvals) {
       if (approval.resolved) continue;
-      const { replayed } = await store.resolveApproval(task.taskId, {
-        approvalId: approval.approvalId,
-        decision: 'reject',
-        reviewerId,
-        reason,
-      });
-      if (!replayed) {
+      const { replayed, approval: resolvedApproval } = await retryOnDbUnavailable(
+        () =>
+          store.resolveApproval(task.taskId, {
+            approvalId: approval.approvalId,
+            decision: 'reject',
+            reviewerId,
+            reason,
+          }),
+        { attempts: 2, delayMs: 100 },
+      );
+      // 上次调用实际已提交但响应超时，重试会命中 replayed；判断是否就是本次自动拒绝，避免任务停在 WAITING_APPROVAL
+      const appliedByUs =
+        replayed
+        && resolvedApproval?.decision === 'reject'
+        && resolvedApproval?.reviewerId === reviewerId
+        && resolvedApproval?.reason === reason;
+      if (!replayed || appliedByUs) {
         rejectedApprovalIds.push(approval.approvalId);
         const requestedAt = Date.parse(approval.requestedAt ?? '');
         metrics.recordApproval({
@@ -581,23 +644,42 @@ export function createGateway({
     taskTimeouts.set(task.taskId, timer);
   }
 
-  async function onTaskTimeout(taskId) {
-    const timer = taskTimeouts.get(taskId);
-    if (timer) clearTimeout(timer);
-    taskTimeouts.delete(taskId);
-    const task = await store.get(taskId);
-    if (!task || isTerminal(task.state)) return;
-    if (![S.QUEUED, S.RUNNING, S.WAITING_APPROVAL].includes(task.state)) return;
+  function onTaskTimeout(taskId) {
+    return withTimeoutLock(taskId, async () => {
+      const timer = taskTimeouts.get(taskId);
+      if (timer) clearTimeout(timer);
+      taskTimeouts.delete(taskId);
+      const task = await store.get(taskId);
+      if (!task || isTerminal(task.state)) return;
+      if (![S.QUEUED, S.RUNNING, S.WAITING_APPROVAL].includes(task.state)) return;
 
-    const { notify } = await rejectPendingApprovals(task, '任务超时，自动拒绝');
+      let notify = [];
+      try {
+        ({ notify } = await rejectPendingApprovals(task, '任务超时，自动拒绝'));
+      } catch (err) {
+        console.error('[gateway] task timeout approvals', err.code ?? err.message);
+      }
 
-    await store.transition(taskId, S.TIMEOUT, { errorCode: 'GW_TASK_TIMEOUT' });
-    console.error('[gateway] task timeout', taskId, task.timeoutAt ?? '');
-    await store.emit(taskId, 'ERROR_RAISED', { code: 'GW_TASK_TIMEOUT', message: `任务超过截止时间 ${task.timeoutAt}` });
-    for (const fn of notify) fn();
-    // 排队中的任务还没有 sessionRef，按 taskId 让进程池出队/终止；旧运行时退化为会话级取消
-    if (runtime.cancelTask) runtime.cancelTask(taskId, 'timeout');
-    else if (task.sessionRef) runtime.cancel?.(task.sessionRef, 'timeout');
+      try {
+        await retryOnDbUnavailable(() =>
+          store.transition(taskId, S.TIMEOUT, { errorCode: 'GW_TASK_TIMEOUT' }),
+        );
+      } catch (err) {
+        if (!['GW_STATE_CONFLICT', 'GW_TASK_TERMINAL'].includes(err.code)) {
+          console.error('[gateway] task timeout transition', err.code ?? err.message);
+        }
+        return;
+      }
+      console.error('[gateway] task timeout', taskId, task.timeoutAt ?? '');
+      await emitBounded(taskId, 'ERROR_RAISED', {
+        code: 'GW_TASK_TIMEOUT',
+        message: `任务超过截止时间 ${task.timeoutAt}`,
+      });
+      for (const fn of notify) fn();
+      // 排队中的任务还没有 sessionRef，按 taskId 让进程池出队/终止；旧运行时退化为会话级取消
+      if (runtime.cancelTask) runtime.cancelTask(taskId, 'timeout');
+      else if (task.sessionRef) runtime.cancel?.(task.sessionRef, 'timeout');
+    });
   }
 
   function computeApprovalTimeoutAt(task, requestedAt) {
@@ -634,56 +716,62 @@ export function createGateway({
     return task;
   }
 
-  async function onApprovalTimeout(taskId) {
-    const timer = approvalTimeouts.get(taskId);
-    if (timer) clearTimeout(timer);
-    approvalTimeouts.delete(taskId);
-    const task = await store.get(taskId);
-    if (!task || isTerminal(task.state) || task.state !== S.WAITING_APPROVAL) return;
-    if (!task.approvals.some((a) => !a.resolved)) return;
+  function onApprovalTimeout(taskId) {
+    return withTimeoutLock(taskId, async () => {
+      const timer = approvalTimeouts.get(taskId);
+      if (timer) clearTimeout(timer);
+      approvalTimeouts.delete(taskId);
+      const task = await store.get(taskId);
+      if (!task || isTerminal(task.state) || task.state !== S.WAITING_APPROVAL) return;
+      if (!task.approvals.some((a) => !a.resolved)) return;
 
-    const { notify, rejected, rejectedApprovalIds } = await rejectPendingApprovals(
-      task,
-      'APPROVAL_TIMEOUT',
-      'SYSTEM',
-    );
-    // 人工审批先到：审批已处理完毕，超时让位，不再改写任务状态
-    if (rejected === 0) return;
+      const { notify, rejected, rejectedApprovalIds } = await rejectPendingApprovals(
+        task,
+        'APPROVAL_TIMEOUT',
+        'SYSTEM',
+      );
+      // 人工审批先到：审批已处理完毕，超时让位，不再改写任务状态
+      if (rejected === 0) return;
 
-    try {
-      await store.transition(taskId, S.TIMEOUT, { errorCode: 'GW_APPROVAL_TIMEOUT' });
-    } catch (err) {
-      if (['GW_STATE_CONFLICT', 'GW_TASK_TERMINAL'].includes(err.code)) return;
-      throw err;
-    }
-    await store.emit(taskId, 'ERROR_RAISED', {
-      code: 'GW_APPROVAL_TIMEOUT',
-      message: `审批超过 ${approvalTimeoutMinutes} 分钟未处理，已自动拒绝`,
-      approvalTimeoutAt: task.approvalTimeoutAt,
-    });
-    try {
-      await store.recordAudit({
-        tenantId: task.tenantId,
-        actor: 'SYSTEM',
-        actorType: 'SYSTEM',
-        action: 'APPROVAL_TIMEOUT',
-        object: taskId,
-        detail: {
-          previousState: task.state,
-          state: S.TIMEOUT,
-          errorCode: 'GW_APPROVAL_TIMEOUT',
-          approvalIds: rejectedApprovalIds,
-          approvalTimeoutAt: task.approvalTimeoutAt,
-          taskTimeoutAt: task.timeoutAt,
-          timeoutMinutes: approvalTimeoutMinutes,
-        },
+      try {
+        await retryOnDbUnavailable(() =>
+          store.transition(taskId, S.TIMEOUT, { errorCode: 'GW_APPROVAL_TIMEOUT' }),
+        );
+      } catch (err) {
+        if (['GW_STATE_CONFLICT', 'GW_TASK_TERMINAL'].includes(err.code)) return;
+        throw err;
+      }
+      await emitBounded(taskId, 'ERROR_RAISED', {
+        code: 'GW_APPROVAL_TIMEOUT',
+        message: `审批超过 ${approvalTimeoutMinutes} 分钟未处理，已自动拒绝`,
+        approvalTimeoutAt: task.approvalTimeoutAt,
       });
-    } catch (err) {
-      console.error('[gateway] approval timeout audit', err.code ?? err.message);
-    }
-    for (const fn of notify) fn();
-    if (runtime.cancelTask) runtime.cancelTask(taskId, 'timeout');
-    else if (task.sessionRef) runtime.cancel?.(task.sessionRef, 'timeout');
+      try {
+        await retryOnDbUnavailable(() =>
+          store.recordAudit({
+            tenantId: task.tenantId,
+            actor: 'SYSTEM',
+            actorType: 'SYSTEM',
+            action: 'APPROVAL_TIMEOUT',
+            object: taskId,
+            detail: {
+              previousState: task.state,
+              state: S.TIMEOUT,
+              errorCode: 'GW_APPROVAL_TIMEOUT',
+              approvalIds: rejectedApprovalIds,
+              approvalTimeoutAt: task.approvalTimeoutAt,
+              taskTimeoutAt: task.timeoutAt,
+              timeoutMinutes: approvalTimeoutMinutes,
+            },
+          }),
+        );
+      } catch (err) {
+        console.error('[gateway] approval timeout audit', err.code ?? err.message);
+      }
+      for (const fn of notify) fn();
+      if (runtime.cancelTask) runtime.cancelTask(taskId, 'timeout');
+      else if (task.sessionRef) runtime.cancel?.(task.sessionRef, 'timeout');
+    });
   }
 
   function resolveDeadlineAt(raw) {

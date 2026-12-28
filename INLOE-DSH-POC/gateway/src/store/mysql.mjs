@@ -13,6 +13,27 @@ const parseJson = (value) => {
   }
 };
 
+const CONNECTION_LOST_CODES = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'ENOTFOUND',
+  'EHOSTUNREACH',
+  'EPIPE',
+  'PROTOCOL_CONNECTION_LOST',
+]);
+
+function positiveInt(value, fallback) {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? n : fallback;
+}
+
+function dbTimeoutError(stage, timeoutMs) {
+  return Object.assign(new Error(`数据库操作超时（${stage}，${timeoutMs}ms）`), {
+    code: 'GW_DB_TIMEOUT',
+  });
+}
+
 const toIso = (value) => {
   if (!value) return null;
   if (value instanceof Date) return value.toISOString();
@@ -108,26 +129,208 @@ export class MySqlTaskRepository {
   constructor({ env = process.env, now = () => new Date(), pool = null } = {}) {
     this.now = now;
     this.pool = pool;
+    this.wrappedPool = null;
     this.poolPromise = null;
+    const connectionLimit = positiveInt(env.INLOE_DB_POOL_SIZE, 10);
+    const maxIdle = Math.min(
+      positiveInt(env.INLOE_DB_MAX_IDLE, 2),
+      Math.max(0, connectionLimit - 1),
+    );
+    this.queryTimeoutMs = positiveInt(env.INLOE_DB_QUERY_TIMEOUT_MS, 10000);
+    this.connectTimeoutMs = positiveInt(env.INLOE_DB_CONNECT_TIMEOUT_MS, 10000);
     this.config = {
       host: env.INLOE_DB_HOST ?? '127.0.0.1',
       port: Number(env.INLOE_DB_PORT ?? 3306),
       user: env.INLOE_DB_USER ?? 'root',
       password: env.INLOE_DB_PASSWORD,
       database: env.INLOE_DB_NAME ?? 'inloe',
-      connectionLimit: Number(env.INLOE_DB_POOL_SIZE ?? 10),
+      connectionLimit,
+      maxIdle,
+      idleTimeout: positiveInt(env.INLOE_DB_IDLE_TIMEOUT_MS, 60000),
+      waitForConnections: true,
+      connectTimeout: this.connectTimeoutMs,
+      enableKeepAlive: true,
+      keepAliveInitialDelay: positiveInt(env.INLOE_DB_KEEPALIVE_DELAY_MS, 10000),
       timezone: 'Z',
       charset: 'utf8mb4',
     };
   }
 
   async #pool() {
-    if (this.pool) return this.pool;
+    if (this.wrappedPool) return this.wrappedPool;
     if (!this.poolPromise) {
-      this.poolPromise = import('mysql2/promise').then(({ createPool }) => createPool(this.config));
+      this.poolPromise = this.pool
+        ? Promise.resolve(this.pool)
+        : import('mysql2/promise').then(({ createPool }) => createPool(this.config));
     }
     this.pool = await this.poolPromise;
-    return this.pool;
+    this.wrappedPool = this.#wrapPool(this.pool);
+    return this.wrappedPool;
+  }
+
+  #discardConnection(conn) {
+    if (!conn) return;
+    try {
+      if (typeof conn.destroy === 'function') conn.destroy();
+      else if (typeof conn.release === 'function') conn.release();
+    } catch {
+      /* 连接已失效时销毁失败无需继续抛出 */
+    }
+  }
+
+  // mysql2 空闲队列是内部 RingQueue；超时恢复时尽量清掉同批可能失效的空闲连接
+  #discardIdleConnections(rawPool) {
+    const free = rawPool?.pool?._freeConnections;
+    if (!free || typeof free.length !== 'number' || typeof free.get !== 'function') return;
+    const connections = [];
+    for (let i = 0; i < free.length; i += 1) {
+      const conn = free.get(i);
+      if (conn) connections.push(conn);
+    }
+    for (const conn of connections) this.#discardConnection(conn);
+  }
+
+  #acquire(rawPool) {
+    if (typeof rawPool?.getConnection !== 'function') return Promise.resolve(rawPool);
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(dbTimeoutError('获取连接', this.connectTimeoutMs));
+      }, this.connectTimeoutMs);
+      timer.unref?.();
+      let pending;
+      try {
+        pending = rawPool.getConnection();
+      } catch (err) {
+        clearTimeout(timer);
+        settled = true;
+        reject(err);
+        return;
+      }
+      Promise.resolve(pending).then(
+        (conn) => {
+          clearTimeout(timer);
+          if (settled) {
+            try {
+              conn?.release?.();
+            } catch {
+              /* 已超时放弃的排队连接直接归还 */
+            }
+            return;
+          }
+          settled = true;
+          resolve(conn);
+        },
+        (err) => {
+          clearTimeout(timer);
+          if (settled) return;
+          settled = true;
+          reject(err);
+        },
+      );
+    });
+  }
+
+  #runCommand(conn, thunk, rawPool, stage) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        this.#discardConnection(conn);
+        this.#discardIdleConnections(rawPool);
+        reject(dbTimeoutError(stage, this.queryTimeoutMs));
+      }, this.queryTimeoutMs);
+      timer.unref?.();
+      Promise.resolve()
+        .then(thunk)
+        .then(
+          (result) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve(result);
+          },
+          (err) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (err?.fatal || CONNECTION_LOST_CODES.has(err?.code)) {
+              this.#discardConnection(conn);
+            }
+            reject(err);
+          },
+        );
+    });
+  }
+
+  #wrapConnection(rawConn, rawPool) {
+    const repository = this;
+    let dead = false;
+    const run = (stage, thunk) => {
+      if (dead) {
+        return Promise.reject(Object.assign(new Error('数据库连接已失效'), { code: 'PROTOCOL_CONNECTION_LOST' }));
+      }
+      return repository.#runCommand(rawConn, thunk, rawPool, stage).catch((err) => {
+        if (err?.code === 'GW_DB_TIMEOUT' || err?.fatal || CONNECTION_LOST_CODES.has(err?.code)) dead = true;
+        throw err;
+      });
+    };
+    return {
+      execute: (sql, params) => run('execute', () => rawConn.execute(sql, params)),
+      query: (sql, params) => run('query', () => rawConn.query(sql, params)),
+      beginTransaction: () => run('beginTransaction', () => rawConn.beginTransaction()),
+      commit: () => run('commit', () => rawConn.commit()),
+      rollback: () => run('rollback', () => rawConn.rollback()),
+      release: () => {
+        try {
+          rawConn.release?.();
+        } catch {
+          /* 释放失败不影响调用方收口 */
+        }
+      },
+      destroy: () => {
+        dead = true;
+        repository.#discardConnection(rawConn);
+      },
+    };
+  }
+
+  #wrapPool(rawPool) {
+    const repository = this;
+    return {
+      async execute(sql, params) {
+        const conn = await repository.#acquire(rawPool);
+        try {
+          return await repository.#runCommand(conn, () => conn.execute(sql, params), rawPool, 'execute');
+        } finally {
+          try {
+            conn.release?.();
+          } catch {
+            /* 释放失败不影响调用方收口 */
+          }
+        }
+      },
+      async query(sql, params) {
+        const conn = await repository.#acquire(rawPool);
+        try {
+          return await repository.#runCommand(conn, () => conn.query(sql, params), rawPool, 'query');
+        } finally {
+          try {
+            conn.release?.();
+          } catch {
+            /* 释放失败不影响调用方收口 */
+          }
+        }
+      },
+      async getConnection() {
+        const conn = await repository.#acquire(rawPool);
+        return repository.#wrapConnection(conn, rawPool);
+      },
+      end: () => rawPool.end?.(),
+    };
   }
 
   // 调用方必须已锁定 gw_task 行，保证同一任务事件串行分配 seq
@@ -754,8 +957,9 @@ export class MySqlTaskRepository {
     if (this.pool) {
       const pool = this.pool;
       this.pool = null;
+      this.wrappedPool = null;
       this.poolPromise = null;
-      await pool.end();
+      if (typeof pool.end === 'function') await pool.end();
     }
   }
 }

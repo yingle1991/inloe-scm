@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -23,6 +24,11 @@ import java.util.regex.Pattern;
  * 推断（百分制/月折天）0.75 &gt; 派生（金额÷预算、开标日代截止日）0.70 &gt;
  * 大小写不一致 0.50（值取大写，另落 case_mismatch:&lt;字段&gt; 标记）。
  * 抽不到不猜。
+ *
+ * <p>2026-12-29 真实样本回测修复：①总分只认评标总分表述或商务+技术分部合计，
+ * 「满分X分」是分项满分不冒充总分，抽不到不填（记未判定）；②付款比例与紧邻
+ * 节点名词绑定，含选择其一/得X分/评分的选项菜单整段跳过；③相邻比例防串位：
+ * 间隔中出现其他付款节点即拒绝该绑定，「A与B比例分别为x和y」按序配对。
  */
 public final class DocumentFactExtractor {
 
@@ -73,23 +79,75 @@ public final class DocumentFactExtractor {
     private static final Pattern STATED_BID_DAYS = Pattern.compile(
             "(?:等标期|编制投标文件|投标文件编制)" + NEAR
                     + "(?:不少于|不低于|为)?\\s*([0-9]+|" + CN_NUM + ")\\s*(?:日|天)");
-    private static final Pattern SCORE_TOTAL = Pattern.compile(
-            "(?:总分|满分|综合评分满分)" + NEAR + "([0-9]+(?:\\.[0-9]+)?)\\s*分");
+    /**
+     * 评标总分显式表述。裸「满分X分」不在此列：那是分项满分（如价格分基准价满分60分），
+     * 冒充总分是回测阻断级误报；只有综合评分/评标/评分满分这类总分语境才认，
+     * 且匹配前紧邻分项名词（价格评分满分、商务部分总分）时拒绝，见 validScoreTotalMatch。
+     */
+    private static final Pattern SCORE_TOTAL_EXPLICIT = Pattern.compile(
+            "(?:综合评分总分|评标总分|评分总分|综合总分|总评分|总满分|总分"
+                    + "|综合评分满分|评标办法满分|评标满分|评分满分)"
+                    + "([^。；;\\n]{0,12}?)([0-9]+(?:\\.[0-9]+)?)\\s*分");
     private static final Pattern SCORE_HUNDRED = Pattern.compile("百分制");
+    /** 商务/技术分部（顶层划分）：商务部分75分、技术标25分等，合计为总分。 */
+    private static final Pattern SCORE_SECTION = Pattern.compile(
+            "(商务|技术)(?:部分|标)([^。；;\\n]{0,24}?)([0-9]+(?:\\.[0-9]+)?)\\s*分");
+    /** 分部配对表述：商务部分和技术部分分别为75分和25分，按序 zip。 */
+    private static final Pattern SCORE_SECTION_RESPECTIVELY = Pattern.compile(
+            "((?:商务|技术)(?:部分|标|分)?(?:\\s*[、,，/与和及]\\s*(?:商务|技术)(?:部分|标|分)?)+)"
+                    + "\\s*(?:的)?\\s*(?:分值|得分)?\\s*分别\\s*[为占是：:]*\\s*"
+                    + "([0-9]+(?:\\.[0-9]+)?\\s*分"
+                    + "(?:\\s*[、,，/与和及]\\s*[0-9]+(?:\\.[0-9]+)?\\s*分)+)");
+    /** 裸分部表述（商务75分，技术25分）：仅同句且无其他评分项时认，见 findScorePartition。 */
+    private static final Pattern SCORE_BARE_SECTION = Pattern.compile(
+            "(商务|技术)(?:分)?([^。；;\\n]{0,12}?)([0-9]+(?:\\.[0-9]+)?)\\s*分");
     private static final Pattern SCORE_ITEM = Pattern.compile(
-            "(价格分|报价分|技术分|商务分|服务分|业绩分|信誉分)" + NEAR
-                    + "([0-9]+(?:\\.[0-9]+)?)\\s*分");
-    /** 付款节点比例：预付（款）/进度款/到货款/验收款/结算款/质保金/尾款 + % 或百分之X。 */
-    private static final Pattern PAYMENT_NODE_PCT = Pattern.compile(
-            "(预付款|预付|首付款|进度款|到货款|验收款|结算款|质保金|尾款)" + NEAR
-                    + "([0-9]+(?:\\.[0-9]+)?)\\s*%");
-    private static final Pattern PAYMENT_NODE_CN = Pattern.compile(
-            "(预付款|预付|首付款|进度款|到货款|验收款|结算款|质保金|尾款)" + NEAR
-                    + "百分之(" + CN_NUM + "(?:点[" + CN_DIGITS + "]+)?)");
+            "(价格分|报价分|技术分|商务分|服务分|业绩分|信誉分)"
+                    + "([^。；;\\n]{0,24}?)([0-9]+(?:\\.[0-9]+)?)\\s*分");
+    /** 付款节点名词（长名在前，防预付款被预付截断）。 */
+    private static final String PAYMENT_NODE_ALT =
+            "(?:预付款|首付款|进度款|到货款|验收款|结算款|质保金|尾款|预付)";
+    private static final String[] PAYMENT_NODES =
+            {"预付款", "首付款", "进度款", "到货款", "验收款", "结算款", "质保金", "尾款", "预付"};
+    /** 比例 token：65% 或百分之六十五（捕获组：1=阿拉伯数，2=中文数）。 */
+    private static final String PAYMENT_RATIO_TOKEN =
+            "(?:([0-9]+(?:\\.[0-9]+)?)\\s*%|百分之(" + CN_NUM + "(?:点[" + CN_DIGITS + "]+)?))";
+    private static final String PAYMENT_RATIO_TOKEN_NC =
+            "(?:[0-9]+(?:\\.[0-9]+)?\\s*%|百分之(?:" + CN_NUM + "(?:点[" + CN_DIGITS + "]+)?))";
+    /** 正向绑定：节点名词 + 紧邻间隔 + 比例，间隔合法性见 validPaymentGap。 */
+    private static final Pattern PAYMENT_NODE_FORWARD = Pattern.compile(
+            "(" + PAYMENT_NODE_ALT + ")([^。；;\\n]{0,30}?)" + PAYMENT_RATIO_TOKEN);
+    /** 反向绑定：「90%为验收款」「10%作为质保金」，连接词只许紧邻的为/作为/是/即/的。 */
+    private static final Pattern PAYMENT_NODE_REVERSE = Pattern.compile(
+            PAYMENT_RATIO_TOKEN + "\\s*(?:为|作为|是|即|：|:|的)?\\s*(" + PAYMENT_NODE_ALT + ")");
+    /** 分别配对：「质保金与验收款比例分别为10%和90%」按序 zip，防相邻串位。 */
+    private static final Pattern PAYMENT_RESPECTIVELY = Pattern.compile(
+            "(" + PAYMENT_NODE_ALT + "(?:\\s*[、,，/与和及]\\s*" + PAYMENT_NODE_ALT + ")+)"
+                    + "\\s*(?:的)?\\s*(?:比例|占比)?\\s*分别\\s*[为占是：:]*\\s*"
+                    + "(" + PAYMENT_RATIO_TOKEN_NC
+                    + "(?:\\s*[、,，/与和及]\\s*" + PAYMENT_RATIO_TOKEN_NC + ")+)");
+    private static final Pattern PAYMENT_NODE_FINDER = Pattern.compile(PAYMENT_NODE_ALT);
+    private static final Pattern PAYMENT_RATIO_FINDER = Pattern.compile(PAYMENT_RATIO_TOKEN_NC);
+    /**
+     * 付款方式评分选项菜单标记：含任一标记的整句（。；换行分隔）不抽付款比例。
+     * 菜单里的比例是投标人可选档位对应得分，不是合同实际条款。
+     */
+    private static final Pattern PAYMENT_MENU_MARKER = Pattern.compile(
+            "选择其一|任选其一|任选|择一|三选一|二选一|四选一|五选一|选其一"
+                    + "|选择[^。；;\\n]{0,8}付款|付款[^。；;\\n]{0,8}选择"
+                    + "|得\\s*[0-9]+(?:\\.[0-9]+)?\\s*分|得分|评分"
+                    + "|对应\\s*[0-9]+(?:\\.[0-9]+)?\\s*分|满分\\s*[0-9]+(?:\\.[0-9]+)?\\s*分"
+                    + "|%\\s*[（(]\\s*[0-9]+(?:\\.[0-9]+)?\\s*分");
+    /** 节点清单紧邻前缀（验收款、质保金…）：清单后的第一个比例归属不明，正向绑定拒绝。 */
+    private static final Pattern PAYMENT_LIST_PREFIX = Pattern.compile(
+            PAYMENT_NODE_ALT + "\\s*[、和与及]\\s*$");
+    private static final Pattern SCORE_LIST_PREFIX = Pattern.compile(
+            "(?:价格分|报价分|技术分|商务分|服务分|业绩分|信誉分|商务部分|技术部分|商务|技术)"
+                    + "\\s*[、和与及]\\s*$");
     /** 泛称付款比例：「支付合同价款的30%」「付款比例为30%」，只在无节点比例时落 payment_ratio:付款。 */
     private static final Pattern PAYMENT_GENERIC_PCT = Pattern.compile(
-            "(?:付款比例|支付[^。；;\\n]{0,12}?的|付[^。；;\\n]{0,8}?的)" + NEAR
-                    + "([0-9]+(?:\\.[0-9]+)?)\\s*%");
+            "(?:付款比例|支付[^。；;\\n]{0,12}?的|付[^。；;\\n]{0,8}?的)"
+                    + "([^。；;\\n]{0,30}?)([0-9]+(?:\\.[0-9]+)?)\\s*%");
     private static final Pattern DURATION = Pattern.compile(
             "(?:工期|交付期|交货期|建设周期|服务期|履约期限|合同期限)" + NEAR
                     + "(?:为|不超过|不长于|不多于|≤)?\\s*([0-9]+|" + CN_NUM + ")\\s*(日历天|工作日|天|日|个月|月|年)");
@@ -110,10 +168,17 @@ public final class DocumentFactExtractor {
             return facts;
         }
         String tableText = tableText(text);
+        // 全文先判分部划分/付款菜单：表格遍只看表格行，可能只看到价格分子项或菜单档位，
+        // 看不到正文里的商务+技术分部或菜单标记，先抽会把子项/档位锁死（putIfAbsent）。
+        // 这两种情形下表格遍跳过评分/付款，正文遍看全文再抽（置信度让位于正确性）。
+        boolean fullHasPartition = findScorePartition(text) != null;
+        boolean fullHasPaymentMenu = hasPaymentMenu(text);
         if (!tableText.isBlank()) {
-            extractAll(tableText, CONF_TABLE, "【前附表/表格】", facts);
+            extractAll(tableText, CONF_TABLE, "【前附表/表格】", facts,
+                    true, fullHasPartition, fullHasPaymentMenu);
         }
-        extractAll(text, CONF_EXPLICIT, "", facts);
+        extractAll(text, CONF_EXPLICIT, "", facts,
+                false, fullHasPartition, fullHasPaymentMenu);
         deriveGuaranteeRatio(facts);
         deriveDeadlineFromOpenBid(facts);
         return facts;
@@ -140,7 +205,8 @@ public final class DocumentFactExtractor {
         return String.join("\n", kept);
     }
 
-    private void extractAll(String text, double conf, String tag, DocumentFacts facts) {
+    private void extractAll(String text, double conf, String tag, DocumentFacts facts,
+            boolean tablePass, boolean fullHasPartition, boolean fullHasPaymentMenu) {
         extractAmount(text, BUDGET_KW, NEAR_NO_GUARANTEE, DocumentFacts.BUDGET_AMOUNT, conf, tag, facts);
         extractAmount(text, GUARANTEE_KW, NEAR, DocumentFacts.GUARANTEE_AMOUNT, conf, tag, facts);
         extractAmount(text, CAPITAL_KW, NEAR, DocumentFacts.REGISTERED_CAPITAL_MIN, conf, tag, facts);
@@ -155,8 +221,8 @@ public final class DocumentFactExtractor {
                 facts.get(DocumentFacts.OPEN_BID_DATE).orElseThrow().evidenceQuote())));
         extractPublicity(text, conf, tag, facts);
         extractDays(text, STATED_BID_DAYS, DocumentFacts.STATED_BID_DAYS, conf, tag, facts);
-        extractScore(text, conf, tag, facts);
-        extractPaymentRatios(text, conf, tag, facts);
+        extractScore(text, conf, tag, facts, tablePass, fullHasPartition);
+        extractPaymentRatios(text, conf, tag, facts, tablePass, fullHasPaymentMenu);
         extractDuration(text, conf, tag, facts);
         extractPaymentTerm(text, conf, tag, facts);
     }
@@ -341,13 +407,42 @@ public final class DocumentFactExtractor {
         }
     }
 
-    private void extractScore(String text, double conf, String tag, DocumentFacts facts) {
+    private record Span(int start, int end) {
+    }
+
+    private record ScorePartition(BigDecimal business, BigDecimal technical, String evidence) {
+    }
+
+    private record ScoreTotalMatch(BigDecimal value, String evidence) {
+    }
+
+    private record PaymentCandidate(String node, BigDecimal ratio, int start,
+            int ratioStart, int ratioEnd, String evidence) {
+    }
+
+    /**
+     * 评分抽取（回测修复）：总分只认①评标总分显式表述 ②商务+技术分部合计
+     * ③百分制推断；裸「满分X分」是分项满分，永不作总分，抽不到不填记未判定。
+     * 有分部划分时大项只落商务分/技术分，价格分等子项不再落 score_item，
+     * 防大项+子项重复计导致合计误报。显式总分优先于分部合计：两者不一致时
+     * 保留原文总分，让算术规则报不一致，而不是用合计掩盖。
+     */
+    private void extractScore(String text, double conf, String tag, DocumentFacts facts,
+            boolean tablePass, boolean fullHasPartition) {
+        if (tablePass && fullHasPartition) {
+            return;
+        }
+        ScorePartition partition = findScorePartition(text);
         if (facts.scoreTotal().isEmpty()) {
-            Matcher total = SCORE_TOTAL.matcher(text);
-            if (total.find()) {
+            ScoreTotalMatch explicit = findExplicitScoreTotal(text);
+            if (explicit != null) {
+                facts.put(FactValue.num(DocumentFacts.SCORE_TOTAL, explicit.value(),
+                        "score", conf, "rule", tag + explicit.evidence()));
+            } else if (partition != null) {
                 facts.put(FactValue.num(DocumentFacts.SCORE_TOTAL,
-                        new BigDecimal(total.group(1)), "score", conf, "rule",
-                        tag + quote(total.group())));
+                        partition.business().add(partition.technical()), "score",
+                        Math.min(conf, CONF_INFERRED), "rule",
+                        tag + partition.evidence() + "（商务+技术分部合计）"));
             } else {
                 Matcher hundred = SCORE_HUNDRED.matcher(text);
                 if (hundred.find()) {
@@ -357,38 +452,418 @@ public final class DocumentFactExtractor {
                 }
             }
         }
+        if (partition != null) {
+            putIfAbsent(facts, FactValue.num(DocumentFacts.SCORE_ITEM_PREFIX + "商务分",
+                    partition.business(), "score", conf, "rule",
+                    tag + partition.evidence() + "（分部）"));
+            putIfAbsent(facts, FactValue.num(DocumentFacts.SCORE_ITEM_PREFIX + "技术分",
+                    partition.technical(), "score", conf, "rule",
+                    tag + partition.evidence() + "（分部）"));
+            return;
+        }
         Matcher item = SCORE_ITEM.matcher(text);
-        while (item.find()) {
+        int pos = 0;
+        while (pos < text.length()) {
+            item.region(pos, text.length());
+            if (!item.find()) {
+                break;
+            }
+            if (!validScoreGap(item.group(2))
+                    || precededByList(text, item.start(), SCORE_LIST_PREFIX)) {
+                pos = item.start() + 1;
+                continue;
+            }
             putIfAbsent(facts, FactValue.num(DocumentFacts.SCORE_ITEM_PREFIX + item.group(1),
-                    new BigDecimal(item.group(2)), "score", conf, "rule",
+                    new BigDecimal(item.group(3)), "score", conf, "rule",
                     tag + quote(item.group())));
+            pos = item.end();
         }
     }
 
-    private void extractPaymentRatios(String text, double conf, String tag, DocumentFacts facts) {
-        Matcher pct = PAYMENT_NODE_PCT.matcher(text);
-        while (pct.find()) {
-            putPaymentNode(facts, normalizeNode(pct.group(1)),
-                    new BigDecimal(pct.group(2)).movePointLeft(2), conf,
-                    tag + quote(pct.group()));
+    /** 显式总分：间隔须干净，且匹配前不紧邻分项/分部名词（商务部分总分75、价格评分满分60不认）。 */
+    private static ScoreTotalMatch findExplicitScoreTotal(String text) {
+        Matcher m = SCORE_TOTAL_EXPLICIT.matcher(text);
+        int pos = 0;
+        while (pos < text.length()) {
+            m.region(pos, text.length());
+            if (!m.find()) {
+                return null;
+            }
+            String before = text.substring(Math.max(0, m.start() - 12), m.start())
+                    .trim().replaceAll("[的之]$", "");
+            boolean itemPrefix = endsWithAny(before,
+                    "商务部分", "技术部分", "商务标", "技术标",
+                    "价格分", "报价分", "技术分", "商务分", "服务分", "业绩分", "信誉分",
+                    "价格", "报价", "商务", "技术", "服务", "业绩", "信誉",
+                    "本项", "该项", "单项", "分项", "此项", "各项");
+            if (!itemPrefix && validScoreGap(m.group(1))) {
+                return new ScoreTotalMatch(new BigDecimal(m.group(2)), quote(m.group()));
+            }
+            pos = m.start() + 1;
         }
-        Matcher cn = PAYMENT_NODE_CN.matcher(text);
-        while (cn.find()) {
-            Double v = chineseNumber(cn.group(2));
-            if (v != null) {
-                putPaymentNode(facts, normalizeNode(cn.group(1)),
-                        BigDecimal.valueOf(v).movePointLeft(2), conf,
-                        tag + quote(cn.group()));
+        return null;
+    }
+
+    /**
+     * 商务+技术分部：强表述（商务部分/技术标）跨句收集首个值；裸表述（商务75分，
+     * 技术25分）只在同句且句中无价格/报价等其他评分项时认，防把三项清单的
+     * 前两项误合计成总分。间隔含其他评分名词（如商务部分中价格分60分）拒绝绑定。
+     */
+    private static ScorePartition findScorePartition(String text) {
+        Matcher respectively = SCORE_SECTION_RESPECTIVELY.matcher(text);
+        if (respectively.find()) {
+            List<String> names = new ArrayList<>();
+            Matcher nameFinder = Pattern.compile("商务|技术").matcher(respectively.group(1));
+            while (nameFinder.find()) {
+                names.add(nameFinder.group());
+            }
+            List<BigDecimal> values = new ArrayList<>();
+            Matcher valueFinder = Pattern.compile("([0-9]+(?:\\.[0-9]+)?)\\s*分")
+                    .matcher(respectively.group(2));
+            while (valueFinder.find()) {
+                values.add(new BigDecimal(valueFinder.group(1)));
+            }
+            if (names.size() == 2 && values.size() == 2
+                    && !names.get(0).equals(names.get(1))) {
+                BigDecimal businessValue = "商务".equals(names.get(0))
+                        ? values.get(0) : values.get(1);
+                BigDecimal technicalValue = "技术".equals(names.get(0))
+                        ? values.get(0) : values.get(1);
+                return new ScorePartition(businessValue, technicalValue,
+                        quote(respectively.group()));
             }
         }
+        BigDecimal business = null;
+        BigDecimal technical = null;
+        String businessEvidence = null;
+        String technicalEvidence = null;
+        Matcher section = SCORE_SECTION.matcher(text);
+        int pos = 0;
+        while (pos < text.length() && (business == null || technical == null)) {
+            section.region(pos, text.length());
+            if (!section.find()) {
+                break;
+            }
+            if (!validScoreGap(section.group(2))
+                    || precededByList(text, section.start(), SCORE_LIST_PREFIX)) {
+                pos = section.start() + 1;
+                continue;
+            }
+            if ("商务".equals(section.group(1)) && business == null) {
+                business = new BigDecimal(section.group(3));
+                businessEvidence = section.group();
+            } else if ("技术".equals(section.group(1)) && technical == null) {
+                technical = new BigDecimal(section.group(3));
+                technicalEvidence = section.group();
+            }
+            pos = section.end();
+        }
+        if (business != null && technical != null) {
+            return new ScorePartition(business, technical,
+                    quote(businessEvidence + "；" + technicalEvidence));
+        }
+        for (Span segment : segments(text)) {
+            String sentence = text.substring(segment.start(), segment.end());
+            if (containsAny(sentence, "价格", "报价", "服务分", "业绩分", "信誉分", "分别")) {
+                continue;
+            }
+            BigDecimal bareBusiness = null;
+            BigDecimal bareTechnical = null;
+            Matcher bare = SCORE_BARE_SECTION.matcher(sentence);
+            int barePos = 0;
+            while (barePos < sentence.length()
+                    && (bareBusiness == null || bareTechnical == null)) {
+                bare.region(barePos, sentence.length());
+                if (!bare.find()) {
+                    break;
+                }
+                if (!validScoreGap(bare.group(2))
+                        || precededByList(sentence, bare.start(), SCORE_LIST_PREFIX)) {
+                    barePos = bare.start() + 1;
+                    continue;
+                }
+                if ("商务".equals(bare.group(1)) && bareBusiness == null) {
+                    bareBusiness = new BigDecimal(bare.group(3));
+                } else if ("技术".equals(bare.group(1)) && bareTechnical == null) {
+                    bareTechnical = new BigDecimal(bare.group(3));
+                }
+                barePos = bare.end();
+            }
+            if (bareBusiness != null && bareTechnical != null) {
+                return new ScorePartition(bareBusiness, bareTechnical, quote(sentence));
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 评分间隔合法性：去掉完整括号注释后，不得含其他评分名词/分别/比例。
+     * 「商务部分（含价格分）75分」括号内是注释可认；「商务部分中价格分60分」
+     * 间隔裸含价格分，60 是子项分，拒绝绑定到商务分部。
+     */
+    private static boolean validScoreGap(String gap) {
+        String stripped = gap.replaceAll("[（(][^（）()]*[）)]", "");
+        return !containsAny(stripped, "价格", "报价", "商务", "技术", "服务", "业绩", "信誉",
+                "分别", "%", "百分之", "选择", "得分", "评分");
+    }
+
+    /**
+     * 付款比例抽取（回测修复）：三路候选按原文位置排序、同一比例 token 只绑一个节点。
+     * ①分别配对按序 zip；②正向节点+紧邻比例（间隔含其他节点即拒绝，防串位）；
+     * ③反向比例+紧邻节点（90%为验收款）。含选择其一/得X分/评分等标记的整句
+     * 是评分选项菜单，整体跳过不抽；分别构造内部也不许正/反向再绑。
+     */
+    private void extractPaymentRatios(String text, double conf, String tag, DocumentFacts facts,
+            boolean tablePass, boolean fullHasPaymentMenu) {
+        if (tablePass && fullHasPaymentMenu) {
+            return;
+        }
+        List<Span> menuSpans = paymentMenuSpans(text);
+        List<Span> blocked = new ArrayList<>(menuSpans);
+        List<PaymentCandidate> candidates = new ArrayList<>();
+
+        Matcher respectively = PAYMENT_RESPECTIVELY.matcher(text);
+        while (respectively.find()) {
+            blocked.add(new Span(respectively.start(), respectively.end()));
+            if (inSpans(menuSpans, respectively.start())) {
+                continue;
+            }
+            List<String> nodes = new ArrayList<>();
+            Matcher nodeFinder = PAYMENT_NODE_FINDER.matcher(respectively.group(1));
+            while (nodeFinder.find()) {
+                nodes.add(normalizeNode(nodeFinder.group()));
+            }
+            List<PaymentCandidate> paired = new ArrayList<>();
+            Matcher ratioFinder = PAYMENT_RATIO_FINDER.matcher(respectively.group(2));
+            while (ratioFinder.find() && paired.size() < nodes.size()) {
+                BigDecimal ratio = parseRatioToken(ratioFinder.group());
+                if (ratio == null) {
+                    paired.clear();
+                    break;
+                }
+                paired.add(new PaymentCandidate(nodes.get(paired.size()), ratio,
+                        respectively.start(),
+                        respectively.start(2) + ratioFinder.start(),
+                        respectively.start(2) + ratioFinder.end(),
+                        tag + quote(respectively.group()) + "（分别配对）"));
+            }
+            // 节点数与比例数不一致不猜，整段已 blocked，正/反向也不会再串绑
+            Matcher extraRatio = PAYMENT_RATIO_FINDER.matcher(respectively.group(2));
+            int ratioCount = 0;
+            while (extraRatio.find()) {
+                ratioCount++;
+            }
+            if (paired.size() == nodes.size() && ratioCount == nodes.size()) {
+                candidates.addAll(paired);
+            }
+        }
+
+        Matcher forward = PAYMENT_NODE_FORWARD.matcher(text);
+        int pos = 0;
+        while (pos < text.length()) {
+            forward.region(pos, text.length());
+            if (!forward.find()) {
+                break;
+            }
+            String node = normalizeNode(forward.group(1));
+            BigDecimal ratio = ratioValue(forward.group(3), forward.group(4));
+            if (ratio == null || inSpans(blocked, forward.start())
+                    || precededByList(text, forward.start(), PAYMENT_LIST_PREFIX)
+                    || !validPaymentGap(node, forward.group(2))) {
+                // 拒绝本次绑定，从节点名词后重扫，让间隔里的其他节点有机会绑自己的比例
+                pos = forward.start(1) + forward.group(1).length();
+                continue;
+            }
+            int ratioStart = forward.group(3) != null ? forward.start(3) : forward.start(4);
+            candidates.add(new PaymentCandidate(node, ratio, forward.start(),
+                    ratioStart, forward.end(), tag + quote(forward.group())));
+            pos = forward.end();
+        }
+
+        Matcher reverse = PAYMENT_NODE_REVERSE.matcher(text);
+        pos = 0;
+        while (pos < text.length()) {
+            reverse.region(pos, text.length());
+            if (!reverse.find()) {
+                break;
+            }
+            String node = normalizeNode(reverse.group(3));
+            BigDecimal ratio = ratioValue(reverse.group(1), reverse.group(2));
+            if (ratio == null || inSpans(blocked, reverse.start())) {
+                pos = reverse.start() + 1;
+                continue;
+            }
+            candidates.add(new PaymentCandidate(node, ratio, reverse.start(),
+                    reverse.start(), reverse.start(3), tag + quote(reverse.group())));
+            pos = reverse.end();
+        }
+
+        candidates.sort(Comparator.comparingInt(PaymentCandidate::start)
+                .thenComparingInt(PaymentCandidate::ratioStart));
+        List<Span> usedRatios = new ArrayList<>();
+        for (PaymentCandidate candidate : candidates) {
+            Span ratioSpan = new Span(candidate.ratioStart(), candidate.ratioEnd());
+            if (overlapsAny(usedRatios, ratioSpan)) {
+                continue;
+            }
+            usedRatios.add(ratioSpan);
+            putPaymentNode(facts, candidate.node(), candidate.ratio(), conf, candidate.evidence());
+        }
+
         if (facts.paymentRatios().isEmpty()) {
             Matcher generic = PAYMENT_GENERIC_PCT.matcher(text);
-            if (generic.find()) {
+            pos = 0;
+            while (pos < text.length()) {
+                generic.region(pos, text.length());
+                if (!generic.find()) {
+                    break;
+                }
+                boolean hasNode = false;
+                for (String node : PAYMENT_NODES) {
+                    if (generic.group().contains(node)) {
+                        hasNode = true;
+                        break;
+                    }
+                }
+                if (hasNode || inSpans(blocked, generic.start())
+                        || containsAny(generic.group(1), "%", "百分之", "分别")) {
+                    pos = generic.start() + 1;
+                    continue;
+                }
                 facts.put(FactValue.num(DocumentFacts.PAYMENT_RATIO_PREFIX + "付款",
-                        new BigDecimal(generic.group(1)).movePointLeft(2), "ratio",
+                        new BigDecimal(generic.group(2)).movePointLeft(2), "ratio",
                         CONF_INFERRED, "rule", tag + quote(generic.group()) + "（泛称付款比例）"));
+                break;
             }
         }
+    }
+
+    /**
+     * 正向绑定间隔合法性：含其他付款节点即串位拒绝（验收款…质保金10% 里的 10%
+     * 是质保金的）；扣除/剩余后的比例是被扣/剩余部分，除质保金/尾款本身外拒绝。
+     */
+    private static boolean validPaymentGap(String node, String gap) {
+        for (String other : PAYMENT_NODES) {
+            if (gap.contains(other)) {
+                return false;
+            }
+        }
+        if (containsAny(gap, "%", "百分之", "分别", "选择", "评分", "得分")) {
+            return false;
+        }
+        boolean retentionLike = "质保金".equals(node) || "尾款".equals(node);
+        if (!retentionLike && containsAny(gap, "扣除", "扣留", "剩余", "余款")) {
+            return false;
+        }
+        return true;
+    }
+
+    private static BigDecimal ratioValue(String pct, String cn) {
+        if (pct != null) {
+            return new BigDecimal(pct).movePointLeft(2);
+        }
+        Double v = chineseNumber(cn);
+        return v == null ? null : BigDecimal.valueOf(v).movePointLeft(2);
+    }
+
+    private static BigDecimal parseRatioToken(String token) {
+        String t = token.trim();
+        if (t.endsWith("%")) {
+            return new BigDecimal(t.substring(0, t.length() - 1).trim()).movePointLeft(2);
+        }
+        Double v = chineseNumber(t.substring("百分之".length()));
+        return v == null ? null : BigDecimal.valueOf(v).movePointLeft(2);
+    }
+
+    /** 含菜单标记的整句跨度（。；换行分隔）。 */
+    private static List<Span> paymentMenuSpans(String text) {
+        List<Span> spans = new ArrayList<>();
+        for (Span segment : segments(text)) {
+            String sentence = text.substring(segment.start(), segment.end());
+            if (PAYMENT_MENU_MARKER.matcher(sentence).find()) {
+                spans.add(segment);
+            }
+        }
+        return spans;
+    }
+
+    /** 全文是否存在付款评分菜单（标记句中同时有比例与付款语境），决定表格遍是否跳过付款。 */
+    private static boolean hasPaymentMenu(String text) {
+        for (Span segment : paymentMenuSpans(text)) {
+            String sentence = text.substring(segment.start(), segment.end());
+            boolean hasRatio = sentence.contains("%") || sentence.contains("百分之");
+            boolean hasPaymentContext = containsAny(sentence, "付款", "支付", "比例");
+            if (!hasPaymentContext) {
+                for (String node : PAYMENT_NODES) {
+                    if (sentence.contains(node)) {
+                        hasPaymentContext = true;
+                        break;
+                    }
+                }
+            }
+            if (hasRatio && hasPaymentContext) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<Span> segments(String text) {
+        List<Span> spans = new ArrayList<>();
+        int start = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '。' || c == '；' || c == ';' || c == '\n') {
+                spans.add(new Span(start, i + 1));
+                start = i + 1;
+            }
+        }
+        if (start < text.length()) {
+            spans.add(new Span(start, text.length()));
+        }
+        return spans;
+    }
+
+    private static boolean inSpans(List<Span> spans, int pos) {
+        for (Span span : spans) {
+            if (pos >= span.start() && pos < span.end()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean overlapsAny(List<Span> spans, Span target) {
+        for (Span span : spans) {
+            if (target.start() < span.end() && span.start() < target.end()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 匹配点紧邻前方是「其他节点+顿号/和/与」清单前缀时，比例/分值归属不明，拒绝绑定。 */
+    private static boolean precededByList(String text, int start, Pattern listPrefix) {
+        String before = text.substring(Math.max(0, start - 16), start);
+        return listPrefix.matcher(before).find();
+    }
+
+    private static boolean containsAny(String text, String... needles) {
+        for (String needle : needles) {
+            if (text.contains(needle)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean endsWithAny(String text, String... suffixes) {
+        for (String suffix : suffixes) {
+            if (text.endsWith(suffix)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String normalizeNode(String node) {

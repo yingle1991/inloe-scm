@@ -28,12 +28,18 @@ public final class IssuerDtos {
 
     // ------------------------------------------------------------------ 审查任务
 
+    /**
+     * 创建审查：documentType 为文件类型分流入口
+     * （TENDER 完整采购文件 / INQUIRY 询价公告 / REQUIREMENT_ATTACHMENT 需求附件 /
+     * DISPOSAL 处置文件），不传默认 TENDER 兼容旧调用。
+     */
     public record CreateReviewRequest(
             @NotBlank @Size(max = 255) String title,
             @Size(max = 26) String projectId,
             @Size(max = 32) String purchaseMethod,
             @Pattern(regexp = "工程|货物|服务") String category,
             @DecimalMin("0") BigDecimal budgetAmount,
+            @Pattern(regexp = "TENDER|INQUIRY|REQUIREMENT_ATTACHMENT|DISPOSAL") String documentType,
             Map<String, Object> metadata) {
     }
 
@@ -44,6 +50,7 @@ public final class IssuerDtos {
             String purchaseMethod,
             String category,
             BigDecimal budgetAmount,
+            String documentType,
             String ownerUserId,
             String status,
             String currentDocumentId,
@@ -71,9 +78,11 @@ public final class IssuerDtos {
 
     // ------------------------------------------------------------------ 审查执行
 
+    /** 发起审查：documentType 可选覆盖创建时的文件类型（建单时选错可在首轮纠正）。 */
     public record StartRunRequest(
             @Size(max = 26) String documentId,
-            @Size(max = 26) String ruleReleaseId) {
+            @Size(max = 26) String ruleReleaseId,
+            @Pattern(regexp = "TENDER|INQUIRY|REQUIREMENT_ATTACHMENT|DISPOSAL") String documentType) {
     }
 
     public record RunView(
@@ -90,14 +99,19 @@ public final class IssuerDtos {
             Instant finishedAt) {
     }
 
-    /** 覆盖范围声明：本轮查了什么、没查什么，未覆盖明示（责任边界）。 */
+    /**
+     * 覆盖范围声明：本轮查了什么、没查什么，未覆盖明示（责任边界）。
+     * notices 为单列提示（文件类型分流口径、关键日期不在文件内等），
+     * 不混入未判定、不落命中。
+     */
     public record CoverageView(
             int totalRules,
             int enabledRules,
             int disabledRules,
             Map<String, Integer> byJudgeType,
             Map<String, Integer> byOutcome,
-            List<String> unjudgedReasons) {
+            List<String> unjudgedReasons,
+            List<String> notices) {
     }
 
     public record RuleResultView(

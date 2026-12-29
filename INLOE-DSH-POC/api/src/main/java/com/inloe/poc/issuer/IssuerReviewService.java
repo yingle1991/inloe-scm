@@ -30,6 +30,7 @@ import com.inloe.poc.issuer.IssuerDtos.VoidReviewRequest;
 import com.inloe.poc.issuer.engine.CheckResult;
 import com.inloe.poc.issuer.engine.DispositionPolicy;
 import com.inloe.poc.issuer.engine.RuleCatalog;
+import com.inloe.poc.issuer.engine.RuleCatalog.DocumentType;
 import com.inloe.poc.issuer.engine.RuleCheckpoint;
 import com.inloe.poc.issuer.engine.RuleEngine;
 import com.inloe.poc.issuer.facts.DocumentFactExtractor;
@@ -96,6 +97,15 @@ public class IssuerReviewService {
         IssuerSupport.requireWritable(user);
         String reviewId = IssuerSupport.newId();
         String projectId = blankToNull(request.projectId());
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        if (request.metadata() != null) {
+            metadata.putAll(request.metadata());
+        }
+        Object metaType = metadata.get("documentType");
+        DocumentType documentType = DocumentType.fromString(
+                blankToNull(request.documentType()) != null ? request.documentType()
+                        : metaType == null ? null : metaType.toString());
+        metadata.put("documentType", documentType.name());
         jdbc.update("""
                 INSERT INTO issuer_review
                   (review_id, tenant_id, org_id, project_id, title, purchase_method, category,
@@ -105,7 +115,7 @@ public class IssuerReviewService {
                 reviewId, user.tenantId(), user.orgId(), projectId, request.title().trim(),
                 blankToNull(request.purchaseMethod()), blankToNull(request.category()),
                 request.budgetAmount(),
-                request.metadata() == null ? null : IssuerSupport.toJson(mapper, request.metadata()),
+                IssuerSupport.toJson(mapper, metadata),
                 user.userId());
         return toReviewView(reviewRow(user, reviewId));
     }
@@ -352,6 +362,11 @@ public class IssuerReviewService {
             facts.putMetadata(new FactValue("procurement_method", purchaseMethod, null, null,
                     "text", 1.0, "metadata", "经办填报"));
         }
+        DocumentType documentType = request != null && blankToNull(request.documentType()) != null
+                ? DocumentType.fromString(request.documentType())
+                : documentTypeOf(review);
+        facts.putMetadata(new FactValue("document_type", documentType.name(), null, null,
+                "text", 1.0, "metadata", "经办填报文件类型"));
         if (review.get("budget_amount") instanceof Number budget && facts.budgetAmount().isEmpty()) {
             facts.putMetadata(FactValue.num(DocumentFacts.BUDGET_AMOUNT,
                     new BigDecimal(budget.toString()), "CNY", 1.0, "metadata", "经办填报预算"));
@@ -360,7 +375,17 @@ public class IssuerReviewService {
         for (RuleCheckpoint cp : RuleCatalog.checkpoints()) {
             catalogByCheckpoint.put(cp.checkpointId(), cp);
         }
-        List<CheckResult> results = RuleEngine.defaultEngine().run(RuleCatalog.checkpoints(), facts);
+        List<CheckResult> results = new ArrayList<>(RuleCatalog.applyDocumentType(
+                RuleEngine.defaultEngine().run(RuleCatalog.checkpoints(), facts), documentType));
+        // B 类首两条（1.2.1/1.2.5）：环境变量启用才调模型，未启用记未判定
+        results.addAll(com.inloe.poc.issuer.semantic.SemanticJudges.judgeText(documentText));
+        List<String> notices = new ArrayList<>();
+        if (documentType != DocumentType.TENDER) {
+            notices.add("【文件类型分流】本文件按" + documentType.label() + "（" + documentType.name()
+                    + "）审查：非完整采购文件，不适用的完整性要素记不适用并明示原因，"
+                    + "其余完整性命中降为提示级，不套完整采购文件完整性清单报致命。");
+        }
+        notices.addAll(RuleCatalog.keyDateNotices(facts, documentType));
 
         // 规则库全量（113 条）：启停与分型决定本轮覆盖口径
         List<Map<String, Object>> rules = jdbc.queryForList(
@@ -400,7 +425,8 @@ public class IssuerReviewService {
                 int hits = 0;
                 if (r.outcome() == CheckResult.Outcome.HIT) {
                     insertFinding(user, review, runId, releaseId, documentId, rule,
-                            catalogByCheckpoint.get(r.checkpointId()), r, prevFindingByFingerprint);
+                            catalogByCheckpoint.get(r.checkpointId()), r, prevFindingByFingerprint,
+                            documentType);
                     hits = 1;
                     findingTotal++;
                 }
@@ -411,7 +437,7 @@ public class IssuerReviewService {
         }
         markRecheckResults(user, reviewId, roundNo, runId, resultsByRule, catalogByCheckpoint);
 
-        CoverageView coverage = buildCoverage(user, runId, rules);
+        CoverageView coverage = buildCoverage(user, runId, rules, notices);
         jdbc.update("""
                 UPDATE issuer_review_run SET status = 'confirming', coverage_json = ?, finished_at = NOW(3)
                 WHERE tenant_id = ? AND run_id = ?
@@ -707,7 +733,10 @@ public class IssuerReviewService {
                 .append("@media print{body{margin:12px}}</style></head><body>");
         sb.append("<h1>采购文件发布前审查报告</h1>");
         sb.append("<p>").append(esc(DISCLAIMER)).append("</p>");
+        DocumentType reportType = documentTypeOf(review);
         sb.append("<p>审查任务：").append(esc(IssuerSupport.str(review.get("title"))))
+                .append("｜文件类型：").append(esc(reportType.label()))
+                .append("（").append(esc(reportType.name())).append("）")
                 .append("｜采购方式：").append(esc(IssuerSupport.str(review.get("purchase_method"))))
                 .append("｜品类：").append(esc(IssuerSupport.str(review.get("category"))))
                 .append("｜总体结论（提示）：").append(esc(IssuerSupport.str(review.get("overall_conclusion"))))
@@ -724,6 +753,11 @@ public class IssuerReviewService {
                     .append(" 条，停用 ").append(coverage.disabledRules())
                     .append(" 条；结果分布 ").append(esc(String.valueOf(coverage.byOutcome())))
                     .append("。B 类语义/C 类外部数据未覆盖部分已在逐条结果中明示未判定。</p>");
+            if (coverage.notices() != null) {
+                for (String notice : coverage.notices()) {
+                    sb.append("<p>").append(esc(notice)).append("</p>");
+                }
+            }
         }
         sb.append("<table><tr><th>规则</th><th>处置/等级</th><th>定位</th><th>证据摘录</th>")
                 .append("<th>实测/阈值</th><th>依据</th><th>整改建议</th><th>确认/整改</th></tr>");
@@ -922,8 +956,17 @@ public class IssuerReviewService {
 
     private void insertFinding(PilotUserPrincipal user, Map<String, Object> review, String runId,
             String releaseId, String documentId, Map<String, Object> rule, RuleCheckpoint cp,
-            CheckResult result, Map<String, String> prevFindingByFingerprint) {
+            CheckResult result, Map<String, String> prevFindingByFingerprint,
+            DocumentType documentType) {
         String riskLevel = normalizeRisk(IssuerSupport.str(rule.get("risk_level")));
+        // 提示级封顶：2.10 会签改轨迹核对口径；非完整文件完整性命中降提示，
+        // 不以规则库原致命/严重等级驱动总体结论（规则库等级本身不动）。
+        boolean promptOnly = "2.10".equals(result.ruleId())
+                || (documentType != DocumentType.TENDER && cp != null
+                        && cp.executorType() == RuleCheckpoint.ExecutorType.COMPLETENESS);
+        if (promptOnly) {
+            riskLevel = "advice";
+        }
         String certainty = result.certainty().name().toLowerCase();
         String thresholdKind = cp == null ? "legal" : cp.thresholdKind().name().toLowerCase();
         if ("none".equals(thresholdKind)) {
@@ -1043,7 +1086,7 @@ public class IssuerReviewService {
     }
 
     private CoverageView buildCoverage(PilotUserPrincipal user, String runId,
-            List<Map<String, Object>> rules) {
+            List<Map<String, Object>> rules, List<String> notices) {
         int enabled = 0;
         Map<String, Integer> byJudgeType = new LinkedHashMap<>();
         for (Map<String, Object> rule : rules) {
@@ -1067,7 +1110,8 @@ public class IssuerReviewService {
             }
         }
         return new CoverageView(rules.size(), enabled, rules.size() - enabled,
-                byJudgeType, byOutcome, unjudgedReasons);
+                byJudgeType, byOutcome, unjudgedReasons,
+                notices == null ? List.of() : List.copyOf(notices));
     }
 
     private CoverageView coverageOf(PilotUserPrincipal user, Map<String, Object> run) {
@@ -1081,7 +1125,7 @@ public class IssuerReviewService {
         }
         List<Map<String, Object>> rules = jdbc.queryForList(
                 "SELECT * FROM issuer_rule WHERE tenant_id = ?", user.tenantId());
-        return buildCoverage(user, IssuerSupport.str(run.get("run_id")), rules);
+        return buildCoverage(user, IssuerSupport.str(run.get("run_id")), rules, List.of());
     }
 
     /** 按最新一轮命中重算任务状态与总体结论（提示性，不硬阻断发布）。 */
@@ -1205,6 +1249,18 @@ public class IssuerReviewService {
 
     // ------------------------------------------------------------------ 视图映射
 
+    /** 文件类型存 metadata_json.documentType（不加表列）；旧单无此键默认 TENDER。 */
+    private static DocumentType documentTypeOf(Map<String, Object> review) {
+        Object raw = review.get("metadata_json");
+        if (raw == null) {
+            return DocumentType.TENDER;
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\"documentType\"\\s*:\\s*\"([A-Za-z_]+)\"")
+                .matcher(raw.toString());
+        return m.find() ? DocumentType.fromString(m.group(1)) : DocumentType.TENDER;
+    }
+
     private static ReviewView toReviewView(Map<String, Object> r) {
         return new ReviewView(
                 IssuerSupport.str(r.get("review_id")),
@@ -1213,6 +1269,7 @@ public class IssuerReviewService {
                 IssuerSupport.str(r.get("purchase_method")),
                 IssuerSupport.str(r.get("category")),
                 r.get("budget_amount") instanceof Number n ? new BigDecimal(n.toString()) : null,
+                documentTypeOf(r).name(),
                 IssuerSupport.str(r.get("owner_user_id")),
                 IssuerSupport.str(r.get("status")),
                 IssuerSupport.str(r.get("current_document_id")),

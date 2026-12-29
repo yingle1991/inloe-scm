@@ -269,6 +269,18 @@ public class NoticeSiteCrawler {
         return false;
     }
 
+    private static String siteReferer(URI uri) {
+        String scheme = uri.getScheme();
+        if (scheme == null || (!scheme.equalsIgnoreCase("http") && !scheme.equalsIgnoreCase("https"))) {
+            return "";
+        }
+        String authority = uri.getRawAuthority();
+        if (authority == null || authority.isBlank()) {
+            return "";
+        }
+        return scheme + "://" + authority + "/";
+    }
+
     private static String truncateMessage(String text) {
         if (text == null) {
             return "";
@@ -281,15 +293,19 @@ public class NoticeSiteCrawler {
         Exception last = null;
         for (int attempt = 1; attempt <= retries; attempt++) {
             try {
-                HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                URI uri = URI.create(url);
+                HttpRequest.Builder builder = HttpRequest.newBuilder(uri)
                         .timeout(Duration.ofSeconds(props.timeoutSeconds()))
                         .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
                                 + "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
                         .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                         .header("Accept-Language", "zh-CN,zh;q=0.9")
-                        .header("Accept-Encoding", "identity")
-                        .GET()
-                        .build();
+                        .header("Accept-Encoding", "identity");
+                String referer = siteReferer(uri);
+                if (!referer.isEmpty()) {
+                    builder.header("Referer", referer);
+                }
+                HttpRequest request = builder.GET().build();
                 HttpResponse<byte[]> response = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
                 int status = response.statusCode();
                 if (status >= 400) {

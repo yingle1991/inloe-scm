@@ -11,6 +11,7 @@ import com.inloe.poc.issuer.IssuerDtos.ConfirmRequest;
 import com.inloe.poc.issuer.IssuerDtos.CorrectFactRequest;
 import com.inloe.poc.issuer.IssuerDtos.CoverageView;
 import com.inloe.poc.issuer.IssuerDtos.CreateReviewRequest;
+import com.inloe.poc.issuer.IssuerDtos.DocumentVerifyView;
 import com.inloe.poc.issuer.IssuerDtos.DiffView;
 import com.inloe.poc.issuer.IssuerDtos.ExportRequest;
 import com.inloe.poc.issuer.IssuerDtos.ExportView;
@@ -35,6 +36,9 @@ import com.inloe.poc.issuer.facts.DocumentFactExtractor;
 import com.inloe.poc.issuer.facts.DocumentFacts;
 import com.inloe.poc.issuer.facts.FactValue;
 import com.inloe.poc.issuer.rule.RuleReleaseService;
+import com.inloe.poc.storage.ObjectKeys;
+import com.inloe.poc.storage.ObjectStorageException;
+import com.inloe.poc.storage.ObjectStorageService;
 import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -45,6 +49,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -70,14 +76,17 @@ public class IssuerReviewService {
     private final BidDocumentParser parser;
     private final BidBlockStore blocks;
     private final RuleReleaseService releases;
+    private final ObjectProvider<ObjectStorageService> storageProvider;
 
     public IssuerReviewService(JdbcTemplate jdbc, ObjectMapper mapper, BidDocumentParser parser,
-            BidBlockStore blocks, RuleReleaseService releases) {
+            BidBlockStore blocks, RuleReleaseService releases,
+            ObjectProvider<ObjectStorageService> storageProvider) {
         this.jdbc = jdbc;
         this.mapper = mapper;
         this.parser = parser;
         this.blocks = blocks;
         this.releases = releases;
+        this.storageProvider = storageProvider;
     }
 
     // ------------------------------------------------------------------ 审查任务
@@ -133,8 +142,9 @@ public class IssuerReviewService {
     }
 
     /**
-     * 上传新文件版本：直解析文本块落 bid_block、登记 bid_document（不依赖对象存储，
-     * 原件哈希留痕），版本链 +1。整改复审上传新版本走同一入口。
+     * 上传新文件版本：原件存对象存储（配置启用时，失败即整单失败不留假留痕）、
+     * 直解析文本块落 bid_block、登记 bid_document（storage_key=对象键、content_hash
+     * =原件 SHA-256），版本链 +1。整改复审上传新版本走同一入口。
      */
     @Transactional
     public ReviewView uploadDocument(PilotUserPrincipal user, String reviewId, MultipartFile file) {
@@ -165,6 +175,8 @@ public class IssuerReviewService {
         String projectId = projectIdOf(review);
         String documentId = "doc_" + IssuerSupport.newId().substring(0, 22);
         int versionNo = IssuerSupport.intVal(review.get("current_version_no"), 0) + 1;
+        String contentType = file.getContentType() == null ? "text/plain" : file.getContentType();
+        String storageKey = storeOriginal(user, reviewId, documentId, bytes, contentType);
         jdbc.update("""
                 INSERT INTO bid_document
                   (document_id, tenant_id, project_id, org_id, filename, kind, version, page_count,
@@ -173,9 +185,8 @@ public class IssuerReviewService {
                 """,
                 documentId, user.tenantId(), projectId, user.orgId(),
                 IssuerSupport.trunc(filename, 255), "V" + versionNo,
-                IssuerSupport.sha256(bytes), "issuer/" + reviewId + "/" + documentId,
-                user.userId(), (long) bytes.length,
-                file.getContentType() == null ? "text/plain" : file.getContentType());
+                IssuerSupport.sha256(bytes), storageKey,
+                user.userId(), (long) bytes.length, contentType);
         blocks.replaceBlocks(user.tenantId(), projectId, documentId, parsed.blocks());
         jdbc.update("""
                 UPDATE issuer_review SET current_document_id = ?, current_version_no = ?,
@@ -183,6 +194,90 @@ public class IssuerReviewService {
                 WHERE tenant_id = ? AND review_id = ?
                 """, documentId, versionNo, user.tenantId(), reviewId);
         return toReviewView(reviewRow(user, reviewId));
+    }
+
+    /** 原件入对象存储；未启用存储时退回旧占位键（仅哈希留痕，明示于校验接口）。 */
+    private String storeOriginal(PilotUserPrincipal user, String reviewId, String documentId,
+            byte[] bytes, String contentType) {
+        ObjectStorageService storage = storageProvider.getIfAvailable();
+        if (storage == null) {
+            return "issuer/" + reviewId + "/" + documentId;
+        }
+        String key = ObjectKeys.issuerKey(user.tenantId(), reviewId, documentId);
+        try {
+            storage.ensureBucket();
+            storage.putIssuer(user.tenantId(), key, bytes, contentType);
+        } catch (ObjectStorageException e) {
+            throw new IssuerApiException(HttpStatus.BAD_GATEWAY, "STORAGE_ERROR",
+                    "原件存储失败，未登记文件版本：" + e.getMessage());
+        }
+        return key;
+    }
+
+    /** 当前文件版本原件下载（对象存储直读，租户隔离校验在键域与审查归属双重把关）。 */
+    public byte[] downloadCurrentDocument(PilotUserPrincipal user, String reviewId) {
+        IssuerSupport.requireWorkbench(user);
+        Map<String, Object> document = currentDocument(user, reviewId);
+        ObjectStorageService storage = storageProvider.getIfAvailable();
+        if (storage == null) {
+            throw new IssuerApiException(HttpStatus.SERVICE_UNAVAILABLE, "STORAGE_DISABLED",
+                    "对象存储未启用，原件未保存");
+        }
+        try {
+            return storage.readIssuerAll(user.tenantId(),
+                    IssuerSupport.str(document.get("storage_key")), 200L * 1024 * 1024);
+        } catch (ObjectStorageException e) {
+            throw new IssuerApiException(HttpStatus.BAD_GATEWAY, "STORAGE_ERROR",
+                    "原件读取失败：" + e.getMessage());
+        }
+    }
+
+    public String currentDocumentFilename(PilotUserPrincipal user, String reviewId) {
+        IssuerSupport.requireWorkbench(user);
+        return IssuerSupport.str(currentDocument(user, reviewId).get("filename"));
+    }
+
+    public String currentDocumentContentType(PilotUserPrincipal user, String reviewId) {
+        IssuerSupport.requireWorkbench(user);
+        String type = IssuerSupport.str(currentDocument(user, reviewId).get("content_type"));
+        return type == null || type.isBlank() ? "application/octet-stream" : type;
+    }
+
+    /** 原件校验：读回对象算 SHA-256，与登记哈希比对（会签一致性证据链）。 */
+    public DocumentVerifyView verifyCurrentDocument(PilotUserPrincipal user, String reviewId) {
+        IssuerSupport.requireWorkbench(user);
+        Map<String, Object> document = currentDocument(user, reviewId);
+        String storageKey = IssuerSupport.str(document.get("storage_key"));
+        String registeredHash = IssuerSupport.str(document.get("content_hash"));
+        long sizeBytes = document.get("size_bytes") instanceof Number n ? n.longValue() : 0L;
+        ObjectStorageService storage = storageProvider.getIfAvailable();
+        if (storage == null) {
+            return new DocumentVerifyView(IssuerSupport.str(document.get("document_id")),
+                    IssuerSupport.str(document.get("filename")), storageKey, false,
+                    registeredHash, null, false, sizeBytes);
+        }
+        try {
+            byte[] actual = storage.readIssuerAll(user.tenantId(), storageKey, 200L * 1024 * 1024);
+            String actualHash = IssuerSupport.sha256(actual);
+            return new DocumentVerifyView(IssuerSupport.str(document.get("document_id")),
+                    IssuerSupport.str(document.get("filename")), storageKey, true,
+                    registeredHash, actualHash,
+                    registeredHash != null && registeredHash.equalsIgnoreCase(actualHash),
+                    actual.length);
+        } catch (ObjectStorageException e) {
+            return new DocumentVerifyView(IssuerSupport.str(document.get("document_id")),
+                    IssuerSupport.str(document.get("filename")), storageKey, false,
+                    registeredHash, null, false, sizeBytes);
+        }
+    }
+
+    private Map<String, Object> currentDocument(PilotUserPrincipal user, String reviewId) {
+        Map<String, Object> review = reviewRow(user, reviewId);
+        String documentId = IssuerSupport.str(review.get("current_document_id"));
+        if (documentId == null || documentId.isBlank()) {
+            throw IssuerApiException.notFound("审查文件（尚未上传）");
+        }
+        return documentRow(user, documentId);
     }
 
     @Transactional

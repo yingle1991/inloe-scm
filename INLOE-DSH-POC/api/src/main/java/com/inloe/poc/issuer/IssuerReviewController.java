@@ -7,6 +7,7 @@ import com.inloe.poc.issuer.IssuerDtos.ConfirmRequest;
 import com.inloe.poc.issuer.IssuerDtos.CorrectFactRequest;
 import com.inloe.poc.issuer.IssuerDtos.CreateReleaseRequest;
 import com.inloe.poc.issuer.IssuerDtos.CreateReviewRequest;
+import com.inloe.poc.issuer.IssuerDtos.DocumentVerifyView;
 import com.inloe.poc.issuer.IssuerDtos.DiffView;
 import com.inloe.poc.issuer.IssuerDtos.ExportRequest;
 import com.inloe.poc.issuer.IssuerDtos.ExportView;
@@ -29,7 +30,11 @@ import com.inloe.poc.issuer.IssuerDtos.UpdateThresholdRequest;
 import com.inloe.poc.issuer.IssuerDtos.VoidReviewRequest;
 import jakarta.validation.Valid;
 import java.util.List;
+import java.nio.charset.StandardCharsets;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -105,6 +110,33 @@ public class IssuerReviewController {
             @RequestParam("file") MultipartFile file,
             @AuthenticationPrincipal PilotUserPrincipal user) {
         return reviews.uploadDocument(user, id, file);
+    }
+
+    /** 当前文件版本原件下载（对象存储直读）。 */
+    @GetMapping("/reviews/{id}/documents/current/download")
+    public ResponseEntity<byte[]> downloadDocument(@PathVariable("id") String id,
+            @AuthenticationPrincipal PilotUserPrincipal user) {
+        byte[] content = reviews.downloadCurrentDocument(user, id);
+        String filename = reviews.currentDocumentFilename(user, id);
+        MediaType type;
+        try {
+            type = MediaType.parseMediaType(reviews.currentDocumentContentType(user, id));
+        } catch (RuntimeException e) {
+            type = MediaType.APPLICATION_OCTET_STREAM;
+        }
+        return ResponseEntity.ok()
+                .contentType(type)
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                        .filename(filename == null ? "document" : filename, StandardCharsets.UTF_8)
+                        .build().toString())
+                .body(content);
+    }
+
+    /** 原件校验：对象实际 SHA-256 与登记哈希比对结果。 */
+    @GetMapping("/reviews/{id}/documents/current/verify")
+    public DocumentVerifyView verifyDocument(@PathVariable("id") String id,
+            @AuthenticationPrincipal PilotUserPrincipal user) {
+        return reviews.verifyCurrentDocument(user, id);
     }
 
     @PostMapping("/reviews/{id}/void")

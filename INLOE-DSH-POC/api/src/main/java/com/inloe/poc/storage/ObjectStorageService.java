@@ -70,6 +70,37 @@ public class ObjectStorageService {
         client.delete(key);
     }
 
+    public void putIssuer(String tenantId, String key, byte[] content, String contentType) {
+        ObjectKeys.requireIssuerScoped(tenantId, key);
+        client.put(key, content, contentType);
+    }
+
+    public ObjectStorageClient.ObjectStat headIssuer(String tenantId, String key) {
+        ObjectKeys.requireIssuerScoped(tenantId, key);
+        return client.head(key);
+    }
+
+    public byte[] readIssuerAll(String tenantId, String key, long maxBytes) {
+        ObjectKeys.requireIssuerScoped(tenantId, key);
+        try (InputStream in = client.open(key)) {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buffer = new byte[64 * 1024];
+            long total = 0;
+            int read;
+            while ((read = in.read(buffer)) >= 0) {
+                total += read;
+                if (total > maxBytes) {
+                    throw new ObjectStorageException(
+                            ObjectStorageException.OBJECT_TOO_LARGE, "对象超过读取上限 " + maxBytes);
+                }
+                out.write(buffer, 0, read);
+            }
+            return out.toByteArray();
+        } catch (IOException e) {
+            throw new ObjectStorageException("OBJECT_IO_ERROR", "读取对象失败：" + e.getMessage(), e);
+        }
+    }
+
     public byte[] readSupplierAll(String tenantId, String key, long maxBytes) {
         ObjectKeys.requireSupplierScoped(tenantId, key);
         try (InputStream in = client.open(key)) {

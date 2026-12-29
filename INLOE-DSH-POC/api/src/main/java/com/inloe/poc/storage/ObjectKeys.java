@@ -8,6 +8,7 @@ public final class ObjectKeys {
 
     public static final String INCOMING_SEGMENT = "_incoming";
     public static final String SUPPLIER_SEGMENT = "_supplier";
+    public static final String ISSUER_SEGMENT = "_issuer";
 
     private ObjectKeys() {}
 
@@ -30,6 +31,30 @@ public final class ObjectKeys {
         String prefix = tenantId + "/" + SUPPLIER_SEGMENT + "/";
         if (!key.startsWith(prefix) || key.length() == prefix.length()) {
             throw new ObjectStorageException("SCOPE_DENIED", "对象键不在当前租户供应商资料范围：" + key);
+        }
+        return key;
+    }
+
+    /** 招标侧审查原件键：{tenantId}/_issuer/{reviewId}/{documentId}，原件与哈希留痕对应。 */
+    public static String issuerKey(String tenantId, String reviewId, String documentId) {
+        requireSegment("tenantId", tenantId);
+        requireSegment("reviewId", reviewId);
+        requireSegment("documentId", documentId);
+        return String.join("/", tenantId, ISSUER_SEGMENT, reviewId, documentId);
+    }
+
+    /** 校验 key 属于该租户的招标侧审查原件域。 */
+    public static String requireIssuerScoped(String tenantId, String key) {
+        requireSegment("tenantId", tenantId);
+        if (key == null || key.isBlank()) {
+            throw new ObjectStorageException("OBJECT_KEY_INVALID", "对象键为空");
+        }
+        if (key.startsWith("/") || key.contains("..") || key.contains("//") || key.contains("\\")) {
+            throw new ObjectStorageException("OBJECT_KEY_INVALID", "对象键非法：" + key);
+        }
+        String prefix = tenantId + "/" + ISSUER_SEGMENT + "/";
+        if (!key.startsWith(prefix) || key.length() == prefix.length()) {
+            throw new ObjectStorageException("SCOPE_DENIED", "对象键不在当前租户招标侧审查范围：" + key);
         }
         return key;
     }

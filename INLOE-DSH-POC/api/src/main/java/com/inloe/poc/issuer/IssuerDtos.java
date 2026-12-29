@@ -57,6 +57,18 @@ public final class IssuerDtos {
     public record VoidReviewRequest(@NotBlank @Size(max = 1000) String reason) {
     }
 
+    /** 原件存储校验结果：对象键、登记哈希与对象实际哈希是否一致（会签一致性证据）。 */
+    public record DocumentVerifyView(
+            String documentId,
+            String filename,
+            String storageKey,
+            boolean stored,
+            String registeredHash,
+            String actualHash,
+            boolean hashMatch,
+            long sizeBytes) {
+    }
+
     // ------------------------------------------------------------------ 审查执行
 
     public record StartRunRequest(

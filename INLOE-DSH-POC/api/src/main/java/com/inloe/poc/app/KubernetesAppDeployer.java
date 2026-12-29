@@ -52,13 +52,17 @@ public class KubernetesAppDeployer {
         this.runtimeImage = runtimeImage;
         this.apiBase = apiBase();
         this.inCluster = Files.isReadable(SA_DIR.resolve("token"));
-        HttpClient.Builder httpBuilder = HttpClient.newBuilder()
+        HttpClient.Builder builder = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5));
-        SSLContext ssl = sslContext();
-        if (ssl != null) {
-            httpBuilder.sslContext(ssl);
+        SSLContext sslContext = sslContext();
+        if (sslContext != null) {
+            builder.sslContext(sslContext);
+        } else if (!inCluster) {
+            // 非 K8s 环境（本地/Docker 部署）没有集群 CA：降级为默认信任库，
+            // 部署类操作仍由 requireCluster() 拦截，不影响其他功能。
+            log.warn("未检测到 Kubernetes ServiceAccount，应用部署功能降级不可用");
         }
-        this.http = httpBuilder.build();
+        this.http = builder.build();
     }
 
     public String configMapName(String slug, int version) {

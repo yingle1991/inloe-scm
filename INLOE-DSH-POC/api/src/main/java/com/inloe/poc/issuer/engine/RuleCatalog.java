@@ -1,0 +1,357 @@
+package com.inloe.poc.issuer.engine;
+
+import com.inloe.poc.issuer.engine.RuleCheckpoint.ExecutorType;
+import com.inloe.poc.issuer.engine.RuleCheckpoint.ThresholdKind;
+import com.inloe.poc.issuer.facts.DocumentFacts;
+import java.math.BigDecimal;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * A 类规则目录（W2）：按标注表 issuer-rule-annotation.csv 把独立可判定的 A 类规则
+ * 编码为判定点（编号/等级/阈值类型/参数与标注表一致）。
+ * 覆盖 54 条独立规则、61 个判定点（keyword7/numeric9/date_interval9/score_arith5/
+ * cross_field2/completeness22，按规则计；个别规则多判定点）。
+ * 未覆盖 13 条见 {@link #uncoveredA()}：去重映射与互补复核不双报 11 条、
+ * 需外部审批记录 1 条、视项目只提示 1 条。
+ * 字段契约见 {@link FieldNames}；字段未抽取时判定点记 UNJUDGED，不硬判。
+ * 正式规则库后续由导入工具生成并版本化，本目录为 P0 数据驱动编码版。
+ */
+public final class RuleCatalog {
+
+    private RuleCatalog() {
+    }
+
+    private static final String FATAL = "fatal";
+    private static final String SERIOUS = "serious";
+    private static final String GENERAL = "general";
+    private static final String SUGGESTION = "suggestion";
+
+    /** 适用方式：除直接采购外（标注表 2.x 多数要素）。 */
+    private static final List<String> EXCEPT_DIRECT =
+            List.of("招标", "竞价", "询比价", "谈判磋商", "单一来源");
+
+    public static List<RuleCheckpoint> checkpoints() {
+        return ALL;
+    }
+
+    /** 未覆盖 A 类及原因（与标注表去重/互补复核口径一致，不双报）。 */
+    public static List<String> uncoveredA() {
+        return List.of(
+                "4.1.2 业绩限定行业/区域/甲方：去重映射至主规则 1.1.4，不独立判定",
+                "4.1.6 售后网点作资格条件：去重映射至主规则 1.2.4，不独立判定",
+                "4.4.3 未建关联回避机制：去重映射至主规则 1.1.10，不独立判定",
+                "3.4.2 保证金超上限(数值链)：与 1.6.1 互补复核，不双报",
+                "3.4.3 质保金超比例(数值链)：与 1.6.3 互补复核，不双报",
+                "3.1.2 获取至截止间隔不足：与 1.5.1/1.5.2 互补复核，不双报",
+                "3.1.5 有效期未覆盖全流程：与 1.5.4 互补复核，不双报",
+                "3.1.7 公示期不足(逻辑链)：与 1.5.6 互补复核，不双报",
+                "3.1.8 签约时限超限(逻辑链)：与 1.5.7 互补复核，不双报",
+                "3.2.4 重复扣分/倒扣超限：与 1.3.4 互补复核，不双报（重复扣分认定需语义辅助）",
+                "3.2.5 子项和不等于满分：与 1.3.5 互补复核，不双报",
+                "1.4.2 应招标未经审批改非招标：需审批记录等过程数据，无数据时按标注表降未判定，暂不编码",
+                "2.12 要素缺失-样品/封样要求说明：视项目要素，标注表定只提示不判缺失，暂不编码");
+    }
+
+    private static final List<RuleCheckpoint> ALL = List.of(
+            // ---------- keyword（7 条） ----------
+            kw("1.1.1", "所有制歧视", FATAL,
+                    List.of("须为国有企业", "仅限国有企业", "限国有企业参加", "国有企业优先",
+                            "国有控股企业优先", "民营企业不得参加", "私营企业不得", "外资企业不得参加"),
+                    p()),
+            kw("1.1.4", "限定地域/行业业绩", FATAL,
+                    List.of("本市业绩", "本省业绩", "本地区业绩", "本行政区域内业绩",
+                            "须具有本行业业绩", "仅限本行业业绩", "特定行业业绩"),
+                    p("exceptionWords", List.of("或同等业绩", "等效业绩", "类似业绩可替代"))),
+            kw("1.1.5", "排斥联合体", SERIOUS,
+                    List.of("不接受联合体", "禁止联合体", "联合体投标不予受理",
+                            "各成员均须具备全部资质", "联合体各方均须具备"),
+                    p("forceSuspect", true)),
+            kw("1.1.6", "限定社保地/分支机构地", SERIOUS,
+                    List.of("本地缴纳社保", "在本市缴纳社保", "本地区缴纳社保",
+                            "本地设立分支机构", "在本市设立分支机构", "本地分支机构"),
+                    p()),
+            kw("1.1.7", "规模条件作资格要求", GENERAL,
+                    List.of("年纳税额", "纳税额须达到", "从业人员须达到", "从业人员不少于",
+                            "利润总额不低于", "利润须达到"),
+                    p()),
+            kw("1.2.4", "售后能力设为资格门槛", SERIOUS,
+                    List.of("在本地设有服务机构", "本地服务机构", "本地售后服务机构",
+                            "本市服务网点", "本地售后网点"),
+                    p("requiredSection", "资格")),
+            kw("1.6.2", "拒绝非现金保证形式", SERIOUS,
+                    List.of("仅接受现金", "仅以现金形式", "不得以保函形式", "不接受保函",
+                            "不接受保证保险", "仅接受银行转账", "只接受银行转账"),
+                    p()),
+
+            // ---------- numeric（9 条，15 个判定点） ----------
+            num("1.1.2#1", "1.1.2", "资本/营收门槛与规模不匹配（注册资本）", FATAL, ThresholdKind.EXPERIENCE,
+                    p("numeratorField", FieldNames.REGISTERED_CAPITAL_REQUIREMENT,
+                            "denominatorField", DocumentFacts.BUDGET_AMOUNT,
+                            "maxRatioToBase", bd("0.10"))),
+            num("1.1.2#2", "1.1.2", "资本/营收门槛与规模不匹配（营收）", FATAL, ThresholdKind.EXPERIENCE,
+                    p("numeratorField", FieldNames.REVENUE_REQUIREMENT,
+                            "denominatorField", DocumentFacts.BUDGET_AMOUNT,
+                            "maxRatioToBase", bd("2.00"))),
+            num("1.1.2#3", "1.1.2", "资本/营收门槛与规模不匹配（资产总额门槛）", FATAL, ThresholdKind.EXPERIENCE,
+                    p("valueField", FieldNames.ASSET_TOTAL_REQUIREMENT_FLAG, "maxValue", bd("0"))),
+            num("1.1.8#1", "1.1.8", "审计报告年限过长", GENERAL, ThresholdKind.EXPERIENCE,
+                    p("valueField", FieldNames.AUDIT_REPORT_YEARS,
+                            "maxValue", bd("3"), "unitLabel", "年")),
+            num("1.6.1#1", "1.6.1", "投标保证金超上限", FATAL, ThresholdKind.LEGAL,
+                    p("ratioField", DocumentFacts.GUARANTEE_RATIO, "maxRatio", bd("0.02"),
+                            "amountField", DocumentFacts.GUARANTEE_AMOUNT, "maxAmount", bd("800000"))),
+            num("1.6.3#1", "1.6.3", "质保金超比例", SERIOUS, ThresholdKind.LEGAL,
+                    p("valueField", FieldNames.QUALITY_BOND_RATIO,
+                            "maxValue", bd("0.03"), "percentValue", true)),
+            comp("1.6.3#2", "1.6.3", "质保金退还期限未约定", SERIOUS, ThresholdKind.LEGAL,
+                    "质保金退还约定",
+                    List.of("质保金退还", "质量保证金退还", "质保金返还", "保证金退还期限"),
+                    List.of()),
+            num("1.6.4#1", "1.6.4", "违规收取履约保证金（比例）", GENERAL, ThresholdKind.LEGAL,
+                    p("valueField", FieldNames.PERFORMANCE_BOND_RATIO,
+                            "maxValue", bd("0.10"), "percentValue", true)),
+            num("1.6.4#2", "1.6.4", "违规收取履约保证金（重复收取）", GENERAL, ThresholdKind.LEGAL,
+                    p("valueField", FieldNames.PERFORMANCE_BOND_DUPLICATE_FLAG, "maxValue", bd("0"))),
+            num("3.4.1#1", "3.4.1", "最高限价超预算", FATAL, ThresholdKind.EXPERIENCE,
+                    p("numeratorField", FieldNames.CEILING_PRICE,
+                            "denominatorField", DocumentFacts.BUDGET_AMOUNT,
+                            "maxRatioToBase", bd("1.00"),
+                            "warnMinRatioToBase", bd("0.90"), "warnMaxRatioToBase", bd("0.95"))),
+            num("3.4.4#1", "3.4.4", "业绩要求与规模不匹配", GENERAL, ThresholdKind.EXPERIENCE,
+                    p("numeratorField", FieldNames.PERFORMANCE_AMOUNT_REQUIREMENT,
+                            "denominatorField", DocumentFacts.BUDGET_AMOUNT,
+                            "minRatioToBase", bd("0.50"), "maxRatioToBase", bd("2.00"))),
+            num("4.2.3#1", "4.2.3", "付款条件苛刻（账期）", SERIOUS, ThresholdKind.EXPERIENCE,
+                    p("valueField", FieldNames.PAYMENT_PERIOD_DAYS,
+                            "maxValue", bd("180"), "unitLabel", "天")),
+            num("4.2.3#2", "4.2.3", "付款条件苛刻（预付款）", SERIOUS, ThresholdKind.EXPERIENCE,
+                    p("valueField", FieldNames.PREPAYMENT_RATIO,
+                            "minValue", bd("0.10"), "percentValue", true)),
+            num("4.3.4#1", "4.3.4", "付款节点前轻后重（验收后付款）", GENERAL, ThresholdKind.EXPERIENCE,
+                    p("valueField", FieldNames.POST_ACCEPTANCE_PAYMENT_RATIO,
+                            "minValue", bd("0.70"), "percentValue", true)),
+            num("4.3.4#2", "4.3.4", "付款节点前轻后重（尾款）", GENERAL, ThresholdKind.EXPERIENCE,
+                    p("valueField", FieldNames.RETENTION_PAYMENT_RATIO,
+                            "maxValue", bd("0.30"), "percentValue", true)),
+
+            // ---------- date_interval（9 条，10 个判定点） ----------
+            date("1.5.1#1", "1.5.1", "依法必须招标等标期不足", FATAL, ThresholdKind.LEGAL,
+                    p("startField", DocumentFacts.PUBLISH_DATE, "endField", DocumentFacts.BID_DEADLINE,
+                            "statedDaysField", DocumentFacts.STATED_BID_DAYS, "minDays", bd("20"))),
+            date("1.5.1#2", "1.5.1", "资格预审文件发售期不足", FATAL, ThresholdKind.LEGAL,
+                    p("statedOnly", true, "statedDaysField", FieldNames.PREQUAL_SALE_DAYS,
+                            "minDays", bd("5"))),
+            date("1.5.2#1", "1.5.2", "非强制招标等标期不足", FATAL, ThresholdKind.LEGAL,
+                    p("startField", FieldNames.FILE_SALE_END_DATE, "endField", DocumentFacts.BID_DEADLINE,
+                            "minDays", bd("3"))),
+            date("1.5.3#1", "1.5.3", "临近截止修改未顺延", FATAL, ThresholdKind.LEGAL,
+                    p("startField", FieldNames.AMENDMENT_DATE, "endField", FieldNames.NEW_BID_DEADLINE,
+                            "minDays", bd("15"), "forceSuspect", true)),
+            date("1.5.4#1", "1.5.4", "投标有效期不足", SERIOUS, ThresholdKind.EXPERIENCE,
+                    p("statedOnly", true, "statedDaysField", FieldNames.BID_VALIDITY_DAYS,
+                            "minDays", bd("90"))),
+            date("1.5.6#1", "1.5.6", "中标候选人公示期不足", FATAL, ThresholdKind.LEGAL,
+                    p("startField", FieldNames.PUBLICITY_START_DATE, "endField", FieldNames.PUBLICITY_END_DATE,
+                            "statedDaysField", FieldNames.PUBLICITY_DAYS,
+                            "minDays", bd("3"), "altMinDays", bd("1"),
+                            "conditionField", FieldNames.MANDATORY_BIDDING,
+                            "strictValues", List.of("是", "true", "依法必须招标"))),
+            date("1.5.7#1", "1.5.7", "合同签订超期", SERIOUS, ThresholdKind.LEGAL,
+                    p("startField", FieldNames.AWARD_NOTICE_DATE, "endField", FieldNames.CONTRACT_SIGNING_DATE,
+                            "statedDaysField", FieldNames.CONTRACT_SIGNING_DAYS, "maxDays", bd("30"))),
+            date("1.5.8#1", "1.5.8", "询比价/谈判公告期不足", FATAL, ThresholdKind.LEGAL,
+                    p("startField", FieldNames.ANNOUNCEMENT_DATE, "endField", FieldNames.REGISTRATION_DEADLINE,
+                            "minDays", bd("3"), "altMinDays", bd("1"),
+                            "conditionField", FieldNames.PROCUREMENT_METHOD,
+                            "strictValues", List.of("询比价", "询价"))),
+            date("3.1.1#1", "3.1.1", "公告晚于文件获取", FATAL, ThresholdKind.LEGAL,
+                    p("startField", FieldNames.ANNOUNCEMENT_DATE,
+                            "endField", FieldNames.FILE_ACQUISITION_START_DATE, "minDays", bd("0"))),
+            date("3.1.3#1", "3.1.3", "答疑后修正期不足", SERIOUS, ThresholdKind.EXPERIENCE,
+                    p("startField", FieldNames.CLARIFICATION_DEADLINE, "endField", DocumentFacts.BID_DEADLINE,
+                            "minDays", bd("7"))),
+
+            // ---------- score_arith（5 条） ----------
+            score("1.3.3#1", "1.3.3", "主观分过高无细则", SERIOUS, ThresholdKind.EXPERIENCE,
+                    p("mode", "subjective_ratio", "subjectiveField", FieldNames.SUBJECTIVE_SCORE_RATIO,
+                            "maxRatio", bd("0.40"),
+                            "detailWords", List.of("评分细则", "量化评分", "评分标准表", "每档", "档次分值"))),
+            score("1.3.4#1", "1.3.4", "扣分超满分/倒扣无上限", SERIOUS, ThresholdKind.LEGAL,
+                    p("mode", "deduction_cap", "deductionField", FieldNames.DEDUCTION_MAX,
+                            "fullScoreField", FieldNames.DEDUCTION_ITEM_FULL_SCORE)),
+            score("1.3.5#1", "1.3.5", "评分细则与标准表矛盾（子项和）", GENERAL, ThresholdKind.LEGAL,
+                    p("mode", "subitems", "itemsPrefix", FieldNames.SCORE_SUBITEM_PREFIX,
+                            "expectedField", FieldNames.SCORE_ITEM_FULL_SCORE)),
+            score("3.2.1#1", "3.2.1", "总分不等于100", FATAL, ThresholdKind.LEGAL,
+                    p("mode", "total", "totalField", DocumentFacts.SCORE_TOTAL,
+                            "expectedTotal", bd("100"))),
+            score("3.2.2#1", "3.2.2", "权重和不等于100%", FATAL, ThresholdKind.LEGAL,
+                    p("mode", "weights", "itemsPrefix", FieldNames.WEIGHT_ITEM_PREFIX)),
+
+            // ---------- cross_field（2 条） ----------
+            cross("1.3.8#1", "1.3.8", "资格条件兼作评分因素", SERIOUS, ThresholdKind.LEGAL,
+                    p("mode", "set_intersection", "leftField", FieldNames.QUALIFICATION_ITEMS,
+                            "rightField", FieldNames.SCORING_ITEMS)),
+            cross("3.1.4#1", "3.1.4", "截止与开标不同时", FATAL, ThresholdKind.LEGAL,
+                    p("mode", "datetime_equality", "leftField", FieldNames.BID_DEADLINE_AT,
+                            "rightField", FieldNames.BID_OPENING_AT)),
+
+            // ---------- completeness（22 条） ----------
+            compGroups("1.1.10#1", "1.1.10", "关联关系无回避机制", SERIOUS, ThresholdKind.LEGAL,
+                    "关联关系回避机制",
+                    List.of(List.of("关联关系", "关联供应商", "关联企业"),
+                            List.of("回避", "关联声明", "利益冲突声明")),
+                    List.of()),
+            comp("1.2.7#1", "1.2.7", "未落实绿色节能要求", SUGGESTION, ThresholdKind.EXPERIENCE,
+                    "绿色节能要求",
+                    List.of("绿色节能", "节能产品优先", "优先采购节能", "环保加分", "绿色采购"),
+                    List.of()),
+            comp("2.1#1", "2.1", "要素缺失-采购公告/邀请书", FATAL, ThresholdKind.NONE,
+                    "采购公告/邀请书",
+                    List.of("采购公告", "招标公告", "邀请书", "投标邀请", "采购邀请"),
+                    EXCEPT_DIRECT),
+            comp("2.2#1", "2.2", "要素缺失-报价/投标人须知", FATAL, ThresholdKind.NONE,
+                    "报价/投标人须知",
+                    List.of("投标人须知", "报价须知", "供应商须知", "投标须知"),
+                    EXCEPT_DIRECT),
+            comp("2.3#1", "2.3", "要素缺失-资格/资信证明文件格式", FATAL, ThresholdKind.NONE,
+                    "资格/资信证明文件格式",
+                    List.of("资格证明文件", "资信证明", "资格审查资料", "资格文件格式", "资格证明"),
+                    EXCEPT_DIRECT),
+            comp("2.4#1", "2.4", "要素缺失-技术规格书/需求描述", FATAL, ThresholdKind.NONE,
+                    "技术规格书/需求描述",
+                    List.of("技术规格书", "需求描述", "采购需求", "技术要求", "规格参数"),
+                    List.of()),
+            comp("2.5#1", "2.5", "要素缺失-评标/评审办法", FATAL, ThresholdKind.NONE,
+                    "评标/评审办法",
+                    List.of("评标办法", "评审办法", "评标方法", "评审标准", "评分办法"),
+                    List.of("招标", "竞价", "询比价", "谈判磋商")),
+            comp("2.6#1", "2.6", "要素缺失-合同条款(主要)", FATAL, ThresholdKind.NONE,
+                    "合同条款(主要)",
+                    List.of("合同条款", "合同主要条款", "拟签订合同", "合同文本"),
+                    List.of()),
+            comp("2.7#1", "2.7", "要素缺失-报价/投标文件格式模板", SERIOUS, ThresholdKind.NONE,
+                    "报价/投标文件格式模板",
+                    List.of("投标文件格式", "报价文件格式", "响应文件格式", "文件格式模板"),
+                    EXCEPT_DIRECT),
+            comp("2.8#1", "2.8", "要素缺失-报价要求说明", SERIOUS, ThresholdKind.NONE,
+                    "报价要求说明",
+                    List.of("报价要求", "报价说明", "报价方式"),
+                    EXCEPT_DIRECT),
+            comp("2.9#1", "2.9", "要素缺失-保证金缴纳说明", SERIOUS, ThresholdKind.NONE,
+                    "保证金缴纳说明",
+                    List.of("保证金缴纳", "保证金提交", "投标保证金", "保证金说明"),
+                    EXCEPT_DIRECT),
+            comp("2.10#1", "2.10", "要素缺失-采购文件会签审批记录", FATAL, ThresholdKind.NONE,
+                    "采购文件会签审批记录",
+                    List.of("会签", "审批记录", "签批记录", "审批表"),
+                    List.of()),
+            comp("2.11#1", "2.11", "要素缺失-供应商质疑投诉渠道", GENERAL, ThresholdKind.NONE,
+                    "供应商质疑投诉渠道",
+                    List.of("质疑投诉", "投诉渠道", "质疑", "异议处理"),
+                    EXCEPT_DIRECT),
+            comp("2.13#1", "2.13", "要素缺失-报价/投标有效期", SERIOUS, ThresholdKind.NONE,
+                    "报价/投标有效期",
+                    List.of("投标有效期", "报价有效期", "响应有效期"),
+                    EXCEPT_DIRECT),
+            comp("2.14#1", "2.14", "要素缺失-报价/投标无效情形", SERIOUS, ThresholdKind.NONE,
+                    "报价/投标无效情形",
+                    List.of("投标无效", "无效投标", "否决投标", "废标情形", "无效情形"),
+                    EXCEPT_DIRECT),
+            comp("2.15#1", "2.15", "要素缺失-采购方式适用说明", SERIOUS, ThresholdKind.NONE,
+                    "采购方式适用说明",
+                    List.of("采购方式适用说明", "采用单一来源", "采用竞争性谈判",
+                            "采用竞争性磋商", "直接采购理由"),
+                    List.of("谈判磋商", "单一来源", "直接采购")),
+            comp("2.16#1", "2.16", "要素缺失-最高限价说明", FATAL, ThresholdKind.NONE,
+                    "最高限价说明",
+                    List.of("最高限价", "最高投标限价", "限价说明"),
+                    EXCEPT_DIRECT),
+            compGroups("2.17#1", "2.17", "要素缺失-廉洁纪律/回避声明", SERIOUS, ThresholdKind.NONE,
+                    "廉洁纪律/回避声明",
+                    List.of(List.of("廉洁"),
+                            List.of("回避声明", "回避承诺", "利益冲突声明")),
+                    List.of()),
+            comp("2.18#1", "2.18", "要素缺失-绿色节能采购要求", SUGGESTION, ThresholdKind.NONE,
+                    "绿色节能采购要求",
+                    List.of("绿色节能", "节能产品", "绿色采购", "环保要求", "节能环保"),
+                    List.of()),
+            comp("3.1.6#1", "3.1.6", "质保期起算不明确", GENERAL, ThresholdKind.NONE,
+                    "质保期起算节点",
+                    List.of("质保期自", "保修期自", "质保期起算",
+                            "验收合格之日起计算质保", "交付之日起计算质保"),
+                    List.of()),
+            comp("4.3.5#1", "4.3.5", "知识产权归属不明", SERIOUS, ThresholdKind.NONE,
+                    "知识产权归属约定",
+                    List.of("知识产权归属", "知识产权", "著作权归属"),
+                    List.of()),
+            comp("4.4.6#1", "4.4.6", "异常低价无认定标准", SERIOUS, ThresholdKind.NONE,
+                    "异常低价认定标准",
+                    List.of("异常低价"),
+                    List.of()));
+
+    // ---------- 构建辅助 ----------
+
+    private static BigDecimal bd(String v) {
+        return new BigDecimal(v);
+    }
+
+    private static Map<String, Object> p(Object... kv) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        for (int i = 0; i + 1 < kv.length; i += 2) {
+            map.put((String) kv[i], kv[i + 1]);
+        }
+        return Map.copyOf(map);
+    }
+
+    private static RuleCheckpoint kw(String ruleId, String name, String risk,
+            List<String> words, Map<String, Object> extra) {
+        Map<String, Object> params = new LinkedHashMap<>(extra);
+        params.put("words", words);
+        params.putIfAbsent("textField", FieldNames.DOCUMENT_TEXT);
+        return new RuleCheckpoint(ruleId + "#1", ruleId, name, risk,
+                ExecutorType.KEYWORD, ThresholdKind.LEGAL, Map.copyOf(params));
+    }
+
+    private static RuleCheckpoint num(String checkpointId, String ruleId, String name, String risk,
+            ThresholdKind kind, Map<String, Object> params) {
+        return new RuleCheckpoint(checkpointId, ruleId, name, risk,
+                ExecutorType.NUMERIC, kind, params);
+    }
+
+    private static RuleCheckpoint date(String checkpointId, String ruleId, String name, String risk,
+            ThresholdKind kind, Map<String, Object> params) {
+        return new RuleCheckpoint(checkpointId, ruleId, name, risk,
+                ExecutorType.DATE_INTERVAL, kind, params);
+    }
+
+    private static RuleCheckpoint score(String checkpointId, String ruleId, String name, String risk,
+            ThresholdKind kind, Map<String, Object> params) {
+        return new RuleCheckpoint(checkpointId, ruleId, name, risk,
+                ExecutorType.SCORE_ARITH, kind, params);
+    }
+
+    private static RuleCheckpoint cross(String checkpointId, String ruleId, String name, String risk,
+            ThresholdKind kind, Map<String, Object> params) {
+        return new RuleCheckpoint(checkpointId, ruleId, name, risk,
+                ExecutorType.CROSS_FIELD, kind, params);
+    }
+
+    private static RuleCheckpoint comp(String checkpointId, String ruleId, String name, String risk,
+            ThresholdKind kind, String element, List<String> synonyms, List<String> applicable) {
+        return new RuleCheckpoint(checkpointId, ruleId, name, risk,
+                ExecutorType.COMPLETENESS, kind,
+                p("elementName", element, "synonyms", synonyms,
+                        "textField", FieldNames.DOCUMENT_TEXT, "applicableMethods", applicable));
+    }
+
+    private static RuleCheckpoint compGroups(String checkpointId, String ruleId, String name, String risk,
+            ThresholdKind kind, String element, List<List<String>> groups, List<String> applicable) {
+        return new RuleCheckpoint(checkpointId, ruleId, name, risk,
+                ExecutorType.COMPLETENESS, kind,
+                p("elementName", element, "synonymGroups", groups,
+                        "textField", FieldNames.DOCUMENT_TEXT, "applicableMethods", applicable));
+    }
+}

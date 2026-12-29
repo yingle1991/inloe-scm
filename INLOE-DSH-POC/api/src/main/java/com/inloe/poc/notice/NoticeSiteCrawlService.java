@@ -215,9 +215,9 @@ public class NoticeSiteCrawlService {
             repository.finishRun(runId, status, p.pages, p.listTotal, p.inserted, p.updated,
                     p.detailFailed, p.external, error);
             repository.updateSiteRuntime(site.id(), status, error, p.inserted);
-            log.info("公开公示网站抓取完成 siteId={} name={} runId={} status={} strategy={} list={} inserted={} updated={} detailFailed={} external={} publishSince={} aiClassified={}",
+            log.info("公开公示网站抓取完成 siteId={} name={} runId={} status={} strategy={} list={} inserted={} updated={} duplicateSkipped={} detailFailed={} external={} publishSince={} aiClassified={}",
                     site.id(), site.siteName(), runId, status, p.listStrategy, p.listTotal, p.inserted,
-                    p.updated, p.detailFailed, p.external, publishSince, aiClassified);
+                    p.updated, p.duplicatesSkipped, p.detailFailed, p.external, publishSince, aiClassified);
         } catch (Throwable t) {
             status = "FAILED";
             error = truncate(t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage(), 900);
@@ -308,9 +308,8 @@ public class NoticeSiteCrawlService {
                         repository.updateArticleMeta(site.id(), url, item.title(), listDate, item.unit(), region);
                         p.updated++;
                     } else {
-                        repository.upsertArticle(site.id(), url, safe(item.title()), listDate, safe(item.unit()),
-                                "", true, region);
-                        p.inserted++;
+                        insertArticleIfNotDuplicate(site, url, safe(item.title()), listDate, safe(item.unit()),
+                                "", true, region, p);
                     }
                     continue;
                 }
@@ -332,12 +331,14 @@ public class NoticeSiteCrawlService {
                         continue;
                     }
                     String source = detail.source().isBlank() ? safe(item.unit()) : detail.source();
-                    repository.upsertArticle(site.id(), url, title, publishDate, source,
-                            detail.content() == null ? "" : detail.content(), false, region);
+                    String content = detail.content() == null ? "" : detail.content();
                     if (exists) {
+                        repository.upsertArticle(site.id(), url, title, publishDate, source,
+                                content, false, region);
                         p.updated++;
                     } else {
-                        p.inserted++;
+                        insertArticleIfNotDuplicate(site, url, title, publishDate, source,
+                                content, false, region, p);
                     }
                 } catch (RuntimeException e) {
                     p.detailFailed++;
@@ -346,9 +347,8 @@ public class NoticeSiteCrawlService {
                         repository.updateArticleMeta(site.id(), url, item.title(), listDate, item.unit(), region);
                         p.updated++;
                     } else {
-                        repository.upsertArticle(site.id(), url, safe(item.title()), listDate, safe(item.unit()),
-                                "", false, region);
-                        p.inserted++;
+                        insertArticleIfNotDuplicate(site, url, safe(item.title()), listDate, safe(item.unit()),
+                                "", false, region, p);
                     }
                 }
             }
@@ -404,9 +404,8 @@ public class NoticeSiteCrawlService {
                             site.institution(), region);
                     p.updated++;
                 } else {
-                    repository.upsertArticle(site.id(), url, safe(item.title()), item.date(),
-                            safe(site.institution()), "", true, region);
-                    p.inserted++;
+                    insertArticleIfNotDuplicate(site, url, safe(item.title()), item.date(),
+                            safe(site.institution()), "", true, region, p);
                 }
                 continue;
             }
@@ -426,12 +425,14 @@ public class NoticeSiteCrawlService {
                     continue;
                 }
                 String source = detail.source().isBlank() ? safe(site.institution()) : detail.source();
-                repository.upsertArticle(site.id(), url, title, publishDate, source,
-                        detail.content() == null ? "" : detail.content(), false, region);
+                String content = detail.content() == null ? "" : detail.content();
                 if (exists) {
+                    repository.upsertArticle(site.id(), url, title, publishDate, source,
+                            content, false, region);
                     p.updated++;
                 } else {
-                    p.inserted++;
+                    insertArticleIfNotDuplicate(site, url, title, publishDate, source,
+                            content, false, region, p);
                 }
             } catch (RuntimeException e) {
                 p.detailFailed++;
@@ -441,11 +442,21 @@ public class NoticeSiteCrawlService {
                             site.institution(), region);
                     p.updated++;
                 } else {
-                    repository.upsertArticle(site.id(), url, safe(item.title()), item.date(),
-                            safe(site.institution()), "", false, region);
-                    p.inserted++;
+                    insertArticleIfNotDuplicate(site, url, safe(item.title()), item.date(),
+                            safe(site.institution()), "", false, region, p);
                 }
             }
+        }
+    }
+
+    private void insertArticleIfNotDuplicate(NoticeSiteRepository.Site site, String url, String title,
+            LocalDate publishDate, String source, String content, boolean external, String region, Progress p) {
+        if (repository.insertArticleIfNotDuplicate(site.id(), url, title, publishDate, source, content,
+                external, region)) {
+            p.inserted++;
+        } else {
+            p.duplicatesSkipped++;
+            log.debug("站点[{}]跳过重复文章（相同链接且相同标题已存在于启用站点）: {}", site.siteName(), url);
         }
     }
 
@@ -523,6 +534,7 @@ public class NoticeSiteCrawlService {
         int listTotal;
         int inserted;
         int updated;
+        int duplicatesSkipped;
         int detailFailed;
         int external;
         String listStrategy;

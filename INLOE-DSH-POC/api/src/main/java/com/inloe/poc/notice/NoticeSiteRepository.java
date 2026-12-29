@@ -405,9 +405,60 @@ public class NoticeSiteRepository {
         return n != null && n > 0;
     }
 
+    static String normalizeDuplicateUrl(String url) {
+        if (url == null) {
+            return "";
+        }
+        String normalized = url.trim().toLowerCase();
+        while (normalized.endsWith("/")) {
+            normalized = normalized.substring(0, normalized.length() - 1);
+        }
+        if (normalized.startsWith("http://")) {
+            normalized = "https://" + normalized.substring("http://".length());
+        }
+        return normalized;
+    }
+
+    static String normalizeDuplicateTitle(String title) {
+        if (title == null) {
+            return "";
+        }
+        return title.replaceAll("[\\s\\u3000]+", "");
+    }
+
+    public boolean existsArticleInOtherEnabledSite(long siteId, String url, String title) {
+        String normalizedUrl = normalizeDuplicateUrl(url);
+        String normalizedTitle = normalizeDuplicateTitle(title);
+        if (normalizedUrl.isEmpty() || normalizedTitle.isEmpty()) {
+            return false;
+        }
+        Integer n = jdbc.queryForObject("""
+                SELECT COUNT(*)
+                FROM inloe_notice_article a
+                JOIN inloe_notice_site s ON s.id = a.site_id
+                WHERE s.enabled = 1
+                  AND a.site_id <> ?
+                  AND REPLACE(LOWER(TRIM(TRAILING '/' FROM TRIM(a.url))), 'http://', 'https://') = ?
+                  AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(a.title, ' ', ''), '　', ''),
+                      CHAR(9), ''), CHAR(10), ''), CHAR(13), '') = ?
+                """, Integer.class, siteId, normalizedUrl, normalizedTitle);
+        return n != null && n > 0;
+    }
+
+    /** 同一站点内按 (site_id, url) 更新；其他启用站点已存在相同链接且相同标题时不再新增。 */
+    public synchronized boolean insertArticleIfNotDuplicate(long siteId, String url, String title,
+            LocalDate publishDate, String source, String content, boolean external, String region) {
+        if (!existsArticle(siteId, url) && existsArticleInOtherEnabledSite(siteId, url, title)) {
+            return false;
+        }
+        upsertArticle(siteId, url, title, publishDate, source, content, external, region);
+        return true;
+    }
+
     public void upsertArticle(long siteId, String url, String title, LocalDate publishDate, String source,
             String content, boolean external, String region) {
         String text = content == null ? "" : content;
+        String normalizedRegion = NoticeRegionResolver.normalizeRegion(region);
         jdbc.update("""
                 INSERT INTO inloe_notice_article
                   (site_id, url, title, publish_date, source, region, content, content_length, external,

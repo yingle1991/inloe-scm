@@ -7,7 +7,8 @@ import java.util.Locale;
 /**
  * 单条 B 类规则的语义判定结果，与 engine/CheckResult 对齐：
  * 有疑似 → HIT + SUSPECT（绝不 HARD 定性）；已判定无疑似 → PASS + SUSPECT
- * （语义未发现不等于合规定性）；未启用/未接入/调用失败 → UNJUDGED + SUSPECT。
+ * （语义未发现不等于合规定性）；未启用/未接入/调用失败 → UNJUDGED + SUSPECT；
+ * 映射条（4.1.1/4.1.4）不独立判定 → NA + SUSPECT（去重，命中看主规则）。
  */
 public record SemanticJudgeResult(
         Status status,
@@ -17,13 +18,13 @@ public record SemanticJudgeResult(
         String source) {
 
     public enum Status {
-        JUDGED, UNJUDGED
+        JUDGED, UNJUDGED, MAPPED
     }
 
     public SemanticJudgeResult {
         findings = findings == null ? List.of() : List.copyOf(findings);
-        if (status == Status.UNJUDGED && !findings.isEmpty()) {
-            throw new IllegalArgumentException("未判定状态不得携带疑似列表");
+        if (status != Status.JUDGED && !findings.isEmpty()) {
+            throw new IllegalArgumentException("未判定/映射状态不得携带疑似列表");
         }
     }
 
@@ -35,13 +36,32 @@ public record SemanticJudgeResult(
         return new SemanticJudgeResult(Status.JUDGED, rule, findings, msg, source);
     }
 
+    /** 已判定但需带口径说明（如预筛未召回、汇总未触发），message 原样保留。 */
+    public static SemanticJudgeResult judged(SemanticRule rule, List<SemanticFinding> findings,
+            String source, String message) {
+        return new SemanticJudgeResult(Status.JUDGED, rule, findings, message, source);
+    }
+
     public static SemanticJudgeResult unjudged(SemanticRule rule, String reason, String source) {
         return new SemanticJudgeResult(Status.UNJUDGED, rule, List.of(), reason, source);
+    }
+
+    /** 映射条占位结果：不独立判定、不单独报 HIT，避免与主规则双报。 */
+    public static SemanticJudgeResult mapped(SemanticRule rule, String source) {
+        return new SemanticJudgeResult(Status.MAPPED, rule, List.of(),
+                "映射至主规则 " + rule.mappedToCode() + "，不独立判定（去重，保留风险标签）；"
+                        + "命中与证据见主规则 " + rule.mappedToCode() + " 的结果",
+                source);
     }
 
     /** 归一为现有引擎结果结构，供后续接入 RuleEngine/落库时复用。 */
     public List<CheckResult> toCheckResults() {
         String checkpointId = rule.code() + "#1";
+        if (status == Status.MAPPED) {
+            return List.of(new CheckResult(rule.code(), checkpointId,
+                    CheckResult.Outcome.NA, CheckResult.Certainty.SUSPECT,
+                    null, null, message, null));
+        }
         if (status == Status.UNJUDGED) {
             return List.of(new CheckResult(rule.code(), checkpointId,
                     CheckResult.Outcome.UNJUDGED, CheckResult.Certainty.SUSPECT,

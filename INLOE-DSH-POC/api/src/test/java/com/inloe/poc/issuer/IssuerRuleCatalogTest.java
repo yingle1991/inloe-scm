@@ -19,7 +19,7 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 /**
- * W2 A 类规则目录逐条覆盖测试：54 条规则每条验
+ * W2 A 类规则目录逐条覆盖测试：65 条规则每条验（含公平竞争 5.1–5.11）
  * 合规 PASS / 违规 HIT 带证据 / 边界不误报 / 字段缺失 UNJUDGED。
  * 无 JUnit 依赖的 main harness，断言失败退出码非 0。
  */
@@ -39,12 +39,12 @@ public final class IssuerRuleCatalogTest {
                 .collect(Collectors.groupingBy(RuleCheckpoint::ruleId, LinkedHashMap::new, Collectors.toList()));
 
         // 目录规模与类型分布（按规则计，首判定点类型=标注表执行器类型）
-        check("规则54条", byRule.size() == 54);
-        check("判定点61个", catalog.size() == 61);
-        check("判定点编号唯一", catalog.stream().map(RuleCheckpoint::checkpointId).distinct().count() == 61);
+        check("规则65条", byRule.size() == 65);
+        check("判定点73个", catalog.size() == 73);
+        check("判定点编号唯一", catalog.stream().map(RuleCheckpoint::checkpointId).distinct().count() == 73);
         Map<RuleCheckpoint.ExecutorType, Long> byType = byRule.values().stream()
                 .collect(Collectors.groupingBy(cps -> cps.get(0).executorType(), Collectors.counting()));
-        check("keyword7", byType.get(RuleCheckpoint.ExecutorType.KEYWORD) == 7L);
+        check("keyword18", byType.get(RuleCheckpoint.ExecutorType.KEYWORD) == 18L);
         check("numeric9", byType.get(RuleCheckpoint.ExecutorType.NUMERIC) == 9L);
         check("date_interval9", byType.get(RuleCheckpoint.ExecutorType.DATE_INTERVAL) == 9L);
         check("score_arith5", byType.get(RuleCheckpoint.ExecutorType.SCORE_ARITH) == 5L);
@@ -59,7 +59,7 @@ public final class IssuerRuleCatalogTest {
                 .noneMatch(r -> r.message() != null && r.message().contains("执行器未实现")));
 
         Map<String, Fx> fixtures = fixtures();
-        check("夹具覆盖全部54条", fixtures.keySet().equals(byRule.keySet()));
+        check("夹具覆盖全部65条", fixtures.keySet().equals(byRule.keySet()));
 
         for (Map.Entry<String, List<RuleCheckpoint>> e : byRule.entrySet()) {
             String ruleId = e.getKey();
@@ -107,11 +107,27 @@ public final class IssuerRuleCatalogTest {
             System.out.println("RULE CATALOG TEST FAILED");
             System.exit(1);
         }
-        System.out.println("RULE CATALOG TEST OK: 54条规则逐条覆盖全部通过");
+        System.out.println("RULE CATALOG TEST OK: 65条规则逐条覆盖全部通过");
     }
 
     /** 多判定点/条件档/处置映射等专项。 */
     private static void specials(RuleEngine engine, Map<String, List<RuleCheckpoint>> byRule) {
+
+        // 公平竞争去重：5.5 评分表述不触发 1.1.4 资格地域业绩；5.6 评分表述不触发 1.1.1 资格所有制
+        check("5.5命中且1.1.4不双报", engine.run(byRule.get("5.5"), t("本地业绩加分2分。"))
+                        .stream().anyMatch(r -> r.outcome() == Outcome.HIT)
+                && engine.run(byRule.get("1.1.4"), t("本地业绩加分2分。"))
+                        .stream().noneMatch(r -> r.outcome() == Outcome.HIT));
+        check("5.6命中且1.1.1不双报", engine.run(byRule.get("5.6"), t("国有企业加分2分。"))
+                        .stream().anyMatch(r -> r.outcome() == Outcome.HIT)
+                && engine.run(byRule.get("1.1.1"), t("国有企业加分2分。"))
+                        .stream().noneMatch(r -> r.outcome() == Outcome.HIT));
+        check("5.11抽签硬判数量上限降疑似", engine.run(byRule.get("5.11"), t("以抽签确定中标人。"))
+                        .stream().anyMatch(r -> r.outcome() == Outcome.HIT
+                                && r.certainty() == Certainty.HARD)
+                && engine.run(byRule.get("5.11"), t("入围投标人不超过5家。"))
+                        .stream().anyMatch(r -> r.outcome() == Outcome.HIT
+                                && r.certainty() == Certainty.SUSPECT));
         // 1.6.4 比例判定点单独违规
         check("1.6.4 履约保证金比例超限HIT", engine.run(byRule.get("1.6.4"),
                 facts(FieldNames.PERFORMANCE_BOND_RATIO, 0.15,
@@ -191,6 +207,31 @@ public final class IssuerRuleCatalogTest {
                 t("投标人须在本地设有服务机构。"), "UNJUDGED"));
         m.put("1.6.2", fx(t("保证金可采用保函或保证保险形式。"), t("保证金仅接受现金转账。"),
                 t("不得要求保证金仅接受现金形式。"), "SUSPECT_HIT"));
+
+
+        // 公平竞争 5.x keyword（5.12 为 B 类只登记，不在目录）
+        m.put("5.1", fx(t("投标人依法设立、具备履约能力即可参加。"), t("本项目只能由指定供应商供货。"),
+                t("不得限定只能由指定供应商供货。"), "SUSPECT_HIT"));
+        m.put("5.2", fx(t("各地企业均可参加投标。"), t("本项目仅限本市企业参加。"),
+                t("不得设置仅限本市企业的条件。"), "SUSPECT_HIT"));
+        m.put("5.3", fx(t("投标人可独立投标或自愿组成联合体。"), t("外地企业须联合本地企业方可投标。"),
+                t("不得要求外地企业须联合本地企业。"), "SUSPECT_HIT"));
+        m.put("5.4", fx(t("投标人须具备法定执业资格。"), t("投标人须为行业协会会员。"),
+                t("不得要求投标人须为行业协会会员。"), "SUSPECT_HIT"));
+        m.put("5.5", fx(t("业绩评分按项目规模与完成质量计分。"), t("本地业绩加分2分。"),
+                t("不得设置本地业绩加分。"), "SUSPECT_HIT"));
+        m.put("5.6", fx(t("评分不区分所有制与注册地。"), t("国有企业加分2分。"),
+                t("不得设置国有企业加分。"), "SUSPECT_HIT"));
+        m.put("5.7", fx(t("报名后即可获取招标文件。"), t("投标前须备案，备案后方可参加投标。"),
+                t("不得要求投标前须备案。"), "SUSPECT_HIT"));
+        m.put("5.8", fx(t("保函可由任意合法金融机构开具。"), t("投标人须缴纳诚信保证金。"),
+                t("不得要求缴纳诚信保证金。"), "SUSPECT_HIT"));
+        m.put("5.9", fx(t("各投标人费用标准一致。"), t("本地企业免缴投标保证金。"),
+                t("不得设置本地企业免缴保证金。"), "SUSPECT_HIT"));
+        m.put("5.10", fx(t("招标文件可在线下载获取。"), t("法定代表人须到场领取招标文件。"),
+                t("不得要求法定代表人须到场领取招标文件。"), "SUSPECT_HIT"));
+        m.put("5.11", fx(t("中标人由评标委员会评审推荐确定。"), t("以抽签确定中标人。"),
+                t("入围投标人不超过5家。"), "SUSPECT_HIT"));
 
         // numeric
         m.put("1.1.2", fx(

@@ -7,7 +7,7 @@ TENANT = 'tenant_001'  # 与登录租户一致（CHAR(26) 自动补空格，勿�
 LEVEL = {'致命':'fatal','严重':'serious','一般':'general','建议':'advice'}
 KIND = {'法规红线':'legal','经验预警':'experience','无':'legal'}
 def esc(s): return "'" + str(s or '').replace('\\','\\\\').replace("'","\\'") + "'"
-lines = ["-- 招标侧规则种子：113条标注导入（幂等，可重跑）", "SET NAMES utf8mb4;"]
+lines = [f"-- 招标侧规则种子：{len(rows)}条标注导入（幂等，可重跑）", "SET NAMES utf8mb4;"]
 for r in rows:
     rid = r['编号']
     lines.append(

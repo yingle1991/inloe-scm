@@ -13,8 +13,13 @@ import java.util.Set;
 /**
  * A 类规则目录（W2）：按标注表 issuer-rule-annotation.csv 把独立可判定的 A 类规则
  * 编码为判定点（编号/等级/阈值类型/参数与标注表一致）。
- * 覆盖 54 条独立规则、61 个判定点（keyword7/numeric9/date_interval9/score_arith5/
+ * 覆盖 65 条独立规则、73 个判定点（keyword18/numeric9/date_interval9/score_arith5/
  * cross_field2/completeness22，按规则计；个别规则多判定点）。
+ * 其中 5.x 公平竞争审查 11 条 A 类（5.1–5.11，keyword，5.11 双判定点）依据
+ * 《公平竞争审查条例》（国务院令第 783 号）第八至十一条与《招标投标领域公平
+ * 竞争审查规则》（八部门令第 16 号）第五至十一条；5.12 信用评价歧视为 B 类，
+ * 只在标注表/种子登记待语义判定，不在本目录编码。法规原文以政策措施为审查
+ * 对象，企业招标文件参照适用（招投标规则第二十条），定性口径待法务确认。
  * 未覆盖 13 条见 {@link #uncoveredA()}：去重映射与互补复核不双报 11 条、
  * 需外部审批记录 1 条、视项目只提示 1 条。
  * 字段契约见 {@link FieldNames}；字段未抽取时判定点记 UNJUDGED，不硬判。
@@ -249,7 +254,7 @@ public final class RuleCatalog {
     }
 
     private static final List<RuleCheckpoint> ALL = List.of(
-            // ---------- keyword（7 条） ----------
+            // ---------- keyword（18 条：原 7 条 + 公平竞争 5.1–5.11） ----------
             kw("1.1.1", "所有制歧视", FATAL,
                     List.of("须为国有企业", "仅限国有企业", "限国有企业参加", "国有企业优先",
                             "国有控股企业优先", "民营企业不得参加", "私营企业不得", "外资企业不得参加"),
@@ -278,6 +283,63 @@ public final class RuleCatalog {
                     List.of("仅接受现金", "仅以现金形式", "不得以保函形式", "不接受保函",
                             "不接受保证保险", "仅接受银行转账", "只接受银行转账"),
                     p()),
+            // 公平竞争审查 5.x（依据见类注释；与 1.1.1/1.1.4/1.1.6/1.2.1/1.6.2 去重分工见标注表备注）
+            kw("5.1", "限定特定经营者/预选库名录", FATAL,
+                    List.of("只能由指定供应商", "指定供应商参加投标", "须从预选库中选择",
+                            "预选库内选择", "备选名录内选择", "限于备选名录",
+                            "本地区创新产品名单", "优先采购产品名单"),
+                    p()),
+            kw("5.2", "地域准入限制(注册地/所在地)", FATAL,
+                    List.of("仅限本市企业", "仅限本地企业", "限本省企业参加",
+                            "外地企业不得参加", "非本地企业不得", "注册地须在本市",
+                            "注册地须在本地", "须为本地注册企业", "本地注册企业方可"),
+                    p()),
+            kw("5.3", "强制与本地经营者组成联合体", FATAL,
+                    List.of("须与本地企业组成联合体", "与本地区经营主体组成联合体",
+                            "须与本市企业联合投标", "外地企业须联合本地企业",
+                            "必须与本地企业联合"),
+                    p()),
+            kw("5.4", "特定证书/行业组织成员身份准入", SERIOUS,
+                    List.of("协会会员单位方可", "须为行业协会会员", "特定行业组织成员",
+                            "本地区颁发的培训合格证", "本行业组织颁发"),
+                    p("forceSuspect", true)),
+            kw("5.5", "歧视性评分(业绩区域/产品产地)", FATAL,
+                    List.of("本地业绩加分", "业绩在本地的加分", "本地产品加分",
+                            "本地产地加分", "产地为本地的加分", "本省产品加分",
+                            "外地业绩不计分", "外地产品扣分"),
+                    p()),
+            kw("5.6", "歧视性评分(所有制/规模/注册地)", FATAL,
+                    List.of("国有企业加分", "民营企业扣分", "本地注册加分",
+                            "注册地在本地加分", "所有制形式加分", "注册资金较高者加分",
+                            "市场占有率较高者加分", "联合体成员为本地企业加分"),
+                    p()),
+            kw("5.7", "负面清单外审批/备案准入", SERIOUS,
+                    List.of("投标前须备案", "备案后方可参加投标", "须取得备案证明方可",
+                            "入围备案后方可", "经审批后方可参加投标",
+                            "须取得行政许可后方可参加"),
+                    p("forceSuspect", true)),
+            kw("5.8", "保证金歧视(额外种类/指定保函机构)", SERIOUS,
+                    List.of("指定银行开具保函", "指定机构开具保函", "特定机构开具保函",
+                            "缴纳诚信保证金", "缴纳廉政保证金", "缴纳投标诚信金"),
+                    p()),
+            kw("5.9", "差别化收费/优惠(本地减免外地加收)", SERIOUS,
+                    List.of("本地企业免缴", "本地企业减免", "本地供应商减免",
+                            "外地企业加倍缴纳", "外地企业加收", "外地供应商加收",
+                            "本地企业优惠价"),
+                    p()),
+            kw("5.10", "文件获取渠道与特定人员到场限制", SERIOUS,
+                    List.of("法定代表人须到场领取", "法定代表人亲自到场报名",
+                            "项目负责人须到场领取招标文件", "技术负责人须到场获取",
+                            "仅限现场报名", "不提供电子招标文件",
+                            "投标环节须提供原件"),
+                    p("forceSuspect", true)),
+            kw("5.11", "抽签摇号定标/限定投标人数量（抽签摇号）", FATAL,
+                    List.of("抽签确定中标", "摇号确定中标", "抓阄确定",
+                            "抽签确定合格投标人", "摇号确定合格投标人"),
+                    p()),
+            kwCp("5.11#2", "5.11", "抽签摇号定标/限定投标人数量（数量上限）", FATAL,
+                    List.of("限定投标人数量", "投标人数量不得超过", "入围投标人不超过"),
+                    p("forceSuspect", true)),
 
             // ---------- numeric（9 条，15 个判定点） ----------
             num("1.1.2#1", "1.1.2", "资本/营收门槛与规模不匹配（注册资本）", FATAL, ThresholdKind.EXPERIENCE,
@@ -520,10 +582,16 @@ public final class RuleCatalog {
 
     private static RuleCheckpoint kw(String ruleId, String name, String risk,
             List<String> words, Map<String, Object> extra) {
+        return kwCp(ruleId + "#1", ruleId, name, risk, words, extra);
+    }
+
+    /** 多判定点 keyword（如 5.11 抽签硬判 + 数量上限降疑似分开编码）。 */
+    private static RuleCheckpoint kwCp(String checkpointId, String ruleId, String name, String risk,
+            List<String> words, Map<String, Object> extra) {
         Map<String, Object> params = new LinkedHashMap<>(extra);
         params.put("words", words);
         params.putIfAbsent("textField", FieldNames.DOCUMENT_TEXT);
-        return new RuleCheckpoint(ruleId + "#1", ruleId, name, risk,
+        return new RuleCheckpoint(checkpointId, ruleId, name, risk,
                 ExecutorType.KEYWORD, ThresholdKind.LEGAL, Map.copyOf(params));
     }
 

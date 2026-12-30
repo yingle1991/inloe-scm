@@ -399,7 +399,8 @@ public class IssuerReviewService {
             resultsByRule.computeIfAbsent(r.ruleId(), k -> new ArrayList<>()).add(r);
         }
 
-        persistFacts(user, runId, facts);
+        DocumentLocator locator = DocumentLocator.of(documentText);
+        persistFacts(user, runId, facts, locator);
         Map<String, String> prevFindingByFingerprint = prevFingerprints(user, reviewId, roundNo);
         int findingTotal = 0;
         for (Map<String, Object> rule : rules) {
@@ -426,7 +427,7 @@ public class IssuerReviewService {
                 if (r.outcome() == CheckResult.Outcome.HIT) {
                     insertFinding(user, review, runId, releaseId, documentId, rule,
                             catalogByCheckpoint.get(r.checkpointId()), r, prevFindingByFingerprint,
-                            documentType);
+                            documentType, locator);
                     hits = 1;
                     findingTotal++;
                 }
@@ -717,6 +718,11 @@ public class IssuerReviewService {
 
     // ------------------------------------------------------------------ 报告导出
 
+    /**
+     * 可打印 HTML 报告（A4 白底、打印样式）：审查概要/覆盖范围声明/命中明细（带条款
+     * 定位与确认状态）/规则版本/辅助审查声明。存量命中 locator 为空时按证据现算回填
+     * 展示（不回写库，落库回填在 startRun）。浏览器打开后可直接打印/另存 PDF。
+     */
     public String reportHtml(PilotUserPrincipal user, String reviewId) {
         IssuerSupport.requireWorkbench(user);
         Map<String, Object> review = reviewRow(user, reviewId);
@@ -724,89 +730,320 @@ public class IssuerReviewService {
         List<Map<String, Object>> findings = run == null ? List.of()
                 : findingsOfRun(user, reviewId, IssuerSupport.str(run.get("run_id")));
         CoverageView coverage = run == null ? null : coverageOf(user, run);
+        DocumentLocator locator = locatorForRun(user, run);
+        DocumentType reportType = documentTypeOf(review);
+        String generatedAt = java.time.LocalDateTime.now(IssuerSupport.ZONE)
+                .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
+
+        Map<String, Integer> byDisposition = new LinkedHashMap<>();
+        Map<String, Integer> byConfirm = new LinkedHashMap<>();
+        int unclosed = 0;
+        for (Map<String, Object> f : findings) {
+            byDisposition.merge(IssuerSupport.str(f.get("disposition")), 1, Integer::sum);
+            byConfirm.merge(confirmLabel(IssuerSupport.str(f.get("confirm_action"))), 1, Integer::sum);
+            if (!isClosed(f)) {
+                unclosed++;
+            }
+        }
+
         StringBuilder sb = new StringBuilder();
         sb.append("<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">")
-                .append("<title>采购文件发布前审查报告</title>")
-                .append("<style>body{font-family:sans-serif;margin:32px;color:#222}")
-                .append("table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:6px;font-size:13px}")
-                .append(".blocker{color:#b00020;font-weight:bold}.must_fix{color:#e65100}")
-                .append("@media print{body{margin:12px}}</style></head><body>");
+                .append("<title>采购文件发布前审查报告</title><style>")
+                .append("@page{size:A4;margin:18mm 15mm}")
+                .append("body{background:#fff;color:#1a1a1a;font-family:\"PingFang SC\",\"Microsoft YaHei\",sans-serif;")
+                .append("margin:32px auto;max-width:1024px;padding:0 24px;font-size:14px;line-height:1.6}")
+                .append("h1{text-align:center;font-size:22px;margin:0 0 8px}")
+                .append("h2{font-size:16px;border-bottom:2px solid #333;padding-bottom:4px;margin:28px 0 12px}")
+                .append(".sub{text-align:center;color:#555;margin:0 0 16px}")
+                .append(".disclaimer{border:1px solid #b00020;background:#fff8f8;padding:10px 14px;margin:16px 0}")
+                .append("table{border-collapse:collapse;width:100%}")
+                .append("td,th{border:1px solid #bbb;padding:6px 8px;font-size:12.5px;vertical-align:top;text-align:left}")
+                .append("th{background:#f2f2f2}")
+                .append(".meta td:first-child{width:140px;background:#f7f7f7;font-weight:bold}")
+                .append(".blocker{color:#b00020;font-weight:bold}.must_fix{color:#e65100;font-weight:bold}")
+                .append(".fix_advice{color:#8d6e00}.optimize{color:#555}")
+                .append(".locator{color:#1a4d8f}.evidence{color:#333;white-space:pre-wrap;word-break:break-all}")
+                .append(".toolbar{text-align:right;margin-bottom:12px}")
+                .append(".toolbar button{padding:6px 18px;font-size:14px;cursor:pointer}")
+                .append(".foot{margin-top:24px;color:#555;font-size:12.5px}")
+                .append("@media print{body{margin:0;max-width:none;padding:0}.toolbar{display:none}")
+                .append("thead{display:table-header-group}tr{page-break-inside:avoid}h2{page-break-after:avoid}}")
+                .append("</style></head><body>");
+        sb.append("<div class=\"toolbar\"><button onclick=\"window.print()\">打印 / 另存 PDF</button></div>");
         sb.append("<h1>采购文件发布前审查报告</h1>");
-        sb.append("<p>").append(esc(DISCLAIMER)).append("</p>");
-        DocumentType reportType = documentTypeOf(review);
-        sb.append("<p>审查任务：").append(esc(IssuerSupport.str(review.get("title"))))
-                .append("｜文件类型：").append(esc(reportType.label()))
-                .append("（").append(esc(reportType.name())).append("）")
-                .append("｜采购方式：").append(esc(IssuerSupport.str(review.get("purchase_method"))))
-                .append("｜品类：").append(esc(IssuerSupport.str(review.get("category"))))
-                .append("｜总体结论（提示）：").append(esc(IssuerSupport.str(review.get("overall_conclusion"))))
-                .append("</p>");
+        sb.append("<p class=\"sub\">").append(esc(IssuerSupport.str(review.get("title"))))
+                .append("｜生成时间 ").append(generatedAt).append("（Asia/Shanghai）</p>");
+        sb.append("<div class=\"disclaimer\"><b>声明：</b>").append(esc(DISCLAIMER))
+                .append("本报告覆盖范围见下文「覆盖范围声明」，未覆盖/未判定部分已明示，")
+                .append("不因报告未提及而视为无风险。</div>");
+
+        // 一、审查概要
+        sb.append("<h2>一、审查概要</h2><table class=\"meta\">");
+        metaRow(sb, "审查任务", IssuerSupport.str(review.get("title")));
+        metaRow(sb, "文件类型", reportType.label() + "（" + reportType.name() + "）");
+        metaRow(sb, "采购方式 / 品类", joinSlash(IssuerSupport.str(review.get("purchase_method")),
+                IssuerSupport.str(review.get("category"))));
+        metaRow(sb, "总体结论（提示）", IssuerSupport.str(review.get("overall_conclusion")));
         if (run != null) {
-            sb.append("<p>审查轮次：第 ").append(IssuerSupport.intVal(run.get("round_no"), 0))
-                    .append(" 轮｜规则库版本：").append(esc(IssuerSupport.str(run.get("rule_release_id"))))
-                    .append("｜文件哈希：").append(esc(IssuerSupport.str(run.get("content_hash"))))
-                    .append("</p>");
+            metaRow(sb, "审查轮次", "第 " + IssuerSupport.intVal(run.get("round_no"), 0) + " 轮");
+            metaRow(sb, "规则库版本", releaseLabel(user, run, review));
+            metaRow(sb, "文件哈希（SHA-256）", IssuerSupport.str(run.get("content_hash")));
+        } else {
+            metaRow(sb, "审查轮次", "尚未发起审查");
+            metaRow(sb, "规则库版本", releaseLabel(user, null, review));
         }
+        metaRow(sb, "命中总数", findings.size() + " 条（未闭环 " + unclosed + " 条）");
+        metaRow(sb, "处置档分布", dispositionSummary(byDisposition));
+        metaRow(sb, "确认状态分布", mapSummary(byConfirm));
+        sb.append("</table>");
+
+        // 二、覆盖范围声明
+        sb.append("<h2>二、覆盖范围声明</h2>");
         if (coverage != null) {
-            sb.append("<p>覆盖范围声明：规则共 ").append(coverage.totalRules())
+            sb.append("<p>本轮按规则库版本 ").append(esc(releaseLabel(user, run, review)))
+                    .append(" 审查：规则共 ").append(coverage.totalRules())
                     .append(" 条，启用 ").append(coverage.enabledRules())
                     .append(" 条，停用 ").append(coverage.disabledRules())
-                    .append(" 条；结果分布 ").append(esc(String.valueOf(coverage.byOutcome())))
-                    .append("。B 类语义/C 类外部数据未覆盖部分已在逐条结果中明示未判定。</p>");
+                    .append(" 条。判定类型分布：").append(esc(judgeTypeSummary(coverage.byJudgeType())))
+                    .append("；逐条结果分布：").append(esc(outcomeSummary(coverage.byOutcome())))
+                    .append("。</p>");
+            sb.append("<p>B 类语义识别、C 类外部数据核验未覆盖或数据不足的部分，已在逐条结果中")
+                    .append("明示「未判定」并给出原因，不沉默、不猜测；未判定不等于无风险，")
+                    .append("发布前须由审查人结合原文人工复核。</p>");
+            if (coverage.unjudgedReasons() != null && !coverage.unjudgedReasons().isEmpty()) {
+                sb.append("<p>未判定原因（去重）：")
+                        .append(esc(String.join("；", coverage.unjudgedReasons()))).append("</p>");
+            }
             if (coverage.notices() != null) {
                 for (String notice : coverage.notices()) {
                     sb.append("<p>").append(esc(notice)).append("</p>");
                 }
             }
+        } else {
+            sb.append("<p>尚未发起审查，无覆盖范围可声明；本报告不构成任何审查结论。</p>");
         }
-        sb.append("<table><tr><th>规则</th><th>处置/等级</th><th>定位</th><th>证据摘录</th>")
-                .append("<th>实测/阈值</th><th>依据</th><th>整改建议</th><th>确认/整改</th></tr>");
-        for (Map<String, Object> f : findings) {
-            sb.append("<tr><td>").append(esc(IssuerSupport.str(f.get("rule_id")))).append(" ")
-                    .append(esc(IssuerSupport.str(f.get("rule_name_snapshot")))).append("</td>")
-                    .append("<td class=\"").append(esc(IssuerSupport.str(f.get("disposition")))).append("\">")
-                    .append(esc(dispositionLabel(IssuerSupport.str(f.get("disposition")))))
-                    .append(" / ").append(esc(riskLabel(IssuerSupport.str(f.get("risk_level")))))
-                    .append("experience".equals(IssuerSupport.str(f.get("threshold_kind")))
-                            ? "（预警阈值，可配置）" : "（法规红线）")
-                    .append("</td><td>").append(esc(IssuerSupport.str(f.get("locator"))))
-                    .append("</td><td>").append(esc(IssuerSupport.str(f.get("evidence_quote"))))
-                    .append("</td><td>").append(esc(IssuerSupport.str(f.get("measured_value"))))
-                    .append(" / ").append(esc(IssuerSupport.str(f.get("threshold_value"))))
-                    .append("</td><td>").append(esc(IssuerSupport.str(f.get("basis_snapshot"))))
-                    .append("</td><td>").append(esc(IssuerSupport.str(f.get("suggestion"))))
-                    .append("</td><td>").append(esc(IssuerSupport.str(f.get("confirm_action"))))
-                    .append(" / ").append(esc(IssuerSupport.str(f.get("rectify_status"))))
-                    .append("</td></tr>");
+
+        // 三、命中明细
+        sb.append("<h2>三、命中明细（").append(findings.size()).append(" 条）</h2>");
+        if (findings.isEmpty()) {
+            sb.append("<p>本轮无命中。无命中仅表示已覆盖规则未检出问题，")
+                    .append("未覆盖/未判定部分见覆盖范围声明。</p>");
+        } else {
+            sb.append("<table><thead><tr><th>#</th><th>规则</th><th>处置 / 等级</th>")
+                    .append("<th>条款定位</th><th>证据摘录</th><th>实测 / 阈值</th>")
+                    .append("<th>依据</th><th>整改建议</th><th>确认 / 整改 / 复审</th></tr></thead><tbody>");
+            int seq = 0;
+            for (Map<String, Object> f : findings) {
+                seq++;
+                sb.append("<tr><td>").append(seq).append("</td><td>")
+                        .append(esc(IssuerSupport.str(f.get("rule_id")))).append(" ")
+                        .append(esc(IssuerSupport.str(f.get("rule_name_snapshot"))))
+                        .append("<br>").append(esc(judgeTypeLabel(IssuerSupport.str(f.get("judge_type")))))
+                        .append(" · ").append(esc(certaintyLabel(IssuerSupport.str(f.get("certainty")))))
+                        .append("</td><td class=\"").append(esc(IssuerSupport.str(f.get("disposition"))))
+                        .append("\">")
+                        .append(esc(dispositionLabel(IssuerSupport.str(f.get("disposition")))))
+                        .append("<br>").append(esc(riskLabel(IssuerSupport.str(f.get("risk_level")))))
+                        .append("experience".equals(IssuerSupport.str(f.get("threshold_kind")))
+                                ? "（预警阈值，可配置）" : "（法规红线）")
+                        .append("</td><td class=\"locator\">")
+                        .append(esc(findingLocator(f, locator)))
+                        .append("</td><td class=\"evidence\">")
+                        .append(esc(IssuerSupport.str(f.get("evidence_quote"))))
+                        .append("</td><td>").append(esc(IssuerSupport.str(f.get("measured_value"))))
+                        .append(" / ").append(esc(IssuerSupport.str(f.get("threshold_value"))))
+                        .append("</td><td>").append(esc(IssuerSupport.str(f.get("basis_snapshot"))))
+                        .append("</td><td>").append(esc(IssuerSupport.str(f.get("suggestion"))))
+                        .append("</td><td>")
+                        .append(esc(confirmLabel(IssuerSupport.str(f.get("confirm_action")))))
+                        .append(confirmBySuffix(f))
+                        .append("<br>整改：").append(esc(rectifyLabel(IssuerSupport.str(f.get("rectify_status")))))
+                        .append("<br>复审：").append(esc(recheckLabel(IssuerSupport.str(f.get("recheck_result")))))
+                        .append("</td></tr>");
+            }
+            sb.append("</tbody></table>");
         }
-        sb.append("</table><p>命中 ").append(findings.size())
-                .append(" 条；驳回项保留展示不消失，轨迹以确认流水为准。</p></body></html>");
+        sb.append("<p class=\"foot\">驳回/说明保留项保留展示不消失，轨迹以确认流水为准；")
+                .append("条款定位为证据摘录在原文中的逐字定位（完整性缺失类标「全文未检出」，")
+                .append("汇总/改写证据标「原文未定位」），定位偏移以解析文本为准，")
+                .append("与原件版式页码可能不一致，复核时以章节标题为准。</p>");
+        sb.append("<p class=\"foot\">").append(esc(DISCLAIMER))
+                .append("导出动作经「登记导出」留痕（issuer_report_export：用途/格式/文件哈希/导出人）。</p>");
+        sb.append("</body></html>");
         return sb.toString();
     }
 
+    /**
+     * 整改闭环台账 CSV（UTF-8 BOM，Excel 直开）：命中、定位、确认人、整改状态、
+     * 复审结果一表闭环；中文表头与中文状态标签，末尾附声明行。
+     */
     public String reportCsv(PilotUserPrincipal user, String reviewId) {
         IssuerSupport.requireWorkbench(user);
-        reviewRow(user, reviewId);
+        Map<String, Object> review = reviewRow(user, reviewId);
         Map<String, Object> run = latestRun(user, reviewId);
         List<Map<String, Object>> findings = run == null ? List.of()
                 : findingsOfRun(user, reviewId, IssuerSupport.str(run.get("run_id")));
+        DocumentLocator locator = locatorForRun(user, run);
+        String release = releaseLabel(user, run, review);
+        String round = run == null ? "" : "第" + IssuerSupport.intVal(run.get("round_no"), 0) + "轮";
         StringBuilder sb = new StringBuilder();
-        sb.append("﻿rule_id,rule_name,risk_level,disposition,judge_type,certainty,threshold_kind,"
-                + "locator,evidence_quote,measured_value,threshold_value,basis,suggestion,"
-                + "confirm_action,confirm_by,confirm_reason,rectify_status,recheck_result\n");
+        sb.append("\uFEFF序号,审查任务,审查轮次,规则库版本,规则编号,判定点,规则名称,处置档,风险等级,"
+                + "判定类型,确定性,阈值属性,条款定位,证据摘录,实测值,阈值,依据,整改建议,"
+                + "确认状态,确认人,确认时间,确认理由,整改状态,整改人,整改时间,复审结果\n");
+        int seq = 0;
         for (Map<String, Object> f : findings) {
-            sb.append(csv(f.get("rule_id"))).append(',').append(csv(f.get("rule_name_snapshot"))).append(',')
-                    .append(csv(f.get("risk_level"))).append(',').append(csv(f.get("disposition"))).append(',')
-                    .append(csv(f.get("judge_type"))).append(',').append(csv(f.get("certainty"))).append(',')
-                    .append(csv(f.get("threshold_kind"))).append(',').append(csv(f.get("locator"))).append(',')
-                    .append(csv(f.get("evidence_quote"))).append(',').append(csv(f.get("measured_value"))).append(',')
-                    .append(csv(f.get("threshold_value"))).append(',').append(csv(f.get("basis_snapshot"))).append(',')
-                    .append(csv(f.get("suggestion"))).append(',').append(csv(f.get("confirm_action"))).append(',')
-                    .append(csv(f.get("confirm_by"))).append(',').append(csv(f.get("confirm_reason"))).append(',')
-                    .append(csv(f.get("rectify_status"))).append(',').append(csv(f.get("recheck_result")))
+            seq++;
+            sb.append(csv(seq)).append(',').append(csv(review.get("title"))).append(',')
+                    .append(csv(round)).append(',').append(csv(release)).append(',')
+                    .append(csv(f.get("rule_id"))).append(',').append(csv(f.get("checkpoint_id"))).append(',')
+                    .append(csv(f.get("rule_name_snapshot"))).append(',')
+                    .append(csv(dispositionLabel(IssuerSupport.str(f.get("disposition"))))).append(',')
+                    .append(csv(riskLabel(IssuerSupport.str(f.get("risk_level"))))).append(',')
+                    .append(csv(judgeTypeLabel(IssuerSupport.str(f.get("judge_type"))))).append(',')
+                    .append(csv(certaintyLabel(IssuerSupport.str(f.get("certainty"))))).append(',')
+                    .append(csv("experience".equals(IssuerSupport.str(f.get("threshold_kind")))
+                            ? "经验预警（可配置）" : "法规红线")).append(',')
+                    .append(csv(findingLocator(f, locator))).append(',')
+                    .append(csv(f.get("evidence_quote"))).append(',')
+                    .append(csv(f.get("measured_value"))).append(',')
+                    .append(csv(f.get("threshold_value"))).append(',')
+                    .append(csv(f.get("basis_snapshot"))).append(',')
+                    .append(csv(f.get("suggestion"))).append(',')
+                    .append(csv(confirmLabel(IssuerSupport.str(f.get("confirm_action"))))).append(',')
+                    .append(csv(f.get("confirm_by"))).append(',')
+                    .append(csv(formatTime(f.get("confirm_at")))).append(',')
+                    .append(csv(f.get("confirm_reason"))).append(',')
+                    .append(csv(rectifyLabel(IssuerSupport.str(f.get("rectify_status"))))).append(',')
+                    .append(csv(f.get("rectify_by"))).append(',')
+                    .append(csv(formatTime(f.get("rectify_at")))).append(',')
+                    .append(csv(recheckLabel(IssuerSupport.str(f.get("recheck_result")))))
                     .append('\n');
         }
+        sb.append("# 声明：").append(DISCLAIMER)
+                .append("覆盖范围见 HTML 报告「覆盖范围声明」；未判定不等于无风险。\n");
+        sb.append("# 条款定位为证据摘录在原文中的逐字定位，完整性缺失类标「全文未检出」。\n");
         return sb.toString();
+    }
+
+    private static void metaRow(StringBuilder sb, String label, String value) {
+        sb.append("<tr><td>").append(esc(label)).append("</td><td>")
+                .append(esc(value == null || value.isBlank() ? "—" : value)).append("</td></tr>");
+    }
+
+    private static String joinSlash(String a, String b) {
+        if (a == null || a.isBlank()) {
+            return b;
+        }
+        return b == null || b.isBlank() ? a : a + " / " + b;
+    }
+
+    private static String mapSummary(Map<String, Integer> counts) {
+        if (counts.isEmpty()) {
+            return "—";
+        }
+        List<String> parts = new ArrayList<>();
+        counts.forEach((k, v) -> parts.add(k + " " + v + " 条"));
+        return String.join("，", parts);
+    }
+
+    private static String dispositionSummary(Map<String, Integer> byDisposition) {
+        Map<String, Integer> labeled = new LinkedHashMap<>();
+        for (String code : List.of("blocker", "must_fix", "fix_advice", "optimize")) {
+            if (byDisposition.containsKey(code)) {
+                labeled.put(dispositionLabel(code), byDisposition.get(code));
+            }
+        }
+        byDisposition.forEach((k, v) -> labeled.putIfAbsent(String.valueOf(k), v));
+        return mapSummary(labeled);
+    }
+
+    private static String outcomeSummary(Map<String, Integer> byOutcome) {
+        if (byOutcome == null || byOutcome.isEmpty()) {
+            return "—";
+        }
+        Map<String, Integer> labeled = new LinkedHashMap<>();
+        byOutcome.forEach((k, v) -> labeled.put(switch (k == null ? "" : k) {
+            case "hit" -> "命中";
+            case "pass" -> "已查无命中";
+            case "na" -> "不适用";
+            case "unjudged" -> "未判定";
+            case "skipped" -> "停用跳过";
+            default -> String.valueOf(k);
+        }, v));
+        return mapSummary(labeled);
+    }
+
+    private static String judgeTypeSummary(Map<String, Integer> byJudgeType) {
+        if (byJudgeType == null || byJudgeType.isEmpty()) {
+            return "—";
+        }
+        Map<String, Integer> labeled = new LinkedHashMap<>();
+        byJudgeType.forEach((k, v) -> labeled.put(judgeTypeLabel(k), v));
+        return mapSummary(labeled);
+    }
+
+    private static String judgeTypeLabel(String judgeType) {
+        return switch (judgeType == null ? "" : judgeType) {
+            case "A" -> "A 类硬规则";
+            case "B" -> "B 类语义识别";
+            case "C" -> "C 类外部数据";
+            default -> judgeType == null ? "—" : judgeType;
+        };
+    }
+
+    private static String certaintyLabel(String certainty) {
+        return switch (certainty == null ? "" : certainty) {
+            case "hard" -> "确定";
+            case "suspect" -> "疑似待确认";
+            case "warning" -> "预警提示";
+            default -> certainty == null ? "—" : certainty;
+        };
+    }
+
+    private static String confirmLabel(String action) {
+        return switch (action == null ? "" : action) {
+            case "accept" -> "已采纳";
+            case "reject" -> "已驳回";
+            case "keep" -> "说明保留";
+            default -> "待确认";
+        };
+    }
+
+    private static String confirmBySuffix(Map<String, Object> f) {
+        String by = IssuerSupport.str(f.get("confirm_by"));
+        if (by == null || by.isBlank()) {
+            return "";
+        }
+        String at = formatTime(f.get("confirm_at"));
+        return esc("（" + by + (at.isBlank() ? "" : "，" + at) + "）");
+    }
+
+    private static String rectifyLabel(String status) {
+        return switch (status == null ? "" : status) {
+            case "pending" -> "待整改";
+            case "partial" -> "部分整改";
+            case "done" -> "已整改";
+            case "kept" -> "说明保留（不整改）";
+            default -> status == null ? "待整改" : status;
+        };
+    }
+
+    private static String recheckLabel(String result) {
+        return switch (result == null ? "" : result) {
+            case "passed" -> "复审通过";
+            case "still_hit" -> "复审仍命中";
+            case "pending_manual" -> "疑似已整改，待人工确认";
+            default -> "未复审";
+        };
+    }
+
+    private static String formatTime(Object value) {
+        java.time.Instant instant = IssuerSupport.toInstant(value);
+        if (instant == null) {
+            return "";
+        }
+        return java.time.LocalDateTime.ofInstant(instant, IssuerSupport.ZONE)
+                .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
     }
 
     /** 登记导出：写 issuer_report_export（用途/格式/文件哈希），导出动作本身留痕。 */
@@ -815,6 +1052,11 @@ public class IssuerReviewService {
         IssuerSupport.requireWorkbench(user);
         reviewRow(user, reviewId);
         Map<String, Object> run = latestRun(user, reviewId);
+        if ("pdf".equals(request.format())) {
+            // 不拿 HTML 内容冒充 PDF 登记哈希：PDF 走 HTML 报告打印另存
+            throw IssuerApiException.validation(
+                    "PDF 文件导出未上线，请打开 HTML 报告打印另存 PDF，或导出 CSV 整改台账");
+        }
         String content = "csv".equals(request.format())
                 ? reportCsv(user, reviewId) : reportHtml(user, reviewId);
         String exportId = IssuerSupport.newId();
@@ -916,7 +1158,8 @@ public class IssuerReviewService {
 
     // ------------------------------------------------------------------ 落库内部
 
-    private void persistFacts(PilotUserPrincipal user, String runId, DocumentFacts facts) {
+    private void persistFacts(PilotUserPrincipal user, String runId, DocumentFacts facts,
+            DocumentLocator locator) {
         for (FactValue fact : facts.all().values()) {
             if ("document_text".equals(fact.fieldName())) {
                 continue; // 原文在 bid_block，事实表只存结构化字段
@@ -929,7 +1172,7 @@ public class IssuerReviewService {
                     ON DUPLICATE KEY UPDATE value_text = VALUES(value_text), value_num = VALUES(value_num),
                       value_date = VALUES(value_date), unit = VALUES(unit),
                       confidence = VALUES(confidence), source_kind = VALUES(source_kind),
-                      evidence_quote = VALUES(evidence_quote)
+                      locator = VALUES(locator), evidence_quote = VALUES(evidence_quote)
                     """,
                     IssuerSupport.newId(), user.tenantId(), runId,
                     IssuerSupport.trunc(fact.fieldName(), 64),
@@ -937,7 +1180,8 @@ public class IssuerReviewService {
                     fact.valueDate() == null ? null : Timestamp.valueOf(fact.valueDate().atStartOfDay()),
                     IssuerSupport.trunc(fact.unit(), 32),
                     BigDecimal.valueOf(fact.confidence()),
-                    IssuerSupport.trunc(fact.sourceKind(), 16), null,
+                    IssuerSupport.trunc(fact.sourceKind(), 16),
+                    IssuerSupport.trunc(locator.locateOrNull(fact.evidenceQuote()), 512),
                     IssuerSupport.trunc(fact.evidenceQuote(), 2000));
         }
     }
@@ -957,7 +1201,7 @@ public class IssuerReviewService {
     private void insertFinding(PilotUserPrincipal user, Map<String, Object> review, String runId,
             String releaseId, String documentId, Map<String, Object> rule, RuleCheckpoint cp,
             CheckResult result, Map<String, String> prevFindingByFingerprint,
-            DocumentType documentType) {
+            DocumentType documentType, DocumentLocator locator) {
         String riskLevel = normalizeRisk(IssuerSupport.str(rule.get("risk_level")));
         // 提示级封顶：2.10 会签改轨迹核对口径；非完整文件完整性命中降提示，
         // 不以规则库原致命/严重等级驱动总体结论（规则库等级本身不动）。
@@ -978,6 +1222,9 @@ public class IssuerReviewService {
         String dispositionCode = disposition.name().toLowerCase();
         String fingerprint = fingerprint(result);
         String basis = basisSnapshot(rule);
+        // 条款定位回填：完整性缺失类标全文未检出，其余按证据摘录在原文逐字定位
+        String locatorText = locator.locate(result.evidenceQuote(),
+                cp != null && cp.executorType() == RuleCheckpoint.ExecutorType.COMPLETENESS);
         jdbc.update("""
                 INSERT INTO bid_finding
                   (finding_id, tenant_id, project_id, document_id, check_code, verdict, severity,
@@ -1005,7 +1252,7 @@ public class IssuerReviewService {
                 IssuerSupport.trunc(basis, 4000),
                 IssuerSupport.trunc(result.thresholdValue(), 1000),
                 riskLevel, dispositionCode, IssuerSupport.str(rule.get("judge_type")), certainty,
-                thresholdKind, null,
+                thresholdKind, IssuerSupport.trunc(locatorText, 512),
                 IssuerSupport.trunc(result.evidenceQuote(), 2000),
                 IssuerSupport.trunc(result.measuredValue(), 255),
                 IssuerSupport.trunc(result.thresholdValue(), 255),
@@ -1346,6 +1593,339 @@ public class IssuerReviewService {
                 IssuerSupport.str(f.get("rectify_status")),
                 IssuerSupport.str(f.get("recheck_result")),
                 IssuerSupport.toInstant(f.get("created_at")));
+    }
+
+    // ------------------------------------------------------------------ 条款定位
+
+    /**
+     * 条款定位器（落库与报告生成共用）：按 evidenceQuote 在原文中逐字定位，
+     * 输出「最近章节/条标题｜原文第 N 字·第 M 行」。
+     *
+     * <p>口径：证据先整段、再拆段（复合证据以 ； 拼接）、去标签前缀/引号/推断注记后
+     * 逐个候选匹配；匹配走去空白归一（摘录的空白折叠与原文换行差异不影响定位），
+     * 偏移回映射到原文字符位置。完整性缺失类（无原文证据）标「全文未检出」；
+     * 证据为汇总/改写、原文逐字检不出的明示「原文未定位」，不编造章节。
+     * 同一证据多处出现时取首处并注明处数。
+     */
+    static final class DocumentLocator {
+
+        private static final java.util.regex.Pattern BRACKET_HEADING =
+                java.util.regex.Pattern.compile("^【([^】]{1,20})】(.*)$");
+        private static final java.util.regex.Pattern CHAPTER_HEADING = java.util.regex.Pattern.compile(
+                "^第[一二三四五六七八九十百千0-9]+[章编部分]\\s*\\S.*$");
+        private static final java.util.regex.Pattern SECTION_HEADING = java.util.regex.Pattern.compile(
+                "^第[一二三四五六七八九十百千0-9]+节\\s*\\S.*$");
+        private static final java.util.regex.Pattern ARTICLE_HEADING = java.util.regex.Pattern.compile(
+                "^第[一二三四五六七八九十百千0-9]+条\\s*\\S.*$");
+        private static final java.util.regex.Pattern APPENDIX_HEADING = java.util.regex.Pattern.compile(
+                "^(附件|附表|附录)[一二三四五六七八九十0-9]*[：:、\\s].*$");
+        private static final java.util.regex.Pattern CN_NUM_HEADING = java.util.regex.Pattern.compile(
+                "^[一二三四五六七八九十]+[、.．]\\s*\\S.*$");
+        private static final java.util.regex.Pattern PAREN_HEADING = java.util.regex.Pattern.compile(
+                "^[（(][一二三四五六七八九十0-9]+[）)]\\s*\\S.*$");
+        // 点分编号标题「2.1 资格要求」与单编号「1、投标人须知」两种
+        private static final java.util.regex.Pattern NUMERIC_HEADING = java.util.regex.Pattern.compile(
+                "^(\\d+(?:\\.\\d+)+)\\s+\\D.*$|^(\\d+)[、.．]\\s*\\D.*$");
+        private static final java.util.regex.Pattern LABEL_PREFIX = java.util.regex.Pattern.compile(
+                "^[^：:，。；;]{2,8}[：:](.+)$");
+        private static final java.util.regex.Pattern TRAILING_NOTE = java.util.regex.Pattern.compile(
+                "（[^）]*(推断|不一致|分部|合计|代截止|百分制)[^）]*）\\s*$");
+
+        private record Heading(int offset, int level, String title) {
+        }
+
+        private final String text;
+        private final String normalized;
+        private final int[] normToOrig;
+        private final List<Heading> headings;
+        private final int[] lineStarts;
+
+        private DocumentLocator(String text) {
+            this.text = text;
+            StringBuilder norm = new StringBuilder(text.length());
+            List<Integer> mapping = new ArrayList<>(text.length());
+            for (int i = 0; i < text.length(); i++) {
+                char c = text.charAt(i);
+                if (!isSpace(c)) {
+                    norm.append(c);
+                    mapping.add(i);
+                }
+            }
+            this.normalized = norm.toString();
+            this.normToOrig = mapping.stream().mapToInt(Integer::intValue).toArray();
+            List<Heading> found = new ArrayList<>();
+            List<Integer> starts = new ArrayList<>();
+            starts.add(0);
+            int lineStart = 0;
+            for (int i = 0; i <= text.length(); i++) {
+                if (i == text.length() || text.charAt(i) == '\n') {
+                    Heading heading = headingOf(text.substring(lineStart, i), lineStart);
+                    if (heading != null) {
+                        found.add(heading);
+                    }
+                    if (i < text.length()) {
+                        starts.add(i + 1);
+                        lineStart = i + 1;
+                    }
+                }
+            }
+            this.headings = found;
+            this.lineStarts = starts.stream().mapToInt(Integer::intValue).toArray();
+        }
+
+        static DocumentLocator of(String text) {
+            return new DocumentLocator(text == null ? "" : text);
+        }
+
+        /** 命中定位串；completenessMissing=true（完整性要素缺失）直接标全文未检出。 */
+        String locate(String evidenceQuote, boolean completenessMissing) {
+            String evidence = evidenceQuote == null ? "" : evidenceQuote.trim();
+            if (completenessMissing || evidence.startsWith("全文检索未命中")) {
+                return "全文未检出（完整性要素缺失，无原文证据）";
+            }
+            if (evidence.isBlank()) {
+                return "全文未检出（无原文证据）";
+            }
+            if (text.isBlank()) {
+                return "原文未定位（原文文本为空）";
+            }
+            for (String candidate : candidates(evidence)) {
+                String norm = normalize(candidate);
+                if (norm.length() < 4) {
+                    continue;
+                }
+                int idx = normalized.indexOf(norm);
+                if (idx >= 0) {
+                    return format(normToOrig[idx], countOccurrences(norm));
+                }
+            }
+            return "原文未定位（证据为汇总/改写摘录，未能在原文逐字检出）";
+        }
+
+        /** 事实落库用：定位不到返回 null，不写假定位。 */
+        String locateOrNull(String evidenceQuote) {
+            String located = locate(evidenceQuote, false);
+            return located.startsWith("原文未定位") || located.startsWith("全文未检出")
+                    ? null : located;
+        }
+
+        private String format(int offset, int occurrences) {
+            Heading nearest = null;
+            Heading chapter = null;
+            for (Heading heading : headings) {
+                if (heading.offset() > offset) {
+                    break;
+                }
+                nearest = heading;
+                if (heading.level() == 1) {
+                    chapter = heading;
+                }
+            }
+            StringBuilder sb = new StringBuilder();
+            if (chapter != null && nearest != null && chapter != nearest) {
+                sb.append(chapter.title()).append(" · ").append(nearest.title());
+            } else if (nearest != null) {
+                sb.append(nearest.title());
+            } else {
+                sb.append("（标题前正文）");
+            }
+            sb.append("｜原文第").append(offset + 1).append("字·第")
+                    .append(lineNumber(offset)).append("行");
+            if (occurrences > 1) {
+                sb.append("（证据共").append(occurrences).append("处，取首处）");
+            }
+            return sb.toString();
+        }
+
+        private int lineNumber(int offset) {
+            int lo = 0;
+            int hi = lineStarts.length - 1;
+            while (lo < hi) {
+                int mid = (lo + hi + 1) / 2;
+                if (lineStarts[mid] <= offset) {
+                    lo = mid;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            return lo + 1;
+        }
+
+        private int countOccurrences(String norm) {
+            int count = 0;
+            int from = 0;
+            while (count < 99) {
+                int idx = normalized.indexOf(norm, from);
+                if (idx < 0) {
+                    break;
+                }
+                count++;
+                from = idx + 1;
+            }
+            return count;
+        }
+
+        /** 候选摘录：整段→拆段（长者优先）→分句→前缀截断，逐个尝试逐字匹配。 */
+        private static List<String> candidates(String evidence) {
+            java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
+            addClean(out, evidence);
+            List<String> segments = new ArrayList<>();
+            for (String segment : evidence.split("[；;]")) {
+                segments.add(segment);
+            }
+            segments.sort((a, b) -> Integer.compare(b.trim().length(), a.trim().length()));
+            for (String segment : segments) {
+                addClean(out, segment);
+            }
+            for (String segment : segments) {
+                for (String clause : segment.split("[，。]")) {
+                    if (clause.trim().length() >= 10) {
+                        addClean(out, clause);
+                    }
+                }
+                String trimmed = segment.trim();
+                for (int len : new int[] {60, 40, 24}) {
+                    if (trimmed.length() > len) {
+                        addClean(out, trimmed.substring(0, len));
+                    }
+                }
+            }
+            return new ArrayList<>(out);
+        }
+
+        private static void addClean(java.util.LinkedHashSet<String> out, String raw) {
+            if (raw == null) {
+                return;
+            }
+            String s = raw.trim();
+            // 抽取标签前缀【前附表】/【正文】等不是原文内容
+            java.util.regex.Matcher bracket = BRACKET_HEADING.matcher(s);
+            if (bracket.matches() && bracket.group(2).trim().length() >= 4) {
+                s = bracket.group(2).trim();
+            }
+            s = TRAILING_NOTE.matcher(s).replaceFirst("").trim();
+            s = stripQuotes(s);
+            if (!s.isBlank()) {
+                out.add(s);
+            }
+            // 「权重抽取：…」类汇总前缀：剥掉标签再试
+            java.util.regex.Matcher label = LABEL_PREFIX.matcher(s);
+            if (label.matches() && label.group(1).trim().length() >= 6) {
+                out.add(stripQuotes(label.group(1).trim()));
+            }
+        }
+
+        private static String stripQuotes(String s) {
+            String[][] pairs = {{"「", "」"}, {"『", "』"}, {"“", "”"}, {"\"", "\""}, {"'", "'"}};
+            for (String[] pair : pairs) {
+                if (s.length() > 2 && s.startsWith(pair[0]) && s.endsWith(pair[1])) {
+                    return s.substring(pair[0].length(), s.length() - pair[1].length()).trim();
+                }
+            }
+            return s;
+        }
+
+        private static Heading headingOf(String rawLine, int offset) {
+            String line = rawLine.trim();
+            if (line.isEmpty() || line.length() > 64) {
+                return null;
+            }
+            java.util.regex.Matcher bracket = BRACKET_HEADING.matcher(line);
+            if (bracket.matches() && bracket.group(2).trim().length() <= 24) {
+                return new Heading(offset, 2, "【" + bracket.group(1).trim() + "】");
+            }
+            if (CHAPTER_HEADING.matcher(line).matches() && !line.contains("。") && !line.contains("；")) {
+                return new Heading(offset, 1, title(line));
+            }
+            if (APPENDIX_HEADING.matcher(line).matches() && !line.contains("。")) {
+                return new Heading(offset, 1, title(line));
+            }
+            if (SECTION_HEADING.matcher(line).matches() && !line.contains("。") && !line.contains("；")) {
+                return new Heading(offset, 2, title(line));
+            }
+            if (ARTICLE_HEADING.matcher(line).matches()) {
+                // 条标题行可能连带正文（第十二条 投标人应当…。），标题截到首句
+                String head = line.split("[。；]")[0].trim();
+                return new Heading(offset, 3, title(head.length() >= 4 ? head : line));
+            }
+            if (line.length() <= 48 && !line.contains("。") && !line.contains("；")
+                    && !line.contains("，")) {
+                if (CN_NUM_HEADING.matcher(line).matches()) {
+                    return new Heading(offset, 2, title(line));
+                }
+                if (PAREN_HEADING.matcher(line).matches()) {
+                    return new Heading(offset, 3, title(line));
+                }
+                java.util.regex.Matcher numeric = NUMERIC_HEADING.matcher(line);
+                if (numeric.matches()) {
+                    String number = numeric.group(1) != null ? numeric.group(1) : numeric.group(2);
+                    int dots = (int) number.chars().filter(c -> c == '.').count();
+                    return new Heading(offset, Math.min(2 + dots, 4), title(line));
+                }
+            }
+            return null;
+        }
+
+        private static String title(String line) {
+            String t = line.replaceAll("[：:\\s]+$", "").trim();
+            return t.length() <= 48 ? t : t.substring(0, 48) + "…";
+        }
+
+        private static boolean isSpace(char c) {
+            return Character.isWhitespace(c) || c == '\u3000' || c == '\u00A0';
+        }
+
+        private static String normalize(String s) {
+            StringBuilder sb = new StringBuilder(s.length());
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (!isSpace(c)) {
+                    sb.append(c);
+                }
+            }
+            return sb.toString();
+        }
+    }
+
+    /** 定位函数入口（harness 单元断言用）：构造文本验证章节定位。 */
+    static String locateEvidence(String documentText, String evidenceQuote,
+            boolean completenessMissing) {
+        return DocumentLocator.of(documentText).locate(evidenceQuote, completenessMissing);
+    }
+
+    /** 报告生成处回填：已落库 locator 优先，空缺按证据现算（存量命中同样有定位）。 */
+    private static String findingLocator(Map<String, Object> finding, DocumentLocator locator) {
+        String stored = IssuerSupport.str(finding.get("locator"));
+        if (stored != null && !stored.isBlank()) {
+            return stored;
+        }
+        return locator.locate(IssuerSupport.str(finding.get("evidence_quote")),
+                "completeness".equals(IssuerSupport.str(finding.get("method"))));
+    }
+
+    /** 本轮文件原文定位器（与 startRun 的 documentText 同口径拼接，偏移一致）。 */
+    private DocumentLocator locatorForRun(PilotUserPrincipal user, Map<String, Object> run) {
+        if (run == null || IssuerSupport.str(run.get("document_id")) == null) {
+            return DocumentLocator.of("");
+        }
+        List<BidParsedBlock> docBlocks = loadBlocks(user, IssuerSupport.str(run.get("document_id")));
+        return DocumentLocator.of(
+                String.join("\n", docBlocks.stream().map(BidParsedBlock::text).toList()));
+    }
+
+    /** 规则版本标签：version_no（release_id）；查不到只报 release_id，不编版本号。 */
+    private String releaseLabel(PilotUserPrincipal user, Map<String, Object> run,
+            Map<String, Object> review) {
+        String releaseId = run != null ? IssuerSupport.str(run.get("rule_release_id"))
+                : IssuerSupport.str(review.get("locked_release_id"));
+        if (releaseId == null || releaseId.isBlank()) {
+            return "未绑定";
+        }
+        List<String> versions = jdbc.queryForList(
+                "SELECT version_no FROM issuer_rule_release WHERE tenant_id = ? AND release_id = ?",
+                String.class, user.tenantId(), releaseId);
+        return versions.isEmpty() || versions.get(0) == null
+                ? releaseId : versions.get(0) + "（" + releaseId + "）";
     }
 
     // ------------------------------------------------------------------ 小工具

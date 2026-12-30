@@ -18,22 +18,33 @@ public final class SemanticJudges {
     /** clientOverride 供测试注入假模型客户端；为 null 时按配置构建真实客户端。 */
     public static SemanticJudge create(SemanticJudgeConfig config, SemanticModelClient clientOverride) {
         if (config == null || !config.enabled()) {
-            return (rule, segments) -> SemanticJudgeResult.unjudged(rule,
-                    "语义判定未启用（disabled），记未判定", "disabled");
+            return (rule, segments) -> {
+                SemanticJudgeResult nonPrimary = SemanticJudge.nonPrimaryResult(rule, "disabled");
+                return nonPrimary != null ? nonPrimary : SemanticJudgeResult.unjudged(rule,
+                        "语义判定未启用（disabled），记未判定", "disabled");
+            };
         }
         if (config.isMock()) {
             return new MockSemanticJudge();
         }
         if (!config.modelConfigComplete()) {
-            return (rule, segments) -> SemanticJudgeResult.unjudged(rule,
-                    "语义判定模型配置不全（model/baseUrl/apiKeyRef），记未判定", "model");
+            return (rule, segments) -> {
+                SemanticJudgeResult nonPrimary = SemanticJudge.nonPrimaryResult(rule, "model");
+                return nonPrimary != null ? nonPrimary : SemanticJudgeResult.unjudged(rule,
+                        "语义判定模型配置不全（model/baseUrl/apiKeyRef），记未判定", "model");
+            };
         }
         SemanticModelClient client = clientOverride != null
                 ? clientOverride : new OpenAiCompatibleModelClient(config);
         return new ModelSemanticJudge(client);
     }
 
-    /** 全文分段（3000字/段）后跑首两条，返回可落库的 CheckResult 列表。 */
+    /**
+     * 全文分段（3000字/段）后跑 B 类全部 26 条，返回可落库的 CheckResult 列表。
+     * 真实模型走预筛+按组打包（调用量见 SemanticBatchPlanner）；映射条归一 NA、
+     * 汇总条由主规则命中派生，均不与主规则双报。disabled 时 23 条主规则记
+     * UNJUDGED、映射条记 NA、汇总条记 UNJUDGED（轨迹完整，不冒充通过）。
+     */
     public static java.util.List<com.inloe.poc.issuer.engine.CheckResult> judgeText(String text) {
         java.util.List<String> segments = new java.util.ArrayList<>();
         String t = text == null ? "" : text;

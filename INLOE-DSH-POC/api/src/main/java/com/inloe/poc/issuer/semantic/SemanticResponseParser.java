@@ -3,12 +3,16 @@ package com.inloe.poc.issuer.semantic;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * 模型输出 JSON 解析容错：
  * 代码块包裹/前后多余文字可剥离；字段缺失的条目丢弃；证据不在原文中的
- * 条目丢弃（无证据不报的机器校验）；规则编码与预期不一致的条目丢弃。
+ * 条目丢弃（无证据不报的机器校验）；规则编码不在预期集合内的条目丢弃
+ * （防串条，也防模型自报映射条/汇总条造成双报——批量规则集只含主规则）。
  * 解析整体失败返回空列表，由调用方结合原文决定是否记未判定。
  */
 public final class SemanticResponseParser {
@@ -20,6 +24,15 @@ public final class SemanticResponseParser {
 
     public static List<SemanticFinding> parse(String raw, SemanticRule expectedRule,
             String sourceText) {
+        return parseBatch(raw,
+                expectedRule == null ? List.of() : List.of(expectedRule), sourceText);
+    }
+
+    /** 批量解析：一次调用多条规则，findings 按 ruleCode 分条校验。 */
+    public static List<SemanticFinding> parseBatch(String raw,
+            Collection<SemanticRule> expectedRules, String sourceText) {
+        Set<String> expectedCodes = expectedRules == null ? Set.of()
+                : expectedRules.stream().map(SemanticRule::code).collect(Collectors.toSet());
         String json = extractJson(raw);
         if (json == null) {
             return List.of();
@@ -41,7 +54,7 @@ public final class SemanticResponseParser {
         }
         List<SemanticFinding> out = new ArrayList<>();
         for (JsonNode item : items) {
-            SemanticFinding finding = parseItem(item, expectedRule, sourceText);
+            SemanticFinding finding = parseItem(item, expectedCodes, sourceText);
             if (finding != null) {
                 out.add(finding);
             }
@@ -49,7 +62,7 @@ public final class SemanticResponseParser {
         return List.copyOf(out);
     }
 
-    private static SemanticFinding parseItem(JsonNode item, SemanticRule expectedRule,
+    private static SemanticFinding parseItem(JsonNode item, Set<String> expectedCodes,
             String sourceText) {
         if (item == null || !item.isObject()) {
             return null;
@@ -61,8 +74,8 @@ public final class SemanticResponseParser {
         if (ruleCode == null || evidence == null || reason == null || confidence == null) {
             return null; // 字段缺失丢弃
         }
-        if (expectedRule != null && !expectedRule.code().equals(ruleCode.trim())) {
-            return null; // 编码对不上丢弃，防串条
+        if (!expectedCodes.isEmpty() && !expectedCodes.contains(ruleCode.trim())) {
+            return null; // 编码不在预期集合丢弃，防串条/防映射条双报
         }
         if (sourceText != null && !normalize(sourceText).contains(normalize(evidence))) {
             return null; // 证据非原文摘录丢弃

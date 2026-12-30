@@ -234,17 +234,24 @@ public class IssuerReviewController {
 
     // ------------------------------------------------------------------ 报告导出
 
-    /** HTML 报告页（打印样式）；P0 先 HTML+CSV，PDF 文件导出 P1。 */
+    /** 可打印 HTML 报告（A4 白底+打印样式，新窗口打开后打印/另存 PDF）。 */
     @GetMapping(value = "/reviews/{id}/report", produces = "text/html;charset=UTF-8")
     public String reportHtml(@PathVariable("id") String id,
             @AuthenticationPrincipal PilotUserPrincipal user) {
         return reviews.reportHtml(user, id);
     }
 
+    /** 整改闭环台账 CSV 下载（命中/确认人/整改状态/复审结果，UTF-8 BOM）。 */
     @GetMapping(value = "/reviews/{id}/report.csv", produces = "text/csv;charset=UTF-8")
-    public String reportCsv(@PathVariable("id") String id,
+    public ResponseEntity<byte[]> reportCsv(@PathVariable("id") String id,
             @AuthenticationPrincipal PilotUserPrincipal user) {
-        return reviews.reportCsv(user, id);
+        byte[] content = reviews.reportCsv(user, id).getBytes(StandardCharsets.UTF_8);
+        return ResponseEntity.ok()
+                .contentType(new MediaType("text", "csv", StandardCharsets.UTF_8))
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                        .filename("issuer-review-" + id + "-ledger.csv", StandardCharsets.UTF_8)
+                        .build().toString())
+                .body(content);
     }
 
     @PostMapping("/reviews/{id}/exports")

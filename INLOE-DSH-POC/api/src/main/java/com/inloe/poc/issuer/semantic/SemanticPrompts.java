@@ -1,9 +1,16 @@
 package com.inloe.poc.issuer.semantic;
 
+import java.util.List;
+
 /**
- * B 类两条规则的提示词模板。硬约束（两条通用）：
+ * B 类 26 条规则的提示词组装。通用硬约束不变（单条与批量共用）：
  * 只输出 JSON、证据必须原文摘录、无证据不报、只报疑似绝不定性、
- * 框架采购等合理性存在争议时降置信并说明争议点。
+ * 合理性争议降置信。每条规则的判定要点在 SemanticRule.judgePoints，
+ * 源自标注表判定点简述与去重分工备注。
+ *
+ * <p>批量模式（buildBatch）：同组多条规则一次调用，模型按 ruleCode
+ * 分条输出；同一证据只报最贴切的一条，映射条/汇总条不进批量规则集
+ * （去重在代码层，见 SemanticRule/SemanticJudge.assembleAll）。
  */
 public final class SemanticPrompts {
 
@@ -14,42 +21,33 @@ public final class SemanticPrompts {
             你是采购文件事前审查的语义判定助手，只负责提示疑似，不作违规认定。
             硬性要求：
             1. 只输出一个 JSON 对象，不要输出任何解释、Markdown 代码块或多余文字。
-            2. 输出格式：{"findings":[{"ruleCode":"%s","evidenceQuote":"证据原文摘录","reason":"疑似理由","confidence":0.0,"dispositionSuggestion":"疑似待人工确认"}]}
+            2. 输出格式：{"findings":[{"ruleCode":"规则编码","evidenceQuote":"证据原文摘录","reason":"疑似理由","confidence":0.0,"dispositionSuggestion":"疑似待人工确认"}]}
             3. evidenceQuote 必须是下方文档片段中的原文逐字摘录，不得改写、拼接或概括；找不到原文证据就不要报该条。
             4. 无证据不报：没有明确疑似时输出 {"findings":[]}，不得为了凑数编造。
             5. 只报疑似、绝不定性：reason 中不得出现"构成违规""违法"等定性结论，只能说明为何疑似、需人工核对什么。
             6. confidence 取 [0,1]：证据直接且无合理性解释时可较高；若存在框架协议续采、原有系统兼容、备品备件配套、应急采购等合理性争议，必须降低置信度（一般不高于 0.4）并在 reason 中写明争议点。
-            7. 同一证据不要重复上报。
+            7. 同一证据不要重复上报；多条规则都沾边时只报最贴切的一条，不要同一证据在多条规则下重复出现。
+            8. 涉及企业采购管理制度适用情形、资质/认证名录等片段外依据时，不得臆造条文或名录内容，只能就片段内理由是否缺失、明显不充分或自相矛盾提示疑似并降置信。
             """;
 
-    private static final String BRAND_MODEL = """
-            本条规则：品牌型号指定（%s）。
-            判定要点：文件是否指定特定品牌、型号、产地、原厂或特定供应商产品，
-            且未保留"或同等""或相当于"等替代空间；仅描述功能性能指标、
-            或明确品牌不限/同等产品可投标的，不报。出现具体品牌名或型号编码
-            并伴随"须采用/指定/仅限/不得替代"等限定措辞时，疑似程度较高；
-            仅在参数表中列参考品牌且允许同等替代的，降置信或不报。
-            """;
-
-    private static final String TAILORED_PARAMS = """
-            本条规则：量身定制参数（%s）。
-            判定要点：技术参数组合是否异常精确（如多项参数精确到小数点后多位
-            且要求完全一致）、独家化（如独家/专有/专利技术、专有接口协议），
-            或多项参数须同时满足、任一不满足即否决，疑似按特定供应商产品设定。
-            仅为常规功能性能要求、引用国家/行业标准参数、或参数为区间下限
-            （不低于/不高于）的，不报；参数精确但有明确技术必要性说明的，降置信。
-            """;
-
-    /** 组装单条规则 + 单个文档片段的完整提示词。 */
+    /** 组装单条规则 + 单个文档片段的完整提示词（兼容既有调用）。 */
     public static String build(SemanticRule rule, String segment) {
-        String rulePart = switch (rule) {
-            case BRAND_MODEL -> BRAND_MODEL.formatted(rule.code());
-            case TAILORED_PARAMS -> TAILORED_PARAMS.formatted(rule.code());
-        };
-        return COMMON.formatted(rule.code())
-                + rulePart
-                + "\n文档片段（证据只能摘录自以下原文）：\n<<<\n"
-                + (segment == null ? "" : segment)
-                + "\n>>>\n";
+        return buildBatch(List.of(rule), segment);
+    }
+
+    /** 组装同组多条规则 + 一批候选片段的完整提示词（一次调用判定多条）。 */
+    public static String buildBatch(List<SemanticRule> rules, String segment) {
+        StringBuilder sb = new StringBuilder(COMMON);
+        sb.append("\n本次需判定的规则共 ").append(rules.size())
+                .append(" 条，findings 中 ruleCode 只能取下列编码，逐条按各自判定要点判定，")
+                .append("无疑似的规则不要出现在 findings 中：\n");
+        for (SemanticRule rule : rules) {
+            sb.append("\n【").append(rule.code()).append(" ").append(rule.ruleName())
+                    .append("】").append(rule.judgePoints()).append("\n");
+        }
+        sb.append("\n文档片段（证据只能摘录自以下原文，片段分隔标记不是原文内容）：\n<<<\n")
+                .append(segment == null ? "" : segment)
+                .append("\n>>>\n");
+        return sb.toString();
     }
 }

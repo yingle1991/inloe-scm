@@ -2,6 +2,7 @@ package com.inloe.poc.issuer;
 
 import com.inloe.poc.issuer.engine.CheckResult;
 import com.inloe.poc.issuer.semantic.MockSemanticJudge;
+import com.inloe.poc.issuer.semantic.SemanticBatchPlanner;
 import com.inloe.poc.issuer.semantic.SemanticFinding;
 import com.inloe.poc.issuer.semantic.SemanticJudge;
 import com.inloe.poc.issuer.semantic.SemanticJudgeConfig;
@@ -11,9 +12,14 @@ import com.inloe.poc.issuer.semantic.SemanticPrompts;
 import com.inloe.poc.issuer.semantic.SemanticResponseParser;
 import com.inloe.poc.issuer.semantic.SemanticRule;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 /**
- * B 类语义判定框架测试：mock 两条命中、无证据不报、JSON 解析容错、
+ * B 类语义判定框架测试：26 条齐全、mock 23 条主规则命中/干净不报、
+ * 去重映射与汇总派生、预筛+按组打包调用量、JSON 解析容错（含批量）、
  * disabled 未判定、假模型客户端走通真实判定路径（不调用付费模型）。
  * 无 JUnit 依赖的 main harness，断言失败退出码非 0（与现有 issuer 测试同风格）。
  */
@@ -128,7 +134,7 @@ public final class IssuerSemanticFrameworkTest {
         check("模型调用失败记未判定", failingModel.judge(SemanticRule.BRAND_MODEL, List.of(brandText))
                 .status() == SemanticJudgeResult.Status.UNJUDGED);
 
-        // 9) 提示词硬约束齐全（两条）
+        // 9) 提示词硬约束齐全（26 条逐条）
         for (SemanticRule rule : SemanticRule.values()) {
             String prompt = SemanticPrompts.build(rule, brandText);
             check(rule.code() + "提示词含只输出JSON", prompt.contains("只输出一个 JSON"));
@@ -136,7 +142,187 @@ public final class IssuerSemanticFrameworkTest {
             check(rule.code() + "提示词含无证据不报", prompt.contains("无证据不报"));
             check(rule.code() + "提示词含争议降置信", prompt.contains("降低置信度"));
             check(rule.code() + "提示词含绝不定性", prompt.contains("绝不定性"));
+            check(rule.code() + "提示词含本条编码与判定要点",
+                    prompt.contains("【" + rule.code() + " ") && prompt.contains(rule.judgePoints()));
         }
+        String batchPrompt = SemanticPrompts.buildBatch(
+                List.of(SemanticRule.BRAND_MODEL, SemanticRule.TAILORED_PARAMS,
+                        SemanticRule.NONSTANDARD_SAMPLE), brandText);
+        check("批量提示词含多条编码", batchPrompt.contains("【1.2.1 ")
+                && batchPrompt.contains("【1.2.5 ") && batchPrompt.contains("【1.2.3 "));
+        check("批量提示词含去重指令", batchPrompt.contains("只报最贴切的一条"));
+        check("批量提示词不含映射条", !batchPrompt.contains("【4.1.1 "));
+
+        // 10) B 类 26 条齐全：编码集与标注表一致，23 主 + 2 映射 + 1 汇总
+        Set<String> expectedCodes = Set.of(
+                "1.1.3", "1.2.1", "1.2.3", "1.2.5", "1.2.6", "1.3.1", "1.3.2", "1.3.6",
+                "1.3.7", "1.4.3", "1.4.4", "1.4.5", "1.4.6", "3.2.3", "3.3.1", "3.3.2",
+                "3.3.3", "3.3.4", "3.3.5", "3.4.5", "4.1.1", "4.1.4", "4.1.5", "4.3.1",
+                "4.3.2", "4.3.3");
+        check("B类共26条", SemanticRule.values().length == 26);
+        check("26条编码与标注表一致", java.util.Arrays.stream(SemanticRule.values())
+                .map(SemanticRule::code).collect(Collectors.toSet()).equals(expectedCodes));
+        check("主规则23条", SemanticRule.primaryRules().size() == 23);
+        check("映射条2条", SemanticRule.mappedRules().size() == 2);
+        check("4.1.1映射至1.2.1", "1.2.1".equals(SemanticRule.byCode("4.1.1").mappedToCode()));
+        check("4.1.4映射至1.2.3", "1.2.3".equals(SemanticRule.byCode("4.1.4").mappedToCode()));
+        check("1.2.6为汇总条", SemanticRule.byCode("1.2.6").isSummaryOnly());
+        for (SemanticRule rule : SemanticRule.primaryRules()) {
+            check(rule.code() + "判定要点与预筛词非空",
+                    !rule.judgePoints().isBlank() && !rule.prescreenKeywords().isEmpty());
+        }
+
+        // 11) mock 其余 21 条主规则逐条命中样本；干净文本 23 条全不报
+        Map<String, String> mockSamples = Map.ofEntries(
+                Map.entry("1.1.3", "投标人须具备与本项目无关的冷门资质认证。"),
+                Map.entry("4.1.5", "须提供某行业协会颁发的认证证书。"),
+                Map.entry("1.2.3", "投标人须按本项目要求提供定制样品。"),
+                Map.entry("1.3.1", "本项目为通用货物采购，采用综合评分法评标。"),
+                Map.entry("1.3.2", "价格分按报价越高得分越高计算。"),
+                Map.entry("1.3.6", "成立年限每满一年加1分。"),
+                Map.entry("1.3.7", "技术方案由评委酌情给分，无量化标准。"),
+                Map.entry("1.4.3", "采用竞争性谈判方式，适用情形未说明。"),
+                Map.entry("1.4.4", "本项目采用单一来源采购，未论证唯一性。"),
+                Map.entry("1.4.5", "本项目直接采购，适用理由未说明。"),
+                Map.entry("1.4.6", "采用询比价方式，但潜在供应商不足。"),
+                Map.entry("3.2.3", "价格分公式与评标办法文字描述不一致。"),
+                Map.entry("3.3.1", "资格要求业绩金额高于评分标准满分档。"),
+                Map.entry("3.3.2", "评分细则未覆盖核心技术参数。"),
+                Map.entry("3.3.3", "合同付款比例与招标文件不一致。"),
+                Map.entry("3.3.4", "附件模板与正文不一致。"),
+                Map.entry("3.3.5", "技术需求超出项目范围，新增无关系统。"),
+                Map.entry("3.4.5", "人员配置与工作量明显不匹配。"),
+                Map.entry("4.3.1", "验收以甲方满意为准。"),
+                Map.entry("4.3.2", "甲方可无条件变更需求且不予补偿。"),
+                Map.entry("4.3.3", "仅约定乙方违约责任，甲方责任未约定。"));
+        check("mock样本覆盖其余21条", mockSamples.size() == 21);
+        for (Map.Entry<String, String> e : mockSamples.entrySet()) {
+            SemanticJudgeResult r = mock.judge(SemanticRule.byCode(e.getKey()), List.of(e.getValue()));
+            check("mock命中" + e.getKey(), r.findings().size() == 1
+                    && e.getKey().equals(r.findings().get(0).ruleCode())
+                    && e.getValue().contains(r.findings().get(0).evidenceQuote()));
+        }
+        for (SemanticRule rule : SemanticRule.primaryRules()) {
+            check("干净文本mock不报" + rule.code(),
+                    mock.judge(rule, List.of(cleanText)).findings().isEmpty());
+        }
+
+        // 12) 去重与汇总：judgeAll 26 条、映射条 NA 不双报、汇总派生
+        List<SemanticJudgeResult> all = mock.judgeAll(List.of(brandText, tailoredText));
+        check("judgeAll返回26条", all.size() == 26);
+        Map<String, SemanticJudgeResult> byCode = all.stream()
+                .collect(Collectors.toMap(r -> r.rule().code(), r -> r));
+        check("4.1.1映射占位不双报", byCode.get("4.1.1").status()
+                == SemanticJudgeResult.Status.MAPPED
+                && byCode.get("4.1.1").findings().isEmpty()
+                && byCode.get("4.1.1").toCheckResults().get(0).outcome() == CheckResult.Outcome.NA);
+        check("4.1.4映射占位", byCode.get("4.1.4").status() == SemanticJudgeResult.Status.MAPPED);
+        check("1.2.1与1.2.5双命中触发1.2.6汇总", byCode.get("1.2.6").findings().size() == 1
+                && byCode.get("1.2.6").findings().get(0).confidence() <= 0.6);
+        Map<String, SemanticJudgeResult> singleHit = mock.judgeAll(List.of(brandText)).stream()
+                .collect(Collectors.toMap(r -> r.rule().code(), r -> r));
+        check("单条倾向命中不触发汇总", singleHit.get("1.2.6").findings().isEmpty()
+                && singleHit.get("1.2.6").status() == SemanticJudgeResult.Status.JUDGED);
+        check("映射条单独调用返回映射占位", mock.judge(SemanticRule.byCode("4.1.1"),
+                List.of(brandText)).status() == SemanticJudgeResult.Status.MAPPED);
+        check("汇总条单独调用记未判定", mock.judge(SemanticRule.byCode("1.2.6"),
+                List.of(brandText)).status() == SemanticJudgeResult.Status.UNJUDGED);
+        List<SemanticJudgeResult> disabledAll = disabled.judgeAll(List.of(brandText));
+        check("disabled judgeAll 26条且主规则全未判定", disabledAll.size() == 26
+                && disabledAll.stream().filter(r -> r.rule().isPrimary())
+                        .allMatch(r -> r.status() == SemanticJudgeResult.Status.UNJUDGED)
+                && disabledAll.stream().filter(r -> r.rule().isMapped())
+                        .allMatch(r -> r.status() == SemanticJudgeResult.Status.MAPPED));
+
+        // 13) 预筛+打包规划：无关片段零调用、相关组才打包、单批字数封顶
+        SemanticBatchPlanner.Plan irrelevant = SemanticBatchPlanner.planAll(
+                List.of("今天天气晴朗，适合散步。", "会议纪要：下周一开例会。"));
+        check("无关片段预筛零批次", irrelevant.batches().isEmpty()
+                && irrelevant.skippedGroups().size() == 6);
+        SemanticBatchPlanner.Plan relevant = SemanticBatchPlanner.planAll(
+                List.of(brandText, "验收以甲方满意为准。", "今天天气晴朗。"));
+        check("相关片段只打包需求与履约组", relevant.batches().size() == 2
+                && relevant.batches().stream().map(b -> b.group()).collect(Collectors.toSet())
+                        .equals(Set.of(SemanticRule.Group.DEMAND, SemanticRule.Group.RISK)));
+        check("需求组一批含3条主规则", relevant.batches().stream()
+                .filter(b -> b.group() == SemanticRule.Group.DEMAND)
+                .allMatch(b -> b.rules().size() == 3));
+        String longSeg = "验收标准说明。" + "填".repeat(2990);
+        SemanticBatchPlanner.Plan capped = SemanticBatchPlanner.planAll(
+                List.of(longSeg, longSeg, longSeg, longSeg));
+        check("候选片段分批且单批不超上限", capped.batches().size() == 2
+                && capped.batches().stream()
+                        .allMatch(b -> b.text().length() <= SemanticBatchPlanner.MAX_BATCH_CHARS));
+
+        // 14) 假模型 judgeAll：调用次数=批次数（远小于23×段数），映射条自报被丢弃
+        AtomicInteger calls = new AtomicInteger();
+        SemanticJudge batchModel = SemanticJudges.create(
+                SemanticJudgeConfig.model("fake-model", "http://localhost.invalid/v1",
+                        "env:ISSUER_SEMANTIC_API_KEY"),
+                prompt -> {
+                    calls.incrementAndGet();
+                    if (prompt.contains("【1.2.1 ")) {
+                        return "{\"findings\":["
+                                + "{\"ruleCode\":\"1.2.1\",\"evidenceQuote\":\"须采用指定品牌\","
+                                + "\"reason\":\"疑似指定品牌\",\"confidence\":0.8},"
+                                + "{\"ruleCode\":\"4.1.1\",\"evidenceQuote\":\"须采用指定品牌\","
+                                + "\"reason\":\"映射条自报应丢弃\",\"confidence\":0.8}]}";
+                    }
+                    return "{\"findings\":[{\"ruleCode\":\"4.3.1\","
+                            + "\"evidenceQuote\":\"验收以甲方满意为准\","
+                            + "\"reason\":\"疑似验收标准模糊\",\"confidence\":0.7}]}";
+                });
+        List<SemanticJudgeResult> batchAll = batchModel.judgeAll(
+                List.of(brandText, "验收以甲方满意为准。", "今天天气晴朗。"));
+        check("批量调用次数等于批次数", calls.get() == 2 && calls.get() < 23 * 3);
+        Map<String, SemanticJudgeResult> batchByCode = batchAll.stream()
+                .collect(Collectors.toMap(r -> r.rule().code(), r -> r));
+        check("批量judgeAll返回26条", batchAll.size() == 26);
+        check("批量1.2.1命中", batchByCode.get("1.2.1").findings().size() == 1);
+        check("批量4.3.1命中", batchByCode.get("4.3.1").findings().size() == 1);
+        check("模型自报映射条被丢弃不双报", batchByCode.get("4.1.1").status()
+                == SemanticJudgeResult.Status.MAPPED
+                && batchByCode.get("4.1.1").findings().isEmpty());
+        check("预筛未召回组记已判定并明示口径", batchByCode.get("1.4.4").status()
+                == SemanticJudgeResult.Status.JUDGED
+                && batchByCode.get("1.4.4").findings().isEmpty()
+                && batchByCode.get("1.4.4").message().contains("预筛未召回"));
+        check("批量单倾向命中不触发汇总", batchByCode.get("1.2.6").findings().isEmpty());
+
+        // 15) 批量解析兼容：多条分条、串条/假证据丢弃
+        String batchJson = "{\"findings\":["
+                + "{\"ruleCode\":\"1.2.1\",\"evidenceQuote\":\"须采用指定品牌\","
+                + "\"reason\":\"疑似\",\"confidence\":0.8},"
+                + "{\"ruleCode\":\"1.2.5\",\"evidenceQuote\":\"须采用指定品牌\","
+                + "\"reason\":\"疑似\",\"confidence\":0.6},"
+                + "{\"ruleCode\":\"9.9.9\",\"evidenceQuote\":\"须采用指定品牌\","
+                + "\"reason\":\"串条\",\"confidence\":0.9},"
+                + "{\"ruleCode\":\"1.2.3\",\"evidenceQuote\":\"原文没有这句\","
+                + "\"reason\":\"假证据\",\"confidence\":0.9}]}";
+        List<SemanticFinding> batchParsed = SemanticResponseParser.parseBatch(batchJson,
+                List.of(SemanticRule.BRAND_MODEL, SemanticRule.TAILORED_PARAMS,
+                        SemanticRule.NONSTANDARD_SAMPLE), brandText);
+        check("批量解析保留2条丢弃串条与假证据", batchParsed.size() == 2);
+
+        // 16) 组失败隔离：履约组调用失败只影响该组，需求组照常判定
+        SemanticJudge groupFailModel = SemanticJudges.create(
+                SemanticJudgeConfig.model("fake-model", "http://localhost.invalid/v1",
+                        "env:ISSUER_SEMANTIC_API_KEY"),
+                prompt -> {
+                    if (prompt.contains("【4.3.1 ")) {
+                        throw new RuntimeException("boom");
+                    }
+                    return "{\"findings\":[{\"ruleCode\":\"1.2.1\","
+                            + "\"evidenceQuote\":\"须采用指定品牌\",\"reason\":\"疑似\","
+                            + "\"confidence\":0.8}]}";
+                });
+        Map<String, SemanticJudgeResult> groupFail = groupFailModel
+                .judgeAll(List.of(brandText, "验收以甲方满意为准。")).stream()
+                .collect(Collectors.toMap(r -> r.rule().code(), r -> r));
+        check("失败组整组未判定", groupFail.get("4.3.1").status()
+                == SemanticJudgeResult.Status.UNJUDGED
+                && groupFail.get("4.3.2").status() == SemanticJudgeResult.Status.UNJUDGED);
+        check("其他组不受失败影响", groupFail.get("1.2.1").findings().size() == 1);
 
         if (failures > 0) {
             System.out.println("SEMANTIC FRAMEWORK TEST FAILED: " + failures + " 项断言失败");

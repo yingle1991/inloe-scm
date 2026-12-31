@@ -2,7 +2,7 @@
   "login": {
     "enabled": true,
     "authUrl": "http://127.0.0.1:18081",
-    "gatewayUrl": "http://zc-mcp-gateway:8710",
+    "gatewayUrl": "http://api:8080",
     "sessionHours": 12,
     "title": "BBMG Buddy",
     "subtitle": "请输入管理员账号以继续使用 DSH"
@@ -23,6 +23,6 @@
     ]
   },
   "memory": {
-    "autoSummarize": false
+    "autoSummarize": true
   }
 }

@@ -64,8 +64,9 @@ public class SecurityConfig {
                                 "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
                                         + "form-action 'self'; frame-ancestors 'none'; base-uri 'self'")))
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/login", "/actuator/health", "/error",
+                        .requestMatchers("/login", "/actuator/health", "/health", "/error",
                                 "/api/auth/csrf", "/api/auth/login", "/api/auth/token/**",
+                                "/api/branding",
                                 "/internal/**", "/mcp", "/mcp/**").permitAll()
                         .anyRequest().authenticated())
                 .formLogin(form -> form
@@ -125,7 +126,15 @@ public class SecurityConfig {
     }
 
     private static boolean isApi(HttpServletRequest request) {
-        return request.getRequestURI().startsWith(request.getContextPath() + "/api/");
+        String path = request.getRequestURI();
+        String context = request.getContextPath();
+        if (context != null && !context.isEmpty() && path.startsWith(context)) {
+            path = path.substring(context.length());
+        }
+        return path.startsWith("/api/")
+                || path.startsWith("/memory/")
+                || path.startsWith("/managed/")
+                || path.startsWith("/packages/");
     }
 
     private static void writeError(HttpServletResponse response, int status, String code, String message)

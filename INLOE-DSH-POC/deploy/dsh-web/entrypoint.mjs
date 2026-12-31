@@ -8,6 +8,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
+import { networkInterfaces } from 'node:os';
 import path from 'node:path';
 import { renderModelPatch } from './modelPatch.mjs';
 
@@ -23,6 +24,19 @@ const API_BASE = (process.env.INLOE_API_BASE_URL || 'http://api:8080').replace(/
 const TENANT = process.env.INLOE_TENANT || 'tenant_001';
 const DSH_BIN =
   process.env.DSH_BIN || '/opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js';
+
+function resolveBindHost() {
+  const configured = (process.env.DSH_BIND_HOST || '').trim();
+  if (configured && configured !== '0.0.0.0' && configured !== '::' && configured !== 'auto') {
+    return configured;
+  }
+  for (const list of Object.values(networkInterfaces())) {
+    for (const item of list || []) {
+      if (item.family === 'IPv4' && !item.internal) return item.address;
+    }
+  }
+  return '127.0.0.1';
+}
 
 function seedHome() {
   mkdirSync(DSH_HOME, { recursive: true });
@@ -135,6 +149,10 @@ function writeProfilePatch(selection, providers, deepseekOfficial, managed) {
     '- id: inloe-backend\n  config:\n    persistGatewayToken: true\n' +
       `    gatewaySessionFile: ${quoteYaml(path.join(DSH_HOME, 'zc-gateway.session.json'))}\n`,
   );
+  blocks.push(
+    '- id: workspace-controller\n  config:\n' +
+      `    documentsDirectory: ${quoteYaml(path.join(DSH_HOME, 'documents'))}\n`,
+  );
   if (selection) {
     blocks.push(
       '- id: agent-default-model\n  config:\n' +
@@ -222,7 +240,7 @@ async function main() {
   }
 
   const forwarder = startAuthForwarder();
-  const bindHost = process.env.DSH_BIND_HOST || '127.0.0.1';
+  const bindHost = resolveBindHost();
   const port = process.env.INLOE_DSH_LISTEN_PORT || '3080';
   const publicUrl = process.env.DSH_WEB_PUBLIC_URL || `http://${bindHost}:${port}`;
   const args = [DSH_BIN, 'web', '--host', bindHost, '--port', port, '--no-open'];

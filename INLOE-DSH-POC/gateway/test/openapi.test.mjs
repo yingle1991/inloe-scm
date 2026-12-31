@@ -137,6 +137,7 @@ const EXPECTED_OPERATIONS = [
   'get /api/notice-sites/runs',
   'get /api/notice-sites/articles',
   'get /api/notice-sites/articles/{id}',
+  'put /api/notice-sites/articles/{id}/ai-category',
   'post /api/notice-sites/articles/push',
   'get /api/notice-sites/articles/push/status',
   'get /api/notice-sites/push/config',

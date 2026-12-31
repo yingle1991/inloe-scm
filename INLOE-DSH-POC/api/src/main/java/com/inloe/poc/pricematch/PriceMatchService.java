@@ -88,14 +88,16 @@ public class PriceMatchService {
         for (Map<String, Object> l : lines) {
             long lineId = ((Number) l.get("id")).longValue();
             String category = String.valueOf(l.get("category"));
-            // 试点只配桥架品类，其余明示无来源
-            boolean bridge = category.contains("桥架") || String.valueOf(l.get("name")).contains("桥架")
-                    || String.valueOf(l.get("spec_text")).contains("桥架");
+            // 桥架走桥架引擎，灯具走灯具引擎，其余明示无来源
+            String lineName = String.valueOf(l.get("name")), lineSpec = String.valueOf(l.get("spec_text"));
+            boolean bridge = category.contains("桥架") || lineName.contains("桥架") || lineSpec.contains("桥架");
+            boolean lamp = !bridge && LampSpecParser.isLampLine(category, lineName, lineSpec);
             MatchEngine.QuoteLine ql = new MatchEngine.QuoteLine(lineId, category,
-                    String.valueOf(l.get("name")), String.valueOf(l.get("spec_text")),
-                    SpecParser.parse(String.valueOf(l.get("name")), String.valueOf(l.get("spec_text"))),
+                    lineName, lineSpec,
+                    SpecParser.parse(lineName, lineSpec),
                     String.valueOf(l.get("unit")), (BigDecimal) l.get("quantity"));
             MatchEngine.Result r = bridge ? MatchEngine.match(ql, library)
+                    : lamp ? LampMatchEngine.match(ql, library)
                     : new MatchEngine.Result("NO_SOURCE", List.of(), null, "无价格来源：该品类价格库未导入");
             jdbc.update("DELETE FROM pm_match_candidate WHERE line_id=?", lineId);
             for (MatchEngine.Candidate c : r.candidates()) {

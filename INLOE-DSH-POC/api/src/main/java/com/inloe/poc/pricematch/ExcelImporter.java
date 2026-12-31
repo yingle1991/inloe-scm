@@ -54,14 +54,17 @@ public final class ExcelImporter {
             }
             if (best == null) throw new IllegalArgumentException("未找到价格库表头（需含规格与不含税单价列）");
             Row h = best.getRow(bestHeader);
-            int cName = findCol(h, "材料名称", "名称"), cSpec = findCol(h, "规格"),
+            int cName = findCol(h, "材料名称", "品名", "名称"), cSpec = findCol(h, "规格"),
                 cUnit = findCol(h, "单位"), cPrice = findCol(h, "不含税单价"), cTax = findCol(h, "税率");
             for (int r = bestHeader + 1; r <= best.getLastRowNum(); r++) {
                 Row row = best.getRow(r);
                 String name = cell(row, cName), spec = cell(row, cSpec);
                 BigDecimal price = num(cell(row, cPrice));
                 if (name.isEmpty() || price == null) continue;
-                String code = cell(row, 1).isEmpty() ? cell(row, 0) : cell(row, 1);
+                // 合同抓取库首列为来源、次列原序号，拼码保唯一可追溯
+                String code = cell(h, 0).contains("来源")
+                        ? cell(row, 0) + "-" + cell(row, 1)
+                        : (cell(row, 1).isEmpty() ? cell(row, 0) : cell(row, 1));
                 BigDecimal tax = cTax >= 0 ? num(cell(row, cTax)) : null;
                 if (tax != null && tax.compareTo(BigDecimal.ONE) > 0) tax = tax.movePointLeft(2);
                 out.add(new LibraryRow(code, name, spec, cell(row, cUnit), price,
@@ -79,11 +82,12 @@ public final class ExcelImporter {
                 int header = -1; Row h = null;
                 for (int r = 0; r < Math.min(8, sh.getLastRowNum() + 1); r++) {
                     Row row = sh.getRow(r);
-                    if (row != null && findCol(row, "规格") >= 0 && findCol(row, "数量") >= 0
-                            && findCol(row, "名称") >= 0) { header = r; h = row; break; }
+                    if (row != null && findCol(row, "规格", "特征描述", "项目特征") >= 0 && findCol(row, "数量") >= 0
+                            && findCol(row, "名称", "品名") >= 0) { header = r; h = row; break; }
                 }
                 if (h == null) continue;
-                int cName = findCol(h, "名称"), cSpec = findCol(h, "规格"),
+                int cName = findCol(h, "项目名称", "名称", "品名"),
+                    cSpec = findCol(h, "项目特征", "特征描述", "规格"),
                     cUnit = findCol(h, "单位"), cQty = findCol(h, "数量");
                 for (int r = header + 1; r <= sh.getLastRowNum(); r++) {
                     Row row = sh.getRow(r);

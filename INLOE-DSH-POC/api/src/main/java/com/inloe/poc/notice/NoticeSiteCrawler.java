@@ -3,6 +3,9 @@ package com.inloe.poc.notice;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.ProxySelector;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
@@ -177,11 +180,71 @@ public class NoticeSiteCrawler {
 
     public NoticeSiteCrawler(NoticeSiteProperties props) {
         this.props = props;
-        this.http = HttpClient.newBuilder()
+        HttpClient.Builder clientBuilder = HttpClient.newBuilder()
                 .followRedirects(HttpClient.Redirect.NORMAL)
-                .connectTimeout(Duration.ofSeconds(Math.min(10, props.timeoutSeconds())))
-                .build();
+                .connectTimeout(Duration.ofSeconds(Math.min(10, props.timeoutSeconds())));
+        ProxySelector proxySelector = buildProxySelector(props);
+        if (proxySelector != null) {
+            clientBuilder.proxy(proxySelector);
+        }
+        this.http = clientBuilder.build();
         this.browser = new NoticeBrowserRenderer(props);
+    }
+
+    private static ProxySelector buildProxySelector(NoticeSiteProperties props) {
+        String proxyUrl = props.proxyUrl();
+        if (proxyUrl.isEmpty()) {
+            return null;
+        }
+        URI proxy = URI.create(proxyUrl);
+        String host = proxy.getHost();
+        if (host == null || host.isBlank()) {
+            throw new IllegalArgumentException("公告抓取代理地址不合法：" + proxyUrl);
+        }
+        int port = proxy.getPort() > 0 ? proxy.getPort() : ("https".equalsIgnoreCase(proxy.getScheme()) ? 443 : 80);
+        InetSocketAddress address = InetSocketAddress.createUnresolved(host, port);
+        Set<String> hosts = parseProxyHosts(props.proxyHosts());
+        if (hosts.isEmpty()) {
+            return ProxySelector.of(address);
+        }
+        return new ProxySelector() {
+            @Override
+            public List<Proxy> select(URI uri) {
+                String target = uri == null ? null : uri.getHost();
+                if (target == null) {
+                    return List.of(Proxy.NO_PROXY);
+                }
+                String normalized = target.toLowerCase(Locale.ROOT);
+                for (String item : hosts) {
+                    if (normalized.equals(item) || normalized.endsWith("." + item)) {
+                        return List.of(new Proxy(Proxy.Type.HTTP, address));
+                    }
+                }
+                return List.of(Proxy.NO_PROXY);
+            }
+
+            @Override
+            public void connectFailed(URI uri, java.net.SocketAddress sa, IOException ioe) {
+                log.warn("公告抓取代理连接失败 uri={} proxy={}:{}", uri, host, port);
+            }
+        };
+    }
+
+    private static Set<String> parseProxyHosts(String raw) {
+        Set<String> hosts = new HashSet<>();
+        if (raw == null || raw.isBlank()) {
+            return hosts;
+        }
+        for (String part : raw.split(",")) {
+            String item = part.trim().toLowerCase(Locale.ROOT);
+            if (item.startsWith(".")) {
+                item = item.substring(1);
+            }
+            if (!item.isEmpty()) {
+                hosts.add(item);
+            }
+        }
+        return hosts;
     }
 
     public record ListItem(String title, String url, LocalDate date) {

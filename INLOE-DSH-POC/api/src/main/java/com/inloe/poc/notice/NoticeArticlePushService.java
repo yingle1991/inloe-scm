@@ -328,6 +328,12 @@ public class NoticeArticlePushService {
     }
 
     public boolean start(boolean force, Long articleId, String province, Integer limit, Long targetId) {
+        return start(force, articleId, province, limit, targetId, "MANUAL");
+    }
+
+    public boolean start(boolean force, Long articleId, String province, Integer limit, Long targetId,
+            String trigger) {
+        String triggerLabel = trigger == null || trigger.isBlank() ? "MANUAL" : trigger;
         if (!tokenConfigured()) {
             throw new IllegalArgumentException("未配置资讯推送令牌（INLOE_NOTICE_PUSH_TOKEN）");
         }
@@ -358,6 +364,7 @@ public class NoticeArticlePushService {
             }
         }
         if (!running.compareAndSet(false, true)) {
+            log.info("公开公示资讯推送跳过 trigger={} reason=已有推送任务在运行", triggerLabel);
             return false;
         }
         try {
@@ -366,7 +373,7 @@ public class NoticeArticlePushService {
                 candidates = candidates.stream().filter(c -> c.id() == articleId).toList();
             }
             if (province != null && !province.isBlank()) {
-                String provinceFilter = province.trim();
+                String provinceFilter = NoticeRegionResolver.normalizeRegion(province);
                 candidates = candidates.stream()
                         .filter(c -> c.region() != null && c.region().contains(provinceFilter))
                         .toList();
@@ -394,11 +401,17 @@ public class NoticeArticlePushService {
                 nextRuntimes.put(item.target().id(), runtime);
             }
             List<Long> selectedIds = selected.stream().map(ResolvedTarget::id).toList();
+            String targetSummary = selected.stream()
+                    .map(t -> t.id() + ":" + t.name())
+                    .reduce((a, b) -> a + "," + b)
+                    .orElse("-");
             if (totalPending == 0) {
                 runState.set(new RunState(false, format(startedAt), format(startedAt),
                         "没有待推送内容（全部已推送且内容未变化）", null, force,
                         selectedIds, Map.copyOf(nextRuntimes)));
                 running.set(false);
+                log.info("公开公示资讯推送跳过 trigger={} force={} targets={} reason=没有待推送内容（全部已推送且内容未变化）",
+                        triggerLabel, force, targetSummary);
                 return true;
             }
             String initialMessage = selected.size() == 1
@@ -406,7 +419,9 @@ public class NoticeArticlePushService {
                     : "已开始向 " + selected.size() + " 个目标推送资讯，共 " + totalPending + " 条文档";
             runState.set(new RunState(true, format(startedAt), null, initialMessage, null, force,
                     selectedIds, Map.copyOf(nextRuntimes)));
-            jobExecutor.submit(() -> runPush(prepared, force, startedAt));
+            log.info("公开公示资讯推送开始 trigger={} force={} targets={} pendingDocuments={} articleId={} province={} limit={}",
+                    triggerLabel, force, targetSummary, totalPending, articleId, province, limit);
+            jobExecutor.submit(() -> runPush(prepared, force, startedAt, triggerLabel));
             return true;
         } catch (RuntimeException e) {
             running.set(false);
@@ -510,14 +525,15 @@ public class NoticeArticlePushService {
         }
     }
 
-    private void runPush(List<PreparedTarget> prepared, boolean force, LocalDateTime startedAt) {
+    private void runPush(List<PreparedTarget> prepared, boolean force, LocalDateTime startedAt,
+            String trigger) {
         try {
             List<TargetOutcome> outcomes = new ArrayList<>();
             for (PreparedTarget item : prepared) {
                 if (item.documents().isEmpty()) {
                     continue;
                 }
-                outcomes.add(runTargetPush(item.target(), item.documents(), force, startedAt));
+                outcomes.add(runTargetPush(item.target(), item.documents(), force, startedAt, trigger));
             }
             LocalDateTime finishedAt = LocalDateTime.now(MostNoticeCron.ZONE);
             RunState state = runState.get();
@@ -528,12 +544,13 @@ public class NoticeArticlePushService {
                 String error = runtime == null ? null : runtime.error();
                 runState.set(new RunState(false, format(startedAt), format(finishedAt),
                         message, error, force, state.selectedTargetIds(), runtimes));
-                log.info("公开公示资讯推送结束 target={} total={} processed={} succeeded={} failed={}",
-                        prepared.get(0).target().id(),
+                log.info("公开公示资讯推送结束 trigger={} target={} total={} processed={} succeeded={} failed={} startedAt={} finishedAt={}",
+                        trigger, prepared.get(0).target().id(),
                         runtime == null ? 0 : runtime.total(),
                         runtime == null ? 0 : runtime.processed(),
                         runtime == null ? 0 : runtime.succeeded(),
-                        runtime == null ? 0 : runtime.failed());
+                        runtime == null ? 0 : runtime.failed(),
+                        format(startedAt), format(finishedAt));
                 return;
             }
             int processed = 0;
@@ -564,8 +581,9 @@ public class NoticeArticlePushService {
             }
             runState.set(new RunState(false, format(startedAt), format(finishedAt),
                     message, lastError, force, state.selectedTargetIds(), runtimes));
-            log.info("公开公示资讯多目标推送结束 targets={} processed={} succeeded={} failed={} aborted={}",
-                    prepared.size(), processed, succeeded, failed, aborted);
+            log.info("公开公示资讯多目标推送结束 trigger={} targets={} processed={} succeeded={} failed={} aborted={} startedAt={} finishedAt={}",
+                    trigger, prepared.size(), processed, succeeded, failed, aborted,
+                    format(startedAt), format(finishedAt));
         } catch (Throwable t) {
             String message = "推送任务异常：" + safeMessage(t);
             LocalDateTime finishedAt = LocalDateTime.now(MostNoticeCron.ZONE);
@@ -582,14 +600,15 @@ public class NoticeArticlePushService {
                 return new RunState(false, format(startedAt), format(finishedAt),
                         message, message, force, s.selectedTargetIds(), Map.copyOf(next));
             });
-            log.warn("公开公示资讯推送任务异常: {}", message);
+            log.warn("公开公示资讯推送任务异常 trigger={} targets={}: {}",
+                    trigger, prepared.size(), message);
         } finally {
             running.set(false);
         }
     }
 
     private TargetOutcome runTargetPush(ResolvedTarget target, List<PendingDocument> documents,
-            boolean force, LocalDateTime runStartedAt) {
+            boolean force, LocalDateTime runStartedAt, String trigger) {
         int total = documents.size();
         int batchSize = props.batchSize();
         int processed = 0;
@@ -598,6 +617,8 @@ public class NoticeArticlePushService {
         String lastError = null;
         boolean aborted = false;
         int consecutiveFailures = 0;
+        log.info("公开公示资讯推送目标开始 trigger={} target={}({}) documents={} batchSize={} force={}",
+                trigger, target.name(), target.id(), total, batchSize, force);
         for (int start = 0; start < total; start += batchSize) {
             if (Thread.currentThread().isInterrupted()) {
                 aborted = true;
@@ -609,17 +630,22 @@ public class NoticeArticlePushService {
             for (PendingDocument doc : batch) {
                 repository.upsertPushRecord(target.id(), doc.articleId(), doc.labelKey(), doc.labelValue(),
                         doc.contentHash(), result.ok(), result.ok() ? null : result.error());
+                if (result.ok()) {
+                    repository.deleteStalePushRecords(target.id(), doc.articleId(), doc.labelKey());
+                }
             }
             processed += batch.size();
             if (result.ok()) {
                 succeeded += batch.size();
                 consecutiveFailures = 0;
+                log.info("公开公示资讯推送批次成功 trigger={} target={}({}) processed={}/{} succeeded={} failed={}",
+                        trigger, target.name(), target.id(), processed, total, succeeded, failed);
             } else {
                 failed += batch.size();
                 consecutiveFailures++;
                 lastError = result.error();
-                log.warn("公开公示资讯推送目标[{}({})]批次失败 processed={}/{}: {}",
-                        target.name(), target.id(), processed, total, result.error());
+                log.warn("公开公示资讯推送批次失败 trigger={} target={}({}) processed={}/{}: {}",
+                        trigger, target.name(), target.id(), processed, total, result.error());
             }
             String message = "正在推送：已处理 " + processed + "/" + total
                     + " 条（成功 " + succeeded + "，失败 " + failed + "）";
@@ -643,6 +669,9 @@ public class NoticeArticlePushService {
         }
         replaceTargetRuntime(target.id(), new TargetRuntime(false, total, processed, succeeded, failed,
                 format(runStartedAt), format(finishedAt), message, lastError, force));
+        log.info("公开公示资讯推送目标结束 trigger={} target={}({}) total={} processed={} succeeded={} failed={} aborted={} finishedAt={}",
+                trigger, target.name(), target.id(), total, processed, succeeded, failed, aborted,
+                format(finishedAt));
         return new TargetOutcome(processed, succeeded, failed, aborted, lastError);
     }
 

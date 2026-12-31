@@ -14,6 +14,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Pattern;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
@@ -24,6 +25,7 @@ import org.springframework.stereotype.Repository;
 public class NoticeSiteRepository {
 
     private static final ZoneId DB_ZONE = ZoneId.of("Asia/Shanghai");
+    private static final Pattern KEYWORD_SEPARATOR = Pattern.compile("[\\s,，、;；/|]+");
 
     private static final String SITE_COLUMNS = """
             s.id, s.site_key, s.level, s.region, s.category, s.institution, s.site_name,
@@ -255,7 +257,7 @@ public class NoticeSiteRepository {
             }
             if (notBlank(filter.region())) {
                 where.append(" AND s.region = ?");
-                args.add(filter.region().trim());
+                args.add(NoticeRegionResolver.normalizeRegion(filter.region()));
             }
             if (notBlank(filter.category())) {
                 where.append(" AND s.category = ?");
@@ -475,11 +477,12 @@ public class NoticeSiteRepository {
                   last_crawled_at = NOW(3)
                 """, siteId, url, title == null ? "" : title,
                 publishDate == null ? null : Date.valueOf(publishDate),
-                source == null ? "" : source, region == null ? "" : region, text, text.length(), external ? 1 : 0);
+                source == null ? "" : source, normalizedRegion, text, text.length(), external ? 1 : 0);
     }
 
     public void updateArticleMeta(long siteId, String url, String title, LocalDate publishDate, String source,
             String region) {
+        String normalizedRegion = NoticeRegionResolver.normalizeRegion(region);
         jdbc.update("""
                 UPDATE inloe_notice_article
                 SET title = COALESCE(NULLIF(?, ''), title),
@@ -489,7 +492,7 @@ public class NoticeSiteRepository {
                     last_crawled_at = NOW(3)
                 WHERE site_id = ? AND url = ?
                 """, title == null ? "" : title, publishDate == null ? null : Date.valueOf(publishDate),
-                source == null ? "" : source, region == null ? "" : region, siteId, url);
+                source == null ? "" : source, normalizedRegion, siteId, url);
     }
 
     public List<ArticleClassifyRow> listArticlesForClassify(boolean force, Long siteId) {
@@ -525,6 +528,14 @@ public class NoticeSiteRepository {
                 SET ai_category = ?, ai_classified_at = NOW(3)
                 WHERE id = ?
                 """, aiCategory == null ? "" : aiCategory, id);
+    }
+
+    public void deleteStalePushRecords(long targetId, long articleId, String currentLabelKey) {
+        jdbc.update("""
+                DELETE FROM inloe_notice_article_push
+                WHERE target_id = ? AND article_id = ? AND label_key <> ?
+                """, targetId, articleId,
+                currentLabelKey == null ? NoticeArticleAiClassifier.categoryKey(null) : currentLabelKey);
     }
 
     public ArticleClassifyStats articleClassifyStats() {
@@ -599,7 +610,7 @@ public class NoticeSiteRepository {
         }
         if (notBlank(region)) {
             where.append(" AND COALESCE(NULLIF(a.region, ''), s.region) = ?");
-            args.add(region.trim());
+            args.add(NoticeRegionResolver.normalizeRegion(region));
         }
         if (notBlank(aiCategory)) {
             String category = aiCategory.trim();
@@ -646,14 +657,22 @@ public class NoticeSiteRepository {
             where.append(" AND a.site_id = ?");
             args.add(query.siteId());
         }
-        if (notBlank(query.keyword())) {
-            String like = "%" + escapeLike(query.keyword().trim()) + "%";
-            where.append(" AND (a.title LIKE ? OR a.source LIKE ? OR a.content LIKE ?"
-                    + " OR a.ai_category LIKE ? OR COALESCE(NULLIF(a.region, ''), s.region) LIKE ?"
-                    + " OR s.site_name LIKE ? OR s.institution LIKE ?)");
-            for (int i = 0; i < 7; i++) {
-                args.add(like);
+        List<String> keywords = keywordTerms(query.keyword());
+        if (!keywords.isEmpty()) {
+            where.append(" AND (");
+            for (int t = 0; t < keywords.size(); t++) {
+                if (t > 0) {
+                    where.append(" AND ");
+                }
+                String like = "%" + escapeLike(keywords.get(t)) + "%";
+                where.append("(a.title LIKE ? OR a.source LIKE ? OR a.content LIKE ?"
+                        + " OR a.ai_category LIKE ? OR COALESCE(NULLIF(a.region, ''), s.region) LIKE ?"
+                        + " OR s.site_name LIKE ? OR s.institution LIKE ?)");
+                for (int i = 0; i < 7; i++) {
+                    args.add(like);
+                }
             }
+            where.append(")");
         }
         if (notBlank(query.source())) {
             where.append(" AND a.source LIKE ?");
@@ -661,7 +680,7 @@ public class NoticeSiteRepository {
         }
         if (notBlank(query.region())) {
             where.append(" AND COALESCE(NULLIF(a.region, ''), s.region) LIKE ?");
-            args.add("%" + escapeLike(query.region().trim()) + "%");
+            args.add("%" + escapeLike(NoticeRegionResolver.normalizeRegion(query.region())) + "%");
         }
         if (query.publishDateFrom() != null) {
             where.append(" AND a.publish_date >= ?");
@@ -846,7 +865,8 @@ public class NoticeSiteRepository {
                   last_error = VALUES(last_error),
                   last_attempt_at = NOW(3),
                   pushed_at = IF(VALUES(status) = 'SUCCEEDED', NOW(3), pushed_at)
-                """, targetId, articleId, labelKey == null ? "other" : labelKey,
+                """, targetId, articleId,
+                labelKey == null ? NoticeArticleAiClassifier.categoryKey(null) : labelKey,
                 labelValue == null ? "" : labelValue, contentHash == null ? "" : contentHash,
                 status, message, status);
     }
@@ -1211,6 +1231,20 @@ public class NoticeSiteRepository {
 
     private static boolean notBlank(String value) {
         return value != null && !value.isBlank();
+    }
+
+    static List<String> keywordTerms(String keyword) {
+        if (!notBlank(keyword)) {
+            return List.of();
+        }
+        LinkedHashSet<String> terms = new LinkedHashSet<>();
+        for (String part : KEYWORD_SEPARATOR.split(keyword.trim())) {
+            String term = part.trim();
+            if (!term.isEmpty()) {
+                terms.add(term);
+            }
+        }
+        return new ArrayList<>(terms);
     }
 
     private static String escapeLike(String raw) {

@@ -14,7 +14,9 @@ public record NoticeSiteProperties(
         @DefaultValue("true") boolean schedulerEnabled,
         @DefaultValue("") String browserRendererUrl,
         @DefaultValue("") String browserRendererToken,
-        @DefaultValue("30") int browserTimeoutSeconds) {
+        @DefaultValue("30") int browserTimeoutSeconds,
+        @DefaultValue("") String proxyUrl,
+        @DefaultValue("") String proxyHosts) {
 
     public NoticeSiteProperties {
         delayMs = Math.max(0, delayMs);
@@ -25,5 +27,7 @@ public record NoticeSiteProperties(
         browserRendererUrl = browserRendererUrl == null ? "" : browserRendererUrl.trim();
         browserRendererToken = browserRendererToken == null ? "" : browserRendererToken.trim();
         browserTimeoutSeconds = Math.max(5, Math.min(browserTimeoutSeconds, 120));
+        proxyUrl = proxyUrl == null ? "" : proxyUrl.trim();
+        proxyHosts = proxyHosts == null ? "" : proxyHosts.trim();
     }
 }

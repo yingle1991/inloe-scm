@@ -184,6 +184,25 @@ class NoticeMcpControllerTest {
     }
 
     @Test
+    void repeatedSameToolCallIsShortCircuited() throws Exception {
+        when(service.search(any())).thenReturn(Map.of("status", "ok", "total", 1));
+        String body = "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{"
+                + "\"name\":\"search_notice_articles\",\"arguments\":{\"keyword\":\"重复熔断测试\",\"limit\":10}}}";
+        for (int i = 1; i <= 4; i++) {
+            mvc.perform(post("/mcp").header(HttpHeaders.AUTHORIZATION, "Bearer " + TOKEN)
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.result.isError").value(false));
+        }
+        mvc.perform(post("/mcp").header(HttpHeaders.AUTHORIZATION, "Bearer " + TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.isError").value(true))
+                .andExpect(jsonPath("$.result.content[0].text", containsString("REPEATED_CALL_BLOCKED")))
+                .andExpect(jsonPath("$.result.content[0].text", containsString("请立即停止调用任何工具")));
+    }
+
+    @Test
     void unconfiguredTokenReturns503() {
         NoticeMcpController controller = new NoticeMcpController(
                 service, new NoticeMcpProperties("", 10, 50, 2000, 6000, 20000), json);

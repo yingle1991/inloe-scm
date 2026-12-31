@@ -38,6 +38,7 @@ public class NoticeSiteCrawlService {
     private final NoticeSiteCrawler crawler;
     private final MostNoticeCrawler mostNoticeCrawler;
     private final NoticeArticleAiClassifier classifier;
+    private final NoticeArticlePushService pushService;
     private final ExecutorService executor;
     private final ExecutorService batchCoordinator;
     private final Set<Long> activeSiteIds = ConcurrentHashMap.newKeySet();
@@ -45,11 +46,12 @@ public class NoticeSiteCrawlService {
 
     public NoticeSiteCrawlService(NoticeSiteRepository repository, NoticeSiteCrawler crawler,
             MostNoticeCrawler mostNoticeCrawler, NoticeSiteProperties props,
-            NoticeArticleAiClassifier classifier) {
+            NoticeArticleAiClassifier classifier, NoticeArticlePushService pushService) {
         this.repository = repository;
         this.crawler = crawler;
         this.mostNoticeCrawler = mostNoticeCrawler;
         this.classifier = classifier;
+        this.pushService = pushService;
         AtomicInteger seq = new AtomicInteger();
         this.executor = Executors.newFixedThreadPool(props.workers(), r -> {
             Thread t = new Thread(r, "notice-site-crawler-" + seq.incrementAndGet());
@@ -105,7 +107,11 @@ public class NoticeSiteCrawlService {
         long runId = repository.createRun(null, site.id(), TRIGGER_MANUAL, normalizedMode, operator, true);
         activeSiteIds.add(site.id());
         try {
-            executor.submit(() -> executeRun(runId, site, normalizedMode, publishSince));
+            executor.submit(() -> {
+                int changed = executeRun(runId, site, normalizedMode, publishSince);
+                triggerAutoPush("SINGLE", "siteId=" + site.id() + " site=" + site.siteName()
+                        + " runId=" + runId + " mode=" + normalizedMode, changed);
+            });
         } catch (RuntimeException e) {
             activeSiteIds.remove(site.id());
             repository.finishRun(runId, "FAILED", 0, 0, 0, 0, 0, 0, "提交执行失败: " + e.getMessage());
@@ -173,9 +179,9 @@ public class NoticeSiteCrawlService {
 
     private void runBatch(String batchId, List<RunTask> tasks, String mode) {
         try {
-            List<CompletableFuture<Void>> futures = new ArrayList<>();
+            List<CompletableFuture<Integer>> futures = new ArrayList<>();
             for (RunTask task : tasks) {
-                futures.add(CompletableFuture.runAsync(
+                futures.add(CompletableFuture.supplyAsync(
                         () -> executeRun(task.runId(), task.site(), mode, task.publishSince()), executor));
             }
             try {
@@ -183,13 +189,44 @@ public class NoticeSiteCrawlService {
             } catch (CompletionException e) {
                 log.warn("公开公示网站批量任务异常 batchId={}: {}", batchId, e.toString());
             }
-            log.info("公开公示网站批量爬取完成 batchId={} sites={} mode={}", batchId, tasks.size(), mode);
+            int changed = 0;
+            for (CompletableFuture<Integer> future : futures) {
+                try {
+                    changed += future.join();
+                } catch (RuntimeException e) {
+                    log.warn("公开公示网站批量任务汇总变更数失败 batchId={}: {}", batchId, e.toString());
+                }
+            }
+            log.info("公开公示网站批量爬取完成 batchId={} sites={} mode={} changedArticles={}",
+                    batchId, tasks.size(), mode, changed);
+            triggerAutoPush("BATCH", "batchId=" + batchId + " sites=" + tasks.size() + " mode=" + mode, changed);
         } finally {
             activeBatchId.compareAndSet(batchId, null);
         }
     }
 
-    private void executeRun(long runId, NoticeSiteRepository.Site site, String mode, LocalDate publishSinceOverride) {
+    void triggerAutoPush(String source, String context, int changedArticles) {
+        if (changedArticles <= 0) {
+            log.info("公开公示资讯自动推送跳过 source={} context={} reason=本次抓取无新增或更新文章",
+                    source, context);
+            return;
+        }
+        try {
+            boolean started = pushService.start(false, null, null, null, null, "AUTO_" + source);
+            if (started) {
+                log.info("公开公示资讯自动推送已触发 source={} context={} changedArticles={}",
+                        source, context, changedArticles);
+            } else {
+                log.info("公开公示资讯自动推送跳过 source={} context={} changedArticles={} reason=已有推送任务在运行",
+                        source, context, changedArticles);
+            }
+        } catch (RuntimeException e) {
+            log.warn("公开公示资讯自动推送跳过 source={} context={} changedArticles={} reason={}",
+                    source, context, changedArticles, e.getMessage());
+        }
+    }
+
+    private int executeRun(long runId, NoticeSiteRepository.Site site, String mode, LocalDate publishSinceOverride) {
         Progress p = new Progress();
         String status = "SUCCEEDED";
         String error = null;
@@ -232,6 +269,7 @@ public class NoticeSiteCrawlService {
         } finally {
             activeSiteIds.remove(site.id());
         }
+        return p.inserted + p.updated;
     }
 
     void crawlSite(NoticeSiteRepository.Site site, String mode, Progress p, LocalDate publishSince) {

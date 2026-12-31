@@ -3,6 +3,13 @@ package com.inloe.poc.notice;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.time.LocalDate;
 import org.junit.jupiter.api.Test;
@@ -36,5 +43,31 @@ class NoticeSiteCrawlServiceTest {
         assertFalse(NoticeSiteCrawlService.beforePublishSince(LocalDate.of(2026, 10, 1), cutoff));
         assertFalse(NoticeSiteCrawlService.beforePublishSince(LocalDate.of(2026, 10, 2), cutoff));
         assertFalse(NoticeSiteCrawlService.beforePublishSince(null, cutoff));
+    }
+
+    @Test
+    void autoPushTriggersIncrementalPushOnlyWhenCrawlChangedArticles() {
+        NoticeArticlePushService pushService = mock(NoticeArticlePushService.class);
+        when(pushService.start(anyBoolean(), isNull(), isNull(), isNull(), isNull(), any()))
+                .thenReturn(true);
+        NoticeSiteCrawlService service = crawlService(pushService);
+
+        service.triggerAutoPush("BATCH", "batchId=B1", 0);
+        verify(pushService, never()).start(anyBoolean(), isNull(), isNull(), isNull(), isNull(), any());
+
+        service.triggerAutoPush("BATCH", "batchId=B1", 3);
+        verify(pushService).start(false, null, null, null, null, "AUTO_BATCH");
+
+        when(pushService.start(anyBoolean(), isNull(), isNull(), isNull(), isNull(), any()))
+                .thenThrow(new IllegalArgumentException("未配置资讯推送令牌"));
+        service.triggerAutoPush("SINGLE", "siteId=1", 1);
+    }
+
+    private static NoticeSiteCrawlService crawlService(NoticeArticlePushService pushService) {
+        NoticeSiteProperties props = mock(NoticeSiteProperties.class);
+        when(props.workers()).thenReturn(2);
+        return new NoticeSiteCrawlService(mock(NoticeSiteRepository.class), mock(NoticeSiteCrawler.class),
+                mock(MostNoticeCrawler.class), props,
+                mock(NoticeArticleAiClassifier.class), pushService);
     }
 }

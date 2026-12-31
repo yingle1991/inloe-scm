@@ -85,6 +85,9 @@ public class NoticeSiteController {
     public record ClassifyRequest(Boolean force) {
     }
 
+    public record UpdateArticleAiCategoryRequest(List<String> aiCategories) {
+    }
+
     public record PushRequest(Boolean force, Long articleId, String province, Integer limit, Long targetId) {
     }
 
@@ -345,6 +348,26 @@ public class NoticeSiteController {
     @GetMapping("/articles/classify/status")
     public Map<String, Object> classifyStatus() {
         return classifyStatusMap();
+    }
+
+    @PutMapping("/articles/{id}/ai-category")
+    public ResponseEntity<Map<String, Object>> updateArticleAiCategory(@PathVariable long id,
+            @RequestBody(required = false) UpdateArticleAiCategoryRequest request,
+            @AuthenticationPrincipal PilotUserPrincipal user) {
+        requireAdmin(user);
+        Optional<NoticeSiteRepository.ArticleDetail> existing = repository.findArticle(id);
+        if (existing.isEmpty()) {
+            return notFound("NOTICE_ARTICLE_NOT_FOUND", "抓取内容不存在：id=" + id);
+        }
+        String aiCategory = normalizeManualAiCategories(request == null ? null : request.aiCategories());
+        repository.updateArticleClassification(id, aiCategory);
+        NoticeSiteRepository.ArticleDetail updated = repository.findArticle(id).orElseThrow();
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("articleId", id);
+        detail.put("before", existing.get().aiCategory());
+        detail.put("after", aiCategory);
+        audit(user, "NOTICE_ARTICLE_AI_CATEGORY_UPDATED", "inloe_notice_article", detail);
+        return ResponseEntity.ok(articleDetailMap(updated));
     }
 
     @PostMapping("/articles/classify")
@@ -822,6 +845,40 @@ public class NoticeSiteController {
         java.util.LinkedHashSet<String> labels = new java.util.LinkedHashSet<>(NoticeArticleAiClassifier.taxonomy());
         labels.addAll(repository.distinctAiCategories());
         return new ArrayList<>(labels);
+    }
+
+    static String normalizeManualAiCategories(List<String> rawCategories) {
+        if (rawCategories == null || rawCategories.isEmpty()) {
+            throw new IllegalArgumentException("请至少选择一个 AI 分类");
+        }
+        java.util.LinkedHashSet<String> selected = new java.util.LinkedHashSet<>();
+        for (String raw : rawCategories) {
+            if (raw == null) {
+                continue;
+            }
+            for (String token : raw.split("[,，、;；]")) {
+                String trimmed = token.trim();
+                if (trimmed.isEmpty()) {
+                    continue;
+                }
+                String canonical = NoticeArticleAiClassifier.canonicalLabel(trimmed);
+                if (canonical == null) {
+                    throw new IllegalArgumentException("无法识别的 AI 分类：" + trimmed
+                            + "；可用分类：" + String.join("、", NoticeArticleAiClassifier.taxonomy()));
+                }
+                selected.add(canonical);
+            }
+        }
+        if (selected.isEmpty()) {
+            throw new IllegalArgumentException("请至少选择一个 AI 分类");
+        }
+        List<String> ordered = new ArrayList<>();
+        for (String label : NoticeArticleAiClassifier.taxonomy()) {
+            if (selected.contains(label)) {
+                ordered.add(label);
+            }
+        }
+        return String.join(",", ordered);
     }
 
     private static Map<String, Object> articleSummaryMap(NoticeSiteRepository.ArticleSummary a) {

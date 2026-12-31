@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Test;
 class NoticeSiteCrawlerTest {
 
     private final NoticeSiteCrawler crawler = new NoticeSiteCrawler(
-            new NoticeSiteProperties(0, 10, 1, 2, 10, false, "", "", 25));
+            new NoticeSiteProperties(0, 10, 1, 2, 10, false, "", "", 25, "", ""));
 
     @Test
     void extractsArticlesFromStandardGovListPage() {

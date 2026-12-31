@@ -29,7 +29,28 @@ DEFAULT_UA = (
 )
 RENDER_TOKEN = os.environ.get("RENDER_TOKEN", "").strip()
 RENDER_WORKERS = max(1, min(int(os.environ.get("RENDER_WORKERS", "4") or 4), 8))
+RENDER_PROXY = os.environ.get("RENDER_PROXY", "").strip()
 JOBS = queue.Queue()
+
+
+def parse_proxy(raw):
+    if not raw:
+        return None
+    parsed = urllib.parse.urlparse(raw if "://" in raw else f"http://{raw}")
+    if not parsed.hostname:
+        return None
+    server = f"{parsed.scheme or 'http'}://{parsed.hostname}"
+    if parsed.port:
+        server += f":{parsed.port}"
+    config = {"server": server}
+    if parsed.username:
+        config["username"] = urllib.parse.unquote(parsed.username)
+    if parsed.password:
+        config["password"] = urllib.parse.unquote(parsed.password)
+    return config
+
+
+RENDER_PROXY_CONFIG = parse_proxy(RENDER_PROXY)
 
 
 def error_message(exc):
@@ -123,14 +144,17 @@ async (u) => {
 
 
 def render_attempt(browser, url, wait_ms, timeout_ms, block_foreign_scripts, page_host, started):
-    context = browser.new_context(
-        ignore_https_errors=True,
-        locale="zh-CN",
-        timezone_id="Asia/Shanghai",
-        viewport={"width": 1366, "height": 900},
-        user_agent=DEFAULT_UA,
-        extra_http_headers={"Accept-Language": "zh-CN,zh;q=0.9,en;q=0.6"},
-    )
+    context_args = {
+        "ignore_https_errors": True,
+        "locale": "zh-CN",
+        "timezone_id": "Asia/Shanghai",
+        "viewport": {"width": 1366, "height": 900},
+        "user_agent": DEFAULT_UA,
+        "extra_http_headers": {"Accept-Language": "zh-CN,zh;q=0.9,en;q=0.6"},
+    }
+    if RENDER_PROXY_CONFIG:
+        context_args["proxy"] = RENDER_PROXY_CONFIG
+    context = browser.new_context(**context_args)
     page = context.new_page()
     doc_state = {"status": None, "url": url, "firstStatus": None}
 
@@ -415,7 +439,8 @@ def main():
         worker.start()
     server = DualStackServer(("::", port), Handler)
     print(
-        f"[renderer] listening on :{port} token={'on' if RENDER_TOKEN else 'off'} workers={RENDER_WORKERS}",
+        f"[renderer] listening on :{port} token={'on' if RENDER_TOKEN else 'off'} "
+        f"proxy={'on' if RENDER_PROXY_CONFIG else 'off'} workers={RENDER_WORKERS}",
         flush=True,
     )
     server.serve_forever()

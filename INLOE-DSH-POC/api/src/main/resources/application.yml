@@ -139,6 +139,9 @@ inloe:
     browser-renderer-url: ${INLOE_NOTICE_SITE_BROWSER_RENDERER_URL:}
     browser-renderer-token: ${INLOE_NOTICE_SITE_BROWSER_RENDERER_TOKEN:}
     browser-timeout-seconds: ${INLOE_NOTICE_SITE_BROWSER_TIMEOUT_SECONDS:30}
+    # 可选 HTTP 出口代理；proxy-hosts 为空表示全部站点走代理，多个域名用逗号分隔
+    proxy-url: ${INLOE_NOTICE_SITE_PROXY:}
+    proxy-hosts: ${INLOE_NOTICE_SITE_PROXY_HOSTS:}
   notice-push:
     # 公开公示资讯推送到外部文档检索端点（PUT documents/bulk）；令牌只从环境变量/Secret 注入
     url: ${INLOE_NOTICE_PUSH_URL:http://192.168.1.252:3000/api/admin/documents/bulk}

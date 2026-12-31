@@ -48,20 +48,21 @@ public class NoticeArticleAiClassifier {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private static final String DEFAULT_CATEGORY_FILE = "notice/ai-categories.json";
+    private static final String OTHER_KEY = "ZZ";
     private static final Map<String, String> CATEGORY_BY_KEY = loadCategoryMap();
     private static final Map<String, String> CATEGORY_BY_LABEL = buildLabelMap(CATEGORY_BY_KEY);
     private static final Map<String, String> CATEGORY_KEY_BY_LABEL = buildKeyMap(CATEGORY_BY_KEY);
     private static final Map<String, String> CATEGORY_LABEL_BY_NORMALIZED_KEY =
             buildNormalizedKeyMap(CATEGORY_BY_KEY);
     public static final List<String> TAXONOMY = List.copyOf(CATEGORY_BY_LABEL.keySet());
-    private static final String OTHER_CATEGORY = CATEGORY_BY_KEY.get("other");
-    private static final List<String> MANDATORY_LABELS = List.of("发改", "工信", "科技");
+    private static final String OTHER_CATEGORY = CATEGORY_BY_KEY.get(OTHER_KEY);
+    private static final List<String> MANDATORY_LABELS = List.of("发改部门", "工信部门", "科技管理部门");
     private static final Set<String> MANDATORY_LABEL_SET = Set.copyOf(MANDATORY_LABELS);
 
     private static final Map<String, String> CATEGORY_HINTS = Map.ofEntries(
-            Map.entry("发改", "发展改革领域的规划计划、投资项目管理、价格管理、产业政策、体制改革、招标投标等"),
-            Map.entry("工信", "工业和信息化领域的制造业、通信与信息产业、中小企业、数字经济、工业节能与技术改造等"),
-            Map.entry("科技", "科学技术与科技创新领域的科技政策、研发计划、科技成果转化、科技平台与人才、科技合作等"),
+            Map.entry("发改部门", "发展改革领域的规划计划、投资项目管理、价格管理、产业政策、体制改革、招标投标等"),
+            Map.entry("工信部门", "工业和信息化领域的制造业、通信与信息产业、中小企业、数字经济、工业节能与技术改造等"),
+            Map.entry("科技管理部门", "科学技术与科技创新领域的科技政策、研发计划、科技成果转化、科技平台与人才、科技合作等"),
             Map.entry("城市更新", "城市更新行动、老旧小区/街区改造、城中村改造、城市基础设施更新"),
             Map.entry("数智化转型", "数字化转型、智能化转型、数智化改造、数字技术与智能化应用、产业数智升级"),
             Map.entry("六张网（水网）", "水网建设、水利基础设施、水资源配置、供水排水、防洪排涝等"),
@@ -75,7 +76,39 @@ public class NoticeArticleAiClassifier {
             Map.entry("固废", "固体废物、建筑垃圾、危险废物、生活垃圾、工业固废的处置与利用"),
             Map.entry("好房子", "住房建设、绿色建筑、智能建造、老旧住房改造、宜居房屋等"),
             Map.entry("新能源", "光伏、风电、储能、氢能、生物质能、新能源汽车、新能源装备等"),
-            Map.entry("AI建筑", "AI与智能建造、建筑施工、建筑材料、工程设计、装配式建筑、房地产业建设等"));
+            Map.entry("AI建筑", "AI与智能建造、建筑施工、建筑材料、工程设计、装配式建筑、房地产业建设等"),
+            Map.entry("新材料", "新材料领域的先进金属材料、无机非金属材料、高分子材料、复合材料、前沿新材料及产业化应用等"));
+
+    private static final Map<String, String> LEGACY_KEY_LABELS = Map.ofEntries(
+            Map.entry("fagai", "发改部门"),
+            Map.entry("gongxin", "工信部门"),
+            Map.entry("keji", "科技管理部门"),
+            Map.entry("digitalintelligence", "数智化转型"),
+            Map.entry("sixnetworksa", "六张网（水网）"),
+            Map.entry("sixnetworksb", "六张网（新型电网）"),
+            Map.entry("sixnetworksc", "六张网（算力网）"),
+            Map.entry("sixnetworksd", "六张网（新一代通信网）"),
+            Map.entry("sixnetworkse", "六张网（城市地下管网）"),
+            Map.entry("sixnetworksf", "六张网（物流网）"),
+            Map.entry("carbon", "双碳"),
+            Map.entry("waste", "固废"),
+            Map.entry("underground", "地下工程"),
+            Map.entry("urban", "城市更新"),
+            Map.entry("basicscience", "基础科学"),
+            Map.entry("housing", "好房子"),
+            Map.entry("engineering", "工程科学"),
+            Map.entry("aibuilding", "AI建筑"),
+            Map.entry("circular", "循环经济"),
+            Map.entry("data", "数据要素"),
+            Map.entry("energy", "新能源"),
+            Map.entry("eco", "生态环保"),
+            Map.entry("techadmin", "科技管理"),
+            Map.entry("techproject", "科技项目"),
+            Map.entry("instrument", "科研仪器"),
+            Map.entry("bci", "脑机接口"),
+            Map.entry("xiongan", "雄安新区"),
+            Map.entry("disruptive", "颠覆性技术"),
+            Map.entry("other", "其它"));
 
     private static final String SYSTEM_PROMPT = """
             你是产业政策与工程建设领域的公告分类助手。请严格从给定标签中选择，只输出合法 JSON，不要解释或复述思考过程。
@@ -84,7 +117,7 @@ public class NoticeArticleAiClassifier {
     private static final String CLASSIFY_RULE = """
             分类规则：
             1. 每篇文章只能从上面列出的分类标签中选择，禁止新增、改写或输出列表外的标签。
-            2. “发改、工信、科技”是机构必选标签，只能根据条目给出的“机构重点标签”三选一并排在第一位，禁止输出其他机构必选标签。
+            2. “发改部门、工信部门、科技管理部门”是机构必选标签，只能根据条目给出的“机构重点标签”三选一并排在第一位，禁止输出其他机构必选标签。
             3. 除机构必选标签外，再从其余分类标签中选择至少 1 个、最多 2 个最相关的标签，使总标签数最多 3 个；只要标题或摘要与某分类相关（包括相关政策、价格、监管、项目、名单、会议、培训等），就选择对应标签。
             4. 如果其余分类都不匹配，或无法判断，请使用“%s”。
             5. 若条目未给出“机构重点标签”，按相关性从列表中选择至少 1 个、最多 3 个；都无法匹配时请使用“%s”。
@@ -149,8 +182,8 @@ public class NoticeArticleAiClassifier {
                 throw new IllegalStateException("AI分类映射文件存在重复分类: " + value);
             }
         }
-        if (!map.containsKey("other")) {
-            throw new IllegalStateException("AI分类映射文件缺少 other 分类");
+        if (!map.containsKey(OTHER_KEY)) {
+            throw new IllegalStateException("AI分类映射文件缺少其它分类 " + OTHER_KEY);
         }
         return Collections.unmodifiableMap(map);
     }
@@ -206,7 +239,7 @@ public class NoticeArticleAiClassifier {
     /** 根据分类标签（中文值）获取映射文件中的 key；未知标签返回 other。 */
     public static String categoryKey(String label) {
         String canonical = canonicalOrOther(label);
-        return CATEGORY_KEY_BY_LABEL.getOrDefault(canonical, CATEGORY_KEY_BY_LABEL.getOrDefault(OTHER_CATEGORY, "other"));
+        return CATEGORY_KEY_BY_LABEL.getOrDefault(canonical, CATEGORY_KEY_BY_LABEL.getOrDefault(OTHER_CATEGORY, OTHER_KEY));
     }
 
     private static String labelGuide() {
@@ -536,7 +569,7 @@ public class NoticeArticleAiClassifier {
         StringBuilder prompt = new StringBuilder();
         appendLabelSections(prompt);
         prompt.append("\n只输出 JSON，不要输出 Markdown 代码块或额外解释。格式：");
-        prompt.append("{\"id\":").append(row.id()).append(",\"categories\":[\"科技\",\"新能源\"]}\n");
+        prompt.append("{\"id\":").append(row.id()).append(",\"categories\":[\"科技管理部门\",\"新能源\"]}\n");
         prompt.append("标题：").append(safe(row.title())).append('\n');
         String priority = priorityLabel(row);
         if (priority != null) {
@@ -558,7 +591,7 @@ public class NoticeArticleAiClassifier {
         StringBuilder prompt = new StringBuilder();
         appendLabelSections(prompt);
         prompt.append("\n只输出 JSON，不要输出 Markdown 代码块或额外解释。格式：");
-        prompt.append("{\"items\":[{\"id\":123,\"categories\":[\"科技\",\"新能源\",\"AI建筑\"]}]}\n");
+        prompt.append("{\"items\":[{\"id\":123,\"categories\":[\"科技管理部门\",\"新能源\",\"AI建筑\"]}]}\n");
         prompt.append("待分类内容：\n");
         for (NoticeSiteRepository.ArticleClassifyRow row : batch) {
             prompt.append('[').append(row.id()).append("] 标题：").append(safe(row.title()));
@@ -600,15 +633,16 @@ public class NoticeArticleAiClassifier {
             return null;
         }
         if (text.contains("工业和信息化") || text.contains("经济和信息化") || text.contains("工信")) {
-            return "工信";
+            return "工信部门";
         }
         if (text.contains("发展改革") || text.contains("发展和改革") || text.contains("发改委")
-                || text.contains("发改局") || text.contains("发改厅")) {
-            return "发改";
+                || text.contains("发改局") || text.contains("发改厅") || text.contains("发改部门")) {
+            return "发改部门";
         }
         if (text.contains("科学技术") || text.contains("科技创新") || text.contains("科技部")
-                || text.contains("科技厅") || text.contains("科技局") || text.contains("科委")) {
-            return "科技";
+                || text.contains("科技厅") || text.contains("科技局") || text.contains("科委")
+                || text.contains("科技管理部门")) {
+            return "科技管理部门";
         }
         return null;
     }
@@ -858,7 +892,7 @@ public class NoticeArticleAiClassifier {
         return ordered;
     }
 
-    static String canonicalLabel(String raw) {
+    public static String canonicalLabel(String raw) {
         if (raw == null) {
             return null;
         }
@@ -877,8 +911,17 @@ public class NoticeArticleAiClassifier {
         if (byKey != null) {
             return byKey;
         }
+        String normalized = normalizeKey(text);
+        String legacy = LEGACY_KEY_LABELS.get(normalized);
+        if (legacy != null && CATEGORY_BY_LABEL.containsKey(legacy)) {
+            return legacy;
+        }
         String lower = text.toLowerCase(Locale.ROOT);
         String mapped = switch (lower) {
+            case "发改", "发改委", "发展改革", "发展和改革", "国家发展和改革委员会", "国家发展改革委" -> "发改部门";
+            case "工信", "工业和信息化部" -> "工信部门";
+            case "科技", "科学技术", "科学技术部", "科技部" -> "科技管理部门";
+            case "新材料产业" -> "新材料";
             case "固废处理", "固体废物", "固体废弃物", "固废利用" -> "固废";
             case "建筑", "建筑业", "建筑工程", "建筑施工", "建筑材料", "ai建筑" -> "AI建筑";
             case "城市更新行动", "城市更新改造" -> "城市更新";

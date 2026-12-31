@@ -115,7 +115,7 @@ class NoticeArticlePushServiceTest {
         assertEquals(1, documents.size());
 
         NoticeArticlePushService.PendingDocument first = documents.get(0);
-        assertEquals("energy,aibuilding", first.labelKey());
+        assertEquals("AS,AP", first.labelKey());
         assertEquals("新能源,AI建筑", first.labelValue());
         Map<String, Object> payload = first.payload();
         assertEquals(List.of("url", "title", "content", "label", "tag_name", "province",
@@ -123,7 +123,7 @@ class NoticeArticlePushServiceTest {
         assertEquals("https://service.most.gov.cn/kjjh_tztg_all/20261223/5979.html", payload.get("url"));
         assertEquals("关于发布国家重点研发计划通知", payload.get("title"));
         assertEquals("通知正文", payload.get("content"));
-        assertEquals(List.of("energy", "aibuilding"), payload.get("label"));
+        assertEquals(List.of("AS", "AP"), payload.get("label"));
         assertEquals(List.of("新能源", "AI建筑"), payload.get("tag_name"));
         assertEquals("北京市", payload.get("province"));
         assertEquals("2026-12-23T02:30:00Z", payload.get("last_modified"));
@@ -133,20 +133,21 @@ class NoticeArticlePushServiceTest {
     @Test
     void unknownOrEmptyCategoryFallsBackToOther() {
         NoticeSiteRepository.PushCandidate candidate = new NoticeSiteRepository.PushCandidate(
-                2L, "https://example.com/a", "标题", "正文", "全国",
+                2L, "https://example.com/a", "标题", "正文", "国家",
                 LocalDate.of(2026, 12, 20), "", null);
         List<NoticeArticlePushService.PendingDocument> documents =
                 NoticeArticlePushService.buildPendingDocuments(List.of(candidate), List.of(), false);
         assertEquals(1, documents.size());
-        assertEquals("other", documents.get(0).labelKey());
+        assertEquals("ZZ", documents.get(0).labelKey());
         assertEquals("其它", documents.get(0).labelValue());
-        assertEquals(List.of("other"), documents.get(0).payload().get("label"));
+        assertEquals(List.of("ZZ"), documents.get(0).payload().get("label"));
         assertEquals(List.of("其它"), documents.get(0).payload().get("tag_name"));
         assertEquals("其它", NoticeArticlePushService.resolveLabels("不存在, ").get(0));
         assertEquals(List.of("科技项目"), NoticeArticlePushService.resolveLabels("科技项目,通知公告"));
         assertEquals(List.of("其它"), NoticeArticlePushService.resolveLabels("工业和信息化,通知公告"));
-        assertEquals(List.of("发改", "工信", "科技"),
+        assertEquals(List.of("发改部门", "工信部门", "科技管理部门"),
                 NoticeArticlePushService.resolveLabels("fagai,工信,科技"));
+        assertEquals(List.of("新材料"), NoticeArticlePushService.resolveLabels("BA"));
         assertEquals(List.of("AI建筑"), NoticeArticlePushService.resolveLabels("建筑"));
     }
 
@@ -225,6 +226,8 @@ class NoticeArticlePushServiceTest {
         assertTrue(service.start(false));
         verify(repository, timeout(5000).times(2)).upsertPushRecord(eq(1L), org.mockito.ArgumentMatchers.anyLong(),
                 anyString(), anyString(), anyString(), eq(true), isNull());
+        verify(repository, timeout(5000).times(2)).deleteStalePushRecords(eq(1L),
+                org.mockito.ArgumentMatchers.anyLong(), anyString());
         NoticeArticlePushService.PushStatus status = waitFinished();
         assertEquals(2, status.total());
         assertEquals(2, status.processed());
@@ -239,13 +242,13 @@ class NoticeArticlePushServiceTest {
         JsonNode root = MAPPER.readTree(requests.get(0));
         JsonNode docs = root.get("documents");
         assertEquals(2, docs.size());
-        assertEquals(List.of("energy", "aibuilding"),
+        assertEquals(List.of("AS", "AP"),
                 MAPPER.convertValue(docs.get(0).get("label"), List.class));
         assertEquals(List.of("新能源", "AI建筑"),
                 MAPPER.convertValue(docs.get(0).get("tag_name"), List.class));
         assertEquals("2026-12-23T01:00:00Z", docs.get(0).get("last_modified").asText());
         assertEquals("2026-12-23T01:00:00Z", docs.get(0).get("timestamp").asText());
-        assertEquals(List.of("other"), MAPPER.convertValue(docs.get(1).get("label"), List.class));
+        assertEquals(List.of("ZZ"), MAPPER.convertValue(docs.get(1).get("label"), List.class));
         assertEquals(List.of("其它"), MAPPER.convertValue(docs.get(1).get("tag_name"), List.class));
         assertEquals("2026-12-23T01:30:00Z", docs.get(1).get("timestamp").asText());
     }
@@ -311,7 +314,7 @@ class NoticeArticlePushServiceTest {
         NoticeSiteRepository repository = mock(NoticeSiteRepository.class);
         when(repository.listPushTargets()).thenReturn(List.of());
         when(repository.listPushCandidates()).thenReturn(List.of(
-                new NoticeSiteRepository.PushCandidate(21L, "https://example.com/21", "标题", "正文", "全国",
+                new NoticeSiteRepository.PushCandidate(21L, "https://example.com/21", "标题", "正文", "国家",
                         LocalDate.of(2026, 12, 23), "其他", LocalDateTime.of(2026, 12, 24, 9, 0))));
         when(repository.listPushRecords(1L)).thenReturn(List.of());
         service = new NoticeArticlePushService(repository,
@@ -327,6 +330,7 @@ class NoticeArticlePushServiceTest {
         assertEquals(1, hits.get());
         verify(repository, never()).upsertPushRecord(eq(1L), eq(21L), anyString(), anyString(),
                 anyString(), eq(true), isNull());
+        verify(repository, never()).deleteStalePushRecords(eq(1L), eq(21L), anyString());
     }
 
     @Test

@@ -207,6 +207,15 @@ public final class NoticeRegionResolver {
     }
 
     private static String normalize(String value) {
-        return value == null ? "" : value.trim();
+        return normalizeRegion(value);
+    }
+
+    /** 国家级站点统一使用“国家”，兼容历史数据或外部传入的“全国”。 */
+    public static String normalizeRegion(String value) {
+        if (value == null) {
+            return "";
+        }
+        String region = value.trim();
+        return "全国".equals(region) ? "国家" : region;
     }
 }

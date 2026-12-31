@@ -9,7 +9,9 @@ class NoticeRegionResolverTest {
     @Test
     void siteDirectoryRegionTakesPrecedence() {
         assertEquals("北京市", NoticeRegionResolver.resolve("北京市", "https://fgw.beijing.gov.cn/a.html"));
-        assertEquals("全国", NoticeRegionResolver.resolve(" 全国 ", "https://www.ndrc.gov.cn/a.html"));
+        assertEquals("国家", NoticeRegionResolver.resolve(" 全国 ", "https://www.ndrc.gov.cn/a.html"));
+        assertEquals("国家", NoticeRegionResolver.resolve("国家", "https://www.ndrc.gov.cn/a.html"));
+        assertEquals("国家", NoticeRegionResolver.normalizeRegion(" 全国 "));
     }
 
     @Test

@@ -3,6 +3,7 @@ package com.inloe.poc.web;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.inloe.poc.notice.NoticeMcpCallGuard;
 import com.inloe.poc.notice.NoticeMcpProperties;
 import com.inloe.poc.notice.NoticeMcpService;
 import java.nio.charset.StandardCharsets;
@@ -40,6 +41,7 @@ public class NoticeMcpController {
     private final NoticeMcpService service;
     private final NoticeMcpProperties props;
     private final ObjectMapper json;
+    private final NoticeMcpCallGuard callGuard = new NoticeMcpCallGuard(4, 30_000L, 60_000L);
 
     public NoticeMcpController(NoticeMcpService service, NoticeMcpProperties props, ObjectMapper json) {
         this.service = service;
@@ -172,6 +174,28 @@ public class NoticeMcpController {
             }
         }
 
+        String argumentsJson;
+        try {
+            argumentsJson = json.writeValueAsString(arguments);
+        } catch (Exception e) {
+            argumentsJson = arguments.toString();
+        }
+        NoticeMcpCallGuard.Decision guardDecision = callGuard.check(toolName, argumentsJson);
+        if (!guardDecision.allowed()) {
+            log.warn("公开公示资讯 MCP 重复调用已熔断: tool={} repeated={} retryAfterSeconds={}",
+                    toolName, guardDecision.repeatedCount(), guardDecision.retryAfterSeconds());
+            Map<String, Object> blocked = new LinkedHashMap<>();
+            blocked.put("status", "error");
+            blocked.put("code", "REPEATED_CALL_BLOCKED");
+            blocked.put("same_arguments_repeated", guardDecision.repeatedCount());
+            blocked.put("retry_after_seconds", guardDecision.retryAfterSeconds());
+            blocked.put("message", "相同参数的 " + toolName + " 已在短时间内重复调用 "
+                    + guardDecision.repeatedCount() + " 次，服务端已熔断本次请求。"
+                    + "请立即停止调用任何工具，不要再次调用 " + toolName
+                    + "；直接向用户说明公开公示资讯库中暂无相关资讯（或基于已返回的结果），然后结束回答。");
+            return toolResponse(idNode, blocked, true);
+        }
+
         Map<String, Object> payload;
         boolean isError = false;
         try {
@@ -189,6 +213,10 @@ public class NoticeMcpController {
             isError = true;
             payload = toolError("INTERNAL_ERROR", "工具执行失败");
         }
+        return toolResponse(idNode, payload, isError);
+    }
+
+    private ResponseEntity<?> toolResponse(JsonNode idNode, Map<String, Object> payload, boolean isError) {
         String text;
         try {
             text = json.writeValueAsString(payload);

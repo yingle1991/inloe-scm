@@ -35,9 +35,12 @@ public class NoticeMcpService {
     public static final List<String> TOOL_NAMES = List.of(TOOL_SEARCH, TOOL_GET, TOOL_TAGS);
     public static final String INSTRUCTIONS = """
             公开公示资讯（公开公示网站爬虫抓取内容）只读检索服务。
-            先调用 search_notice_articles，可按发布时间范围、最近抓取时间范围、关键词、关键标签（AI 分类 key 或中文标签）、地区/站点筛选，返回摘要与命中总数；
+            先调用 search_notice_articles，可按发布时间范围、最近抓取时间范围、关键词（可用空格分隔多个核心词，需同时命中）、关键标签（AI 分类 key 或中文标签）、地区/站点筛选，返回摘要与命中总数；
             需要阅读某条资讯正文时，用返回的 id 调用 get_notice_article 获取全文；
             不确定标签名称时先调用 list_notice_tags 查看全部标签 key/value 与文章数量。
+            关键词请传核心词（如：智能工厂、梯度培育、工信部），不要传整句或带标点的问句。
+            若返回 total=0，说明当前筛选条件下库内暂无匹配资讯：不要用相同或相近参数重复调用 search_notice_articles，应直接告知用户暂无相关资讯；可参考返回的 suggestions 最多调整一次筛选条件再查。
+            短时间重复提交完全相同参数的调用会被服务端熔断并返回 REPEATED_CALL_BLOCKED 错误；收到该错误时必须立即停止调用工具并直接回复用户。
             所有工具均为只读，不修改数据、不触发爬取或推送。
             """;
 
@@ -159,10 +162,49 @@ public class NoticeMcpService {
         result.put("offset", offset);
         result.put("filters", applied);
         result.put("items", items);
-        result.put("note", page.total() > items.size()
-                ? "共命中 " + page.total() + " 条，本次返回 " + items.size()
-                        + " 条；可调大 limit（当前上限 " + props.maxPageSize() + "）或调整 offset 翻页。"
-                : "以上为符合条件的最新记录（按发布日期倒序）。");
+        if (page.total() == 0) {
+            boolean offsetBeyond = offset > 0;
+            StringBuilder note = new StringBuilder(offsetBeyond
+                    ? "offset=" + offset + " 已超出命中范围，没有更多记录。请勿使用相同参数重复调用。"
+                    : "未找到符合当前筛选条件的资讯。请勿使用相同或相近参数重复调用 search_notice_articles；"
+                            + "请直接告知用户资讯库中暂无相关资讯。");
+            if (!offsetBeyond && source != null) {
+                try {
+                    NoticeSiteRepository.ArticleQuery relaxed = new NoticeSiteRepository.ArticleQuery(
+                            siteId, keyword, null, publishFrom, publishTo, crawledFrom, crawledTo,
+                            region, canonicalTags, tagMatch.equals("all"), limit, 0);
+                    NoticeSiteRepository.ArticlePage broader = repository.searchArticles(relaxed);
+                    if (broader.total() > 0) {
+                        List<Map<String, Object>> relaxedItems = new ArrayList<>();
+                        for (NoticeSiteRepository.ArticleSummary summary : broader.items()) {
+                            relaxedItems.add(summaryMap(summary, includeContent));
+                        }
+                        result.put("strict_total", 0L);
+                        result.put("total", broader.total());
+                        result.put("returned", relaxedItems.size());
+                        result.put("items", relaxedItems);
+                        result.put("filters_relaxed", List.of("source"));
+                        note.setLength(0);
+                        note.append("严格按当前筛选条件（含 source=").append(source)
+                                .append("）命中 0 条；已自动放宽 source 过滤后共命中 ")
+                                .append(broader.total()).append(" 条，本次返回 ")
+                                .append(relaxedItems.size()).append(" 条其他来源的相关资讯供参考，")
+                                .append("并非指定来源结果。请直接据此回复用户，不要重复调用 search_notice_articles。");
+                    }
+                } catch (DataAccessException e) {
+                    log.warn("公开公示资讯 MCP 空结果兜底查询失败: {}", e.getMessage());
+                }
+            }
+            result.put("stop_retry", true);
+            result.put("note", note.toString());
+        } else if (page.total() > items.size()) {
+            result.put("note", "共命中 " + page.total() + " 条，本次返回 " + items.size()
+                    + " 条；可调大 limit（当前上限 " + props.maxPageSize() + "）或调整 offset 翻页。");
+        } else if (items.isEmpty()) {
+            result.put("note", "未找到更多记录（offset=" + offset + "）；可减小 offset 后重试一次。");
+        } else {
+            result.put("note", "以上为符合条件的最新记录（按发布日期倒序）。");
+        }
         return result;
     }
 
@@ -532,9 +574,10 @@ public class NoticeMcpService {
 
         Map<String, Object> searchProps = new LinkedHashMap<>();
         searchProps.put("keyword", field("string",
-                "关键词，模糊匹配标题、正文、来源、站点名称/机构、AI 标签、地区"));
+                "关键词，模糊匹配标题、正文、来源、站点名称/机构、AI 标签、地区。"
+                        + "可用空格分隔多个核心词（需同时命中）；请传核心词，不要传整句或带标点的问句"));
         searchProps.put("tags", field("array",
-                "关键标签列表，可传映射 key（如 fagai、energy、techproject、other）或中文标签（如 发改、新能源、科技项目、其它）；"
+                "关键标签列表，可传映射 key（如 NDRC、AS、AV、BA、ZZ）或中文标签（如 发改部门、新能源、科技项目、新材料、其它）；"
                         + "可用 list_notice_tags 查看全部标签。也兼容逗号分隔字符串"));
         Map<String, Object> tagItems = new LinkedHashMap<>();
         tagItems.put("type", "string");
@@ -566,8 +609,8 @@ public class NoticeMcpService {
         searchSchema.put("additionalProperties", false);
         tools.add(tool(TOOL_SEARCH,
                 "检索爬虫抓取入库的公开公示资讯。支持按发布时间范围、最近抓取时间范围、关键词"
-                        + "（标题/正文/来源/站点/机构/AI 标签/地区）、关键标签（映射 key 或中文标签）、地区、站点筛选；"
-                        + "按发布日期倒序返回摘要与命中总数。只读。",
+                        + "（标题/正文/来源/站点/机构/AI 标签/地区，空格分隔多个核心词需同时命中）、关键标签（映射 key 或中文标签）、地区、站点筛选；"
+                        + "按发布日期倒序返回摘要与命中总数。无命中（total=0）时请直接告知用户暂无相关资讯，不要重复调用。只读。",
                 searchSchema));
 
         Map<String, Object> getProps = new LinkedHashMap<>();

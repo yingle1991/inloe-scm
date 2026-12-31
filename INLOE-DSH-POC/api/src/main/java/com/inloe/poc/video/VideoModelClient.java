@@ -1,12 +1,18 @@
 package com.inloe.poc.video;
 
 import com.inloe.poc.model.ModelProviderStore;
+import com.inloe.poc.token.ModelUsage;
+import com.inloe.poc.token.TokenUsageService;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
+import java.util.function.Consumer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -23,7 +29,12 @@ import org.springframework.web.client.RestClientResponseException;
 @Component
 public class VideoModelClient {
 
+    private static final Logger log = LoggerFactory.getLogger(VideoModelClient.class);
+
     public record Result(String content, String providerId, String model) {
+    }
+
+    record Extracted(String content, ModelUsage usage) {
     }
 
     interface ChatClient {
@@ -31,22 +42,29 @@ public class VideoModelClient {
     }
 
     record Call(String baseUrl, String apiKey, String model, String system, String user,
-            int maxTokens, int timeoutSeconds, boolean disableThinking) {
+            int maxTokens, int timeoutSeconds, boolean disableThinking, Consumer<ModelUsage> usageListener) {
     }
 
     private final ModelProviderStore providers;
     private final VideoProperties props;
     private final ChatClient client;
+    private final TokenUsageService tokenUsage;
 
     @Autowired
-    public VideoModelClient(ModelProviderStore providers, VideoProperties props) {
-        this(providers, props, httpClient());
+    public VideoModelClient(ModelProviderStore providers, VideoProperties props, TokenUsageService tokenUsage) {
+        this(providers, props, httpClient(), tokenUsage);
     }
 
     VideoModelClient(ModelProviderStore providers, VideoProperties props, ChatClient client) {
+        this(providers, props, client, null);
+    }
+
+    VideoModelClient(ModelProviderStore providers, VideoProperties props, ChatClient client,
+            TokenUsageService tokenUsage) {
         this.providers = providers;
         this.props = props;
         this.client = client;
+        this.tokenUsage = tokenUsage;
     }
 
     public Result complete(String tenantId, String system, String user) {
@@ -77,19 +95,37 @@ public class VideoModelClient {
         if (model == null || model.isBlank()) {
             throw new IllegalStateException("默认模型服务商未配置模型名");
         }
+        ModelUsage[] captured = {ModelUsage.EMPTY};
+        Consumer<ModelUsage> listener = usage -> captured[0] = usage == null ? ModelUsage.EMPTY : usage;
         String content;
         try {
             content = client.complete(new Call(baseUrl, apiKey, model, system, user,
-                    props.llmMaxTokens(), props.llmTimeoutSeconds(), props.disableThinking()));
+                    props.llmMaxTokens(), props.llmTimeoutSeconds(), props.disableThinking(), listener));
         } catch (ResourceAccessException first) {
             // 网关偶发在建连阶段直接断开（header parser received no bytes），重试一次
+            captured[0] = ModelUsage.EMPTY;
             content = client.complete(new Call(baseUrl, apiKey, model, system, user,
-                    props.llmMaxTokens(), props.llmTimeoutSeconds(), props.disableThinking()));
+                    props.llmMaxTokens(), props.llmTimeoutSeconds(), props.disableThinking(), listener));
         }
         if (content == null || content.isBlank()) {
             throw new IllegalStateException("模型返回空内容");
         }
+        recordUsage(tenantId, provider.providerId(), model, captured[0]);
         return new Result(content, provider.providerId(), model);
+    }
+
+    private void recordUsage(String tenantId, String providerId, String model, ModelUsage usage) {
+        if (tokenUsage == null || usage == null || !usage.hasTokens()) {
+            return;
+        }
+        try {
+            tokenUsage.recordBackendUsage(tenantId, null, providerId, model,
+                    usage.inputTokens(), usage.outputTokens(),
+                    usage.cacheReadTokens(), usage.cacheWriteTokens(), usage.reasoningTokens(),
+                    UUID.randomUUID().toString());
+        } catch (RuntimeException e) {
+            log.warn("记录视频模型 token 用量失败：{}", safeMessage(e));
+        }
     }
 
     private static ChatClient httpClient() {
@@ -106,6 +142,7 @@ public class VideoModelClient {
             body.put("temperature", 0.2);
             body.put("max_tokens", call.maxTokens());
             body.put("stream", true);
+            body.put("stream_options", Map.of("include_usage", true));
             body.put("messages", List.of(
                     Map.of("role", "system", "content", call.system()),
                     Map.of("role", "user", "content", call.user())));
@@ -123,7 +160,11 @@ public class VideoModelClient {
                         .body(body)
                         .retrieve()
                         .body(String.class);
-                return extractContent(raw);
+                Extracted extracted = extract(raw);
+                if (call.usageListener() != null) {
+                    call.usageListener().accept(extracted.usage());
+                }
+                return extracted.content();
             } catch (RestClientResponseException e) {
                 String detail = e.getResponseBodyAsString();
                 if (detail != null) {
@@ -139,6 +180,10 @@ public class VideoModelClient {
     }
 
     static String extractContent(String raw) {
+        return extract(raw).content();
+    }
+
+    static Extracted extract(String raw) {
         if (raw == null || raw.isBlank()) {
             throw new IllegalStateException("模型响应为空");
         }
@@ -156,10 +201,11 @@ public class VideoModelClient {
             if (content.isBlank() && "length".equals(String.valueOf(first.get("finish_reason")))) {
                 throw new IllegalStateException("模型返回空内容（finish_reason=length，思考过程可能占满 max_tokens）");
             }
-            return content;
+            return new Extracted(content, ModelUsage.fromResponse(response));
         }
         StringBuilder content = new StringBuilder();
         String finishReason = null;
+        ModelUsage usage = ModelUsage.EMPTY;
         for (String line : raw.split("\\r?\\n")) {
             String t = line.strip();
             if (!t.startsWith("data:")) {
@@ -170,7 +216,14 @@ public class VideoModelClient {
                 break;
             }
             Map<String, Object> chunk = VideoJson.object(payload);
-            if (chunk == null || !(chunk.get("choices") instanceof List<?> choices) || choices.isEmpty()
+            if (chunk == null) {
+                continue;
+            }
+            ModelUsage chunkUsage = ModelUsage.fromResponse(chunk);
+            if (chunkUsage.hasTokens()) {
+                usage = chunkUsage;
+            }
+            if (!(chunk.get("choices") instanceof List<?> choices) || choices.isEmpty()
                     || !(choices.get(0) instanceof Map<?, ?> rawChoice)) {
                 continue;
             }
@@ -190,7 +243,7 @@ public class VideoModelClient {
             }
             throw new IllegalStateException("模型流式响应未包含内容");
         }
-        return out;
+        return new Extracted(out, usage);
     }
 
     private static String baseUrl(ModelProviderStore.Provider provider) {

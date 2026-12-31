@@ -467,7 +467,17 @@ export class DshProcess {
           .trim();
         if (text) this.lastAssistantText = text;
         const usage = extractTokenUsage(evt.data);
-        if (usage) this.ctx?.recordUsage?.(usage);
+        if (usage) {
+          const message = evt.data?.message ?? {};
+          this.ctx?.recordUsage?.(usage, {
+            provider: message.source?.provider ?? this.provider,
+            model: message.source?.model ?? this.model,
+            sessionId: sid ?? this.sessionId ?? null,
+            turn: evt.data?.turn ?? null,
+            step: evt.data?.step ?? null,
+            messageId: message.id ?? null,
+          });
+        }
         this.#recordThinking(evt, 'message');
       }
       // 失败尝试同样带思考流：大文件断在一次生成时，这里能看到思考停在哪

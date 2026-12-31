@@ -34,6 +34,7 @@ import { LIMITS, readScopedBuffer } from '../../plugins/inloe-demo-plugin/src/sa
 import { loadScopeForTask, validateTaskFiles, writeFileOwner, writeScopeForTask } from './scope.mjs';
 import { normalizeChecklistInput } from './checklist.mjs';
 import { GatewayMetrics } from './metrics.mjs';
+import { TokenUsageReporter, taskUsageEntry } from './tokenUsage.mjs';
 
 // JSON 承载文件文本，按 10MB 文件转义后约 2 倍预留
 const JSON_LIMIT = 32 * 1024 * 1024;
@@ -217,6 +218,7 @@ export function createGateway({
   appPublicRateWindowMs = positiveInt(process.env.INLOE_APP_PUBLIC_RATE_WINDOW_MS, 60000),
   recoverOnStart = false,
   metrics: metricsOption = null,
+  tokenUsageReporter = null,
 } = {}) {
   const metrics = metricsOption ?? new GatewayMetrics();
   const taskRepository = repository ?? createTaskRepository({ mode: stateStore, env: dbEnv });
@@ -305,6 +307,11 @@ export function createGateway({
   const sseClients = new Set();
   const appPublicHits = new Map();
   const appApiBase = String(appApiBaseUrl).replace(/\/+$/, '');
+  const tokenUsage = tokenUsageReporter ?? (
+    process.env.INLOE_INTERNAL_TOKEN_SECRET
+      ? new TokenUsageReporter({ baseUrl: appApiBase, secret: process.env.INLOE_INTERNAL_TOKEN_SECRET })
+      : null
+  );
   let draining = false;
   let ready = false;
 
@@ -857,8 +864,15 @@ export function createGateway({
     emit(type, payload) {
       return store.emit(task.taskId, type, payload);
     },
-    recordUsage(usage) {
+    recordUsage(usage, meta = {}) {
       metrics.recordUsage(usage);
+      if (!tokenUsage?.enabled) return;
+      try {
+        const entry = taskUsageEntry(task, usage, meta ?? {});
+        if (entry) tokenUsage.record(entry);
+      } catch (err) {
+        console.error('[gateway:tokens] 组装用量记录失败', err.code ?? err.message);
+      }
     },
     recordRetry(reason) {
       metrics.recordRetry(reason);
@@ -2236,6 +2250,7 @@ export function createGateway({
     eventBroadcaster?.close?.();
     taskRepository.close?.().catch((err) => console.error('[gateway] repository close', err.message));
     if (!skillStore) solutionSkillStore.close?.().catch((err) => console.error('[gateway] skillStore close', err.message));
+    tokenUsage?.flush?.().catch((err) => console.error('[gateway:tokens] flush close', err.code ?? err.message));
   });
   return server;
 }

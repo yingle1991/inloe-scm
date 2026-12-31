@@ -2,11 +2,17 @@ package com.inloe.poc.bid.writing;
 
 import com.inloe.poc.bid.tools.BidToolException;
 import com.inloe.poc.model.ModelProviderStore;
+import com.inloe.poc.token.ModelUsage;
+import com.inloe.poc.token.TokenUsageService;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
+import java.util.function.Consumer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -22,6 +28,8 @@ import org.springframework.web.client.RestClientResponseException;
 @Component
 public class BidWritingModel {
 
+    private static final Logger log = LoggerFactory.getLogger(BidWritingModel.class);
+
     public record Result(String content, String providerId, String model) {
     }
 
@@ -30,22 +38,29 @@ public class BidWritingModel {
     }
 
     record Call(String baseUrl, String apiKey, String model, String system, String user,
-            int maxTokens, int timeoutSeconds, boolean disableThinking) {
+            int maxTokens, int timeoutSeconds, boolean disableThinking, Consumer<ModelUsage> usageListener) {
     }
 
     private final ModelProviderStore providers;
     private final BidWritingProperties props;
     private final ChatClient client;
+    private final TokenUsageService tokenUsage;
 
     @Autowired
-    public BidWritingModel(ModelProviderStore providers, BidWritingProperties props) {
-        this(providers, props, httpClient());
+    public BidWritingModel(ModelProviderStore providers, BidWritingProperties props, TokenUsageService tokenUsage) {
+        this(providers, props, httpClient(), tokenUsage);
     }
 
     BidWritingModel(ModelProviderStore providers, BidWritingProperties props, ChatClient client) {
+        this(providers, props, client, null);
+    }
+
+    BidWritingModel(ModelProviderStore providers, BidWritingProperties props, ChatClient client,
+            TokenUsageService tokenUsage) {
         this.providers = providers;
         this.props = props;
         this.client = client;
+        this.tokenUsage = tokenUsage;
     }
 
     public Result complete(String tenantId, String system, String user) {
@@ -77,14 +92,31 @@ public class BidWritingModel {
             throw BidToolException.failed("默认模型服务商未配置模型名");
         }
         try {
+            ModelUsage[] captured = {ModelUsage.EMPTY};
+            Consumer<ModelUsage> listener = usage -> captured[0] = usage == null ? ModelUsage.EMPTY : usage;
             String content = client.complete(new Call(baseUrl, apiKey, model, system, user,
-                    props.maxTokens(), props.timeoutSeconds(), Boolean.TRUE.equals(props.disableThinking())));
+                    props.maxTokens(), props.timeoutSeconds(), Boolean.TRUE.equals(props.disableThinking()), listener));
             if (content == null || content.isBlank()) {
                 throw new IllegalStateException("模型返回空内容");
             }
+            recordUsage(tenantId, provider.providerId(), model, captured[0]);
             return new Result(content, provider.providerId(), model);
         } catch (RuntimeException e) {
             throw BidToolException.failed("模型调用失败：" + safeMessage(e));
+        }
+    }
+
+    private void recordUsage(String tenantId, String providerId, String model, ModelUsage usage) {
+        if (tokenUsage == null || usage == null || !usage.hasTokens()) {
+            return;
+        }
+        try {
+            tokenUsage.recordBackendUsage(tenantId, null, providerId, model,
+                    usage.inputTokens(), usage.outputTokens(),
+                    usage.cacheReadTokens(), usage.cacheWriteTokens(), usage.reasoningTokens(),
+                    UUID.randomUUID().toString());
+        } catch (RuntimeException e) {
+            log.warn("记录标书模型 token 用量失败：{}", safeMessage(e));
         }
     }
 
@@ -124,6 +156,9 @@ public class BidWritingModel {
                 String content = String.valueOf(message.get("content"));
                 if (content.isBlank() && "length".equals(String.valueOf(first.get("finish_reason")))) {
                     throw new IllegalStateException("模型返回空内容（finish_reason=length，思考过程可能占满 max_tokens）");
+                }
+                if (call.usageListener() != null) {
+                    call.usageListener().accept(ModelUsage.fromResponse(response));
                 }
                 return content;
             } catch (RestClientResponseException e) {

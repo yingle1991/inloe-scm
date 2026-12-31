@@ -3,7 +3,7 @@ FROM inloe-gateway:k8s-ask-p2
 COPY entrypoint.mjs modelPatch.mjs /opt/dsh-web/
 COPY profile /opt/dsh-seed-home/profiles/web
 COPY inloe-config.json /opt/dsh-seed-home/inloe/config.json
-COPY inloe-0.5.21.tgz /opt/dsh/plugins/inloe-0.5.21.tgz
+COPY inloe-0.5.37.tgz /opt/dsh/plugins/inloe-0.5.37.tgz
 
 ENV DSH_SEED_HOME=/opt/dsh-seed-home \
     DSH_BIND_HOST=127.0.0.1 \

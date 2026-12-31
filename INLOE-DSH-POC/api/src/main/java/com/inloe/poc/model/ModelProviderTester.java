@@ -1,10 +1,16 @@
 package com.inloe.poc.model;
 
+import com.inloe.poc.token.ModelUsage;
+import com.inloe.poc.token.TokenUsageService;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -18,10 +24,19 @@ import org.springframework.web.client.RestClientResponseException;
 @Component
 public class ModelProviderTester {
 
+    private static final Logger log = LoggerFactory.getLogger(ModelProviderTester.class);
+
     private final ModelProviderStore store;
+    private final TokenUsageService tokenUsage;
 
     public ModelProviderTester(ModelProviderStore store) {
+        this(store, null);
+    }
+
+    @Autowired
+    public ModelProviderTester(ModelProviderStore store, TokenUsageService tokenUsage) {
         this.store = store;
+        this.tokenUsage = tokenUsage;
     }
 
     public Map<String, Object> test(String tenantId, ModelProviderDtos.TestRequest request) {
@@ -69,7 +84,7 @@ public class ModelProviderTester {
             int status = e.getStatusCode().value();
             // 部分 OpenAI 兼容网关不实现 /models，仅提供 /chat/completions
             if ((status == 404 || status == 405) && model != null && !model.isEmpty()) {
-                return probeChat(baseUrl, apiKey, model, started);
+                return probeChat(tenantId, request.providerId(), baseUrl, apiKey, model, started);
             }
             throw new ModelProviderException("MODEL_TEST_FAILED", HttpStatus.BAD_GATEWAY,
                     "连接失败：上游返回 HTTP " + status
@@ -80,14 +95,15 @@ public class ModelProviderTester {
         }
     }
 
-    private Map<String, Object> probeChat(String baseUrl, String apiKey, String model, long started) {
+    private Map<String, Object> probeChat(String tenantId, String providerId, String baseUrl, String apiKey,
+            String model, long started) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("model", model);
         payload.put("messages", List.of(Map.of("role", "user", "content", "ping")));
         payload.put("max_tokens", 1);
         payload.put("stream", false);
         try {
-            client().post()
+            Map<?, ?> response = client().post()
                     .uri(stripTrailingSlash(baseUrl) + "/chat/completions")
                     .header(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
                     .contentType(MediaType.APPLICATION_JSON)
@@ -95,6 +111,7 @@ public class ModelProviderTester {
                     .body(payload)
                     .retrieve()
                     .body(Map.class);
+            recordUsage(tenantId, providerId, model, ModelUsage.fromResponse(response));
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("ok", true);
             result.put("latencyMs", System.currentTimeMillis() - started);
@@ -112,6 +129,19 @@ public class ModelProviderTester {
         } catch (RestClientException e) {
             throw new ModelProviderException("MODEL_TEST_FAILED", HttpStatus.BAD_GATEWAY,
                     "连接失败：" + rootMessage(e));
+        }
+    }
+
+    private void recordUsage(String tenantId, String providerId, String model, ModelUsage usage) {
+        if (tokenUsage == null || usage == null || !usage.hasTokens()) {
+            return;
+        }
+        try {
+            tokenUsage.recordTestUsage(tenantId, providerId == null || providerId.isBlank() ? "custom" : providerId,
+                    model, usage.inputTokens(), usage.outputTokens(), usage.cacheReadTokens(),
+                    usage.cacheWriteTokens(), usage.reasoningTokens(), UUID.randomUUID().toString());
+        } catch (RuntimeException e) {
+            log.warn("记录模型测试 token 用量失败：{}", rootMessage(e));
         }
     }
 

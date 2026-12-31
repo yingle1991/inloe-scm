@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.inloe.poc.bid.BidConstants;
 import com.inloe.poc.model.ModelProviderStore;
+import com.inloe.poc.token.ModelUsage;
+import com.inloe.poc.token.TokenUsageService;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -14,7 +16,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.concurrent.atomic.AtomicLong;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -30,6 +36,8 @@ import org.springframework.web.client.RestClientResponseException;
  */
 @Component
 public class BidModelAssist {
+
+    private static final Logger log = LoggerFactory.getLogger(BidModelAssist.class);
 
     private static final int MAX_TITLE = 120;
     private static final int MAX_BODY = 1200;
@@ -52,19 +60,27 @@ public class BidModelAssist {
     private final ObjectMapper json;
     private final BidAssistProperties props;
     private final ChatClient client;
+    private final TokenUsageService tokenUsage;
     private final AtomicLong cooldownUntil = new AtomicLong(0);
 
     @Autowired
-    public BidModelAssist(ModelProviderStore providers, ObjectMapper json, BidAssistProperties props) {
-        this(providers, json, props, httpClient(props));
+    public BidModelAssist(ModelProviderStore providers, ObjectMapper json, BidAssistProperties props,
+            TokenUsageService tokenUsage) {
+        this(providers, json, props, httpClient(props), tokenUsage);
     }
 
     BidModelAssist(ModelProviderStore providers, ObjectMapper json, BidAssistProperties props,
             ChatClient client) {
+        this(providers, json, props, client, null);
+    }
+
+    BidModelAssist(ModelProviderStore providers, ObjectMapper json, BidAssistProperties props,
+            ChatClient client, TokenUsageService tokenUsage) {
         this.providers = providers;
         this.json = json;
         this.props = props;
         this.client = client;
+        this.tokenUsage = tokenUsage;
     }
 
     public record Outcome(List<BidClauseDraft> clauses, Map<String, Object> stats) {
@@ -152,9 +168,12 @@ public class BidModelAssist {
             stats.put("batches", (Integer) stats.get("batches") + 1);
             String content;
             try {
+                ModelUsage[] captured = {ModelUsage.EMPTY};
+                Consumer<ModelUsage> listener = usage -> captured[0] = usage == null ? ModelUsage.EMPTY : usage;
                 content = client.complete(new Call(baseUrl, apiKey, model, SYSTEM_PROMPT,
-                        userPrompt(batch), props.timeoutSeconds()));
+                        userPrompt(batch), props.timeoutSeconds(), listener));
                 stats.put("calls", (Integer) stats.get("calls") + 1);
+                recordUsage(tenantId, provider.providerId(), model, captured[0]);
             } catch (RuntimeException e) {
                 stats.put("error", "模型通道失败：" + safeMessage(e));
                 stats.put("skipped", "已退回纯规则，剩余候选未消歧");
@@ -233,7 +252,22 @@ public class BidModelAssist {
         String complete(Call call);
     }
 
-    record Call(String baseUrl, String apiKey, String model, String system, String user, int timeoutSeconds) {
+    record Call(String baseUrl, String apiKey, String model, String system, String user, int timeoutSeconds,
+            Consumer<ModelUsage> usageListener) {
+    }
+
+    private void recordUsage(String tenantId, String providerId, String model, ModelUsage usage) {
+        if (tokenUsage == null || usage == null || !usage.hasTokens()) {
+            return;
+        }
+        try {
+            tokenUsage.recordBackendUsage(tenantId, null, providerId, model,
+                    usage.inputTokens(), usage.outputTokens(),
+                    usage.cacheReadTokens(), usage.cacheWriteTokens(), usage.reasoningTokens(),
+                    UUID.randomUUID().toString());
+        } catch (RuntimeException e) {
+            log.warn("记录条款消歧模型 token 用量失败：{}", safeMessage(e));
+        }
     }
 
     private static ChatClient httpClient(BidAssistProperties props) {
@@ -265,6 +299,9 @@ public class BidModelAssist {
                         || !(first.get("message") instanceof Map<?, ?> message)
                         || message.get("content") == null) {
                     throw new IllegalStateException("模型响应缺少 choices[0].message.content");
+                }
+                if (call.usageListener() != null) {
+                    call.usageListener().accept(ModelUsage.fromResponse(response));
                 }
                 return String.valueOf(message.get("content"));
             } catch (RestClientResponseException e) {

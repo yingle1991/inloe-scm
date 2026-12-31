@@ -11,6 +11,8 @@ INLOE-DSH-POC/gateway/node_modules/
 INLOE-DSH-POC/gateway/data/
 INLOE-DSH-POC/data/
 INLOE-DSH-POC/api/target/
+__pycache__/
+*.pyc
 *.log
 
 # 本地 IDE/Agent 工具配置

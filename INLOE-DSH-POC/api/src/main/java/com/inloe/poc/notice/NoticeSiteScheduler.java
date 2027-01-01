@@ -4,6 +4,7 @@ import java.time.LocalDateTime;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.dao.DataAccessException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.scheduling.support.CronExpression;
@@ -14,6 +15,7 @@ import org.springframework.stereotype.Component;
  * 通过 next_run_at 条件更新抢占触发权，多副本部署时只会有一个实例执行。
  */
 @Component
+@ConditionalOnProperty(prefix = "inloe.notice-site", name = "scheduler-enabled", havingValue = "true", matchIfMissing = false)
 public class NoticeSiteScheduler {
 
     private static final Logger log = LoggerFactory.getLogger(NoticeSiteScheduler.class);

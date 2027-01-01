@@ -1,0 +1,671 @@
+{
+ "version": "2026-12-31.1",
+ "description": "INLOE物料本体：概念/属性/关系/规则显式配置。改词典、权重、映射只改本文件；新品类按genericCategories模板加一条enabled=true，不改代码。",
+ "bridge": {
+  "category": "桥架",
+  "concept": "电缆桥架及盖板等配件",
+  "classifyKeywords": [
+   "桥架",
+   "线槽",
+   "盖板",
+   "横担",
+   "托臂",
+   "吊框",
+   "通丝吊杆",
+   "桥架隔板",
+   "桥架支架"
+  ],
+  "attributes": [
+   {
+    "key": "width",
+    "label": "宽度mm",
+    "type": "dimension",
+    "hard": true
+   },
+   {
+    "key": "height",
+    "label": "高度mm",
+    "type": "dimension",
+    "hard": true
+   },
+   {
+    "key": "thickness",
+    "label": "厚度mm",
+    "type": "dimension",
+    "hard": true,
+    "note": "厚度不预选，人工确认"
+   },
+   {
+    "key": "material",
+    "label": "材质",
+    "type": "enum",
+    "hard": true
+   },
+   {
+    "key": "finish",
+    "label": "表面处理",
+    "type": "enum",
+    "hard": false
+   },
+   {
+    "key": "type",
+    "label": "类型",
+    "type": "enum",
+    "hard": true,
+    "note": "映射疑似需人工确认"
+   }
+  ],
+  "materials": [
+   {
+    "value": "不锈钢",
+    "keywords": [
+     "不锈钢"
+    ]
+   },
+   {
+    "value": "镀锌钢",
+    "keywords": [],
+    "default": true
+   }
+  ],
+  "finishes": [
+   {
+    "value": "热镀锌",
+    "keywords": [
+     "热镀锌",
+     "热浸锌"
+    ]
+   },
+   {
+    "value": "喷涂",
+    "keywords": [
+     "喷涂"
+    ]
+   },
+   {
+    "value": "防火",
+    "keywords": [
+     "防火"
+    ]
+   },
+   {
+    "value": "",
+    "keywords": [],
+    "default": true
+   }
+  ],
+  "types": [
+   {
+    "value": "托盘式",
+    "keywords": [
+     "托盘"
+    ]
+   },
+   {
+    "value": "槽式",
+    "keywords": [
+     "槽式"
+    ]
+   },
+   {
+    "value": "梯式",
+    "keywords": [
+     "梯式"
+    ]
+   },
+   {
+    "value": "线槽",
+    "keywords": [
+     "线槽"
+    ]
+   },
+   {
+    "value": "",
+    "keywords": [],
+    "default": true
+   }
+  ],
+  "coverOnlyKeywords": [
+   "盖板"
+  ],
+  "coverOnlyExclude": [
+   "桥架",
+   "线槽"
+  ],
+  "withCoverKeywords": [
+   "带盖板",
+   "含盖板"
+  ],
+  "typeMap": {
+   "托盘式": [
+    "槽式"
+   ],
+   "线槽": [
+    "槽式"
+   ]
+  },
+  "confidenceExact": 0.95,
+  "confidenceMapped": 0.7,
+  "relations": [
+   {
+    "from": "桥架",
+    "rel": "可组合",
+    "to": "盖板",
+    "note": "含盖板时组合计价，同宽同材质"
+   },
+   {
+    "from": "盖板",
+    "rel": "配件属于",
+    "to": "桥架"
+   }
+  ],
+  "rules": [
+   "材质硬约束，不锈钢不得用镀锌钢价",
+   "宽度精确、高度有则精确，不插值估价",
+   "类型映射只给疑似+理由，人工确认",
+   "厚度不预选",
+   "价格只引用知识库已入库行，模型不定价"
+  ]
+ },
+ "lamp": {
+  "category": "灯具",
+  "concept": "照明灯具",
+  "categoryKeywords": [
+   "灯具",
+   "照明"
+  ],
+  "attributes": [
+   {
+    "key": "family",
+    "label": "灯具族",
+    "type": "enum",
+    "hard": true
+   },
+   {
+    "key": "powerW",
+    "label": "功率W",
+    "type": "number",
+    "hard": true
+   },
+   {
+    "key": "colorTempK",
+    "label": "色温K",
+    "type": "number",
+    "hard": false
+   },
+   {
+    "key": "ip",
+    "label": "防护等级IP",
+    "type": "number",
+    "hard": false
+   },
+   {
+    "key": "emergency",
+    "label": "应急",
+    "type": "bool",
+    "hard": true
+   },
+   {
+    "key": "explosionProof",
+    "label": "防爆",
+    "type": "bool",
+    "hard": true
+   },
+   {
+    "key": "sizeKey",
+    "label": "尺寸",
+    "type": "enum",
+    "hard": false
+   },
+   {
+    "key": "sensing",
+    "label": "感应",
+    "type": "bool",
+    "hard": false
+   }
+  ],
+  "exclusions": [
+   "开关",
+   "插座",
+   "坐便",
+   "洗脸盆",
+   "水龙头",
+   "角阀",
+   "小便器",
+   "大便器",
+   "排风扇",
+   "排气扇",
+   "呼叫",
+   "面板",
+   "软管",
+   "吊链",
+   "盖碗",
+   "座灯头",
+   "电源",
+   "主机"
+  ],
+  "exclusionExceptions": [
+   "指示灯",
+   "标志灯",
+   "应急灯",
+   "吸顶灯",
+   "壁灯",
+   "日光灯",
+   "安全出口",
+   "疏散",
+   "标志",
+   "出口"
+  ],
+  "families": [
+   {
+    "value": "指示标志",
+    "keywords": [
+     "指示灯",
+     "标志灯",
+     "安全出口",
+     "疏散",
+     "方向标志",
+     "楼层显示",
+     "层号",
+     "避难间",
+     "信号箱"
+    ]
+   },
+   {
+    "value": "应急照明",
+    "keywords": [
+     "应急照明",
+     "消防应急",
+     "应急吸顶",
+     "应急壁灯",
+     "应急直管",
+     "应急灯具",
+     "应急单管",
+     "应急双管",
+     "应急灯"
+    ]
+   },
+   {
+    "value": "筒灯",
+    "keywords": [
+     "筒灯",
+     "斗胆"
+    ]
+   },
+   {
+    "value": "平板灯",
+    "keywords": [
+     "平板灯",
+     "教室灯",
+     "黑板灯"
+    ]
+   },
+   {
+    "value": "灯带",
+    "keywords": [
+     "灯带",
+     "灯条"
+    ]
+   },
+   {
+    "value": "射灯",
+    "keywords": [
+     "射灯"
+    ]
+   },
+   {
+    "value": "球泡",
+    "keywords": [
+     "球泡",
+     "灯泡"
+    ]
+   },
+   {
+    "value": "吸顶灯",
+    "keywords": [
+     "吸顶灯"
+    ]
+   },
+   {
+    "value": "直管日光",
+    "keywords": [
+     "日光灯",
+     "直管",
+     "荧光灯",
+     "灯管",
+     "支架灯",
+     "长条灯",
+     "三防灯",
+     "防潮灯",
+     "防尘灯",
+     "防水灯",
+     "防爆灯",
+     "隔爆灯"
+    ]
+   },
+   {
+    "value": "壁灯",
+    "keywords": [
+     "壁灯",
+     "壁装灯",
+     "电井灯"
+    ]
+   },
+   {
+    "value": "其他灯具",
+    "keywords": [
+     "感应灯",
+     "节能灯",
+     "障碍灯",
+     "消毒灯",
+     "普通灯具",
+     "装饰灯"
+    ]
+   }
+  ],
+  "genericFamily": "其他灯具",
+  "weakFamilyRequiresPower": "其他灯具",
+  "emergencyHardFamilies": [
+   "应急照明",
+   "指示标志"
+  ],
+  "emergencyKeywords": [
+   "应急",
+   "蓄电池",
+   "DC36V",
+   "DC24V",
+   "BLJC",
+   "BLZC",
+   "ZFJC",
+   "ZLZC"
+  ],
+  "explosionKeywords": [
+   "防爆",
+   "隔爆"
+  ],
+  "sensingKeywords": [
+   "感应",
+   "声控",
+   "声光控",
+   "雷达"
+  ],
+  "correctionTubeKeywords": [
+   "灯管"
+  ],
+  "correctionWaterproofKeywords": [
+   "防水",
+   "防尘",
+   "防潮"
+  ],
+  "correctionCeilingKeywords": [
+   "吸顶安装",
+   "吸顶式"
+  ],
+  "maxCandidates": 10,
+  "maxPowerW": 200,
+  "weights": {
+   "base": 0.55,
+   "powerExact": 0.2,
+   "powerMissing": -0.1,
+   "colorExact": 0.08,
+   "ipSatisfied": 0.05,
+   "sizeExact": 0.07,
+   "sensingSame": 0.03,
+   "emergencySame": 0.02,
+   "cap": 0.98,
+   "l1Threshold": 0.85
+  },
+  "relations": [
+   {
+    "from": "应急照明",
+    "rel": "属性约束",
+    "to": "应急"
+   },
+   {
+    "from": "直管日光",
+    "rel": "可带属性",
+    "to": "防爆"
+   }
+  ],
+  "rules": [
+   "同族+功率精确硬约束",
+   "应急/防爆冲突排除",
+   "泛族其他灯具必须双方功率精确",
+   "色温/IP/尺寸/感应进置信与备注，不自动定价",
+   "候选置信降序截断展示，人工确认"
+  ]
+ },
+ "genericCategories": [
+  {
+   "category": "电线电缆",
+   "concept": "电线电缆（模板示例，启用改enabled=true并导入价格数据即可）",
+   "enabled": false,
+   "classifyKeywords": [
+    "电缆",
+    "电线",
+    "导线"
+   ],
+   "attributes": [
+    {
+     "key": "model",
+     "label": "型号",
+     "type": "enum",
+     "hard": true,
+     "weight": 0.25,
+     "values": {
+      "YJV": [
+       "YJV"
+      ],
+      "YJLV": [
+       "YJLV"
+      ],
+      "BV": [
+       "BV"
+      ],
+      "BVR": [
+       "BVR"
+      ],
+      "WDZ-YJY": [
+       "WDZ-YJY",
+       "低烟无卤"
+      ]
+     }
+    },
+    {
+     "key": "cores",
+     "label": "芯数",
+     "type": "number",
+     "hard": true,
+     "weight": 0.2,
+     "pattern": "(\\d+)\\s*芯"
+    },
+    {
+     "key": "section",
+     "label": "截面mm2",
+     "type": "number",
+     "hard": true,
+     "weight": 0.25,
+     "pattern": "[*xX×]\\s*(\\d+(?:\\.\\d+)?)"
+    },
+    {
+     "key": "flameRetardant",
+     "label": "阻燃",
+     "type": "bool",
+     "hard": true,
+     "weight": 0.1,
+     "keywords": [
+      "阻燃",
+      "ZR",
+      "WDZ"
+     ]
+    },
+    {
+     "key": "voltage",
+     "label": "电压等级",
+     "type": "enum",
+     "hard": false,
+     "weight": 0.1,
+     "values": {
+      "0.6/1kV": [
+       "0.6/1KV",
+       "0.6/1kV"
+      ],
+      "450/750V": [
+       "450/750V"
+      ]
+     }
+    }
+   ],
+   "relations": [
+    {
+     "from": "电线电缆",
+     "rel": "规格由",
+     "to": "型号+芯数+截面"
+    }
+   ],
+   "rules": [
+    "型号/芯数/截面硬约束",
+    "阻燃要求不得用非阻燃价",
+    "价格只引用知识库行"
+   ]
+  },
+  {
+   "category": "阀门",
+   "concept": "阀门（入库自动草稿模板，待管理员确认启用）",
+   "enabled": false,
+   "draft": true,
+   "source": "词表补齐：球阀/闸阀/截止阀/减压阀/止回阀等统一归阀门",
+   "classifyKeywords": [
+    "阀门",
+    "球阀",
+    "闸阀",
+    "蝶阀",
+    "碟阀",
+    "截止阀",
+    "止回阀",
+    "减压阀",
+    "安全阀",
+    "排气阀",
+    "疏水阀",
+    "平衡阀",
+    "调节阀",
+    "电磁阀",
+    "角阀",
+    "旋塞阀",
+    "浮球阀",
+    "呼吸阀",
+    "泄压阀",
+    "电动阀",
+    "气动阀",
+    "针型阀",
+    "柱塞阀",
+    "隔膜阀"
+   ],
+   "attributes": [
+    {
+     "key": "valveType",
+     "label": "阀种",
+     "type": "enum",
+     "hard": true,
+     "weight": 0.3,
+     "values": {
+      "球阀": [
+       "球阀"
+      ],
+      "闸阀": [
+       "闸阀"
+      ],
+      "蝶阀": [
+       "蝶阀",
+       "碟阀"
+      ],
+      "截止阀": [
+       "截止阀"
+      ],
+      "止回阀": [
+       "止回阀"
+      ],
+      "减压阀": [
+       "减压阀"
+      ],
+      "排气阀": [
+       "排气阀"
+      ],
+      "安全阀": [
+       "安全阀"
+      ]
+     }
+    },
+    {
+     "key": "dn",
+     "label": "公称直径DN",
+     "type": "number",
+     "hard": true,
+     "weight": 0.3,
+     "pattern": "DN\\s*(\\d+(?:\\.\\d+)?)"
+    },
+    {
+     "key": "pressure",
+     "label": "压力MPa",
+     "type": "number",
+     "hard": true,
+     "weight": 0.2,
+     "pattern": "(\\d+(?:\\.\\d+)?)\\s*MPa"
+    },
+    {
+     "key": "material",
+     "label": "材质",
+     "type": "enum",
+     "hard": false,
+     "weight": 0.15,
+     "values": {
+      "不锈钢": [
+       "不锈钢"
+      ],
+      "铜": [
+       "铜"
+      ],
+      "铸铁": [
+       "铸铁"
+      ],
+      "球墨铸铁": [
+       "球墨铸铁"
+      ]
+     }
+    },
+    {
+     "key": "connection",
+     "label": "连接方式",
+     "type": "enum",
+     "hard": false,
+     "weight": 0.1,
+     "values": {
+      "法兰": [
+       "法兰"
+      ],
+      "内螺纹": [
+       "内螺纹"
+      ],
+      "外螺纹": [
+       "外螺纹"
+      ],
+      "焊接": [
+       "焊接"
+      ]
+     }
+    }
+   ],
+   "relations": [
+    {
+     "from": "阀门",
+     "rel": "规格由",
+     "to": "阀种+DN+压力"
+    }
+   ],
+   "rules": [
+    "阀种/DN/压力硬约束",
+    "价格只引用知识库行"
+   ]
+  }
+ ]
+}

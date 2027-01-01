@@ -134,7 +134,7 @@ inloe:
     retries: ${INLOE_NOTICE_SITE_RETRIES:2}
     workers: ${INLOE_NOTICE_SITE_WORKERS:4}
     default-max-items: ${INLOE_NOTICE_SITE_DEFAULT_MAX_ITEMS:10}
-    scheduler-enabled: ${INLOE_NOTICE_SITE_SCHEDULER_ENABLED:true}
+    scheduler-enabled: ${INLOE_NOTICE_SITE_SCHEDULER_ENABLED:false}
     # 宿主机 Playwright 渲染服务（最后兜底）；未配置时保持纯 HTTP 抓取
     browser-renderer-url: ${INLOE_NOTICE_SITE_BROWSER_RENDERER_URL:}
     browser-renderer-token: ${INLOE_NOTICE_SITE_BROWSER_RENDERER_TOKEN:}

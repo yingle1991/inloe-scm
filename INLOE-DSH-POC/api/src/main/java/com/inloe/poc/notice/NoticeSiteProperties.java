@@ -11,7 +11,7 @@ public record NoticeSiteProperties(
         @DefaultValue("2") int retries,
         @DefaultValue("4") int workers,
         @DefaultValue("10") int defaultMaxItems,
-        @DefaultValue("true") boolean schedulerEnabled,
+        @DefaultValue("false") boolean schedulerEnabled,
         @DefaultValue("") String browserRendererUrl,
         @DefaultValue("") String browserRendererToken,
         @DefaultValue("30") int browserTimeoutSeconds,

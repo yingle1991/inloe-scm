@@ -22,32 +22,26 @@ public class MenuVisibilityService {
     public record MenuDef(String key, String label, String group, String path,
                           boolean defaultVisible, boolean lockable) {}
 
-    /** 与前端菜单目录一一对应（#61 四组结构）；新增菜单在此登记即可被配置。 */
+    /** 与前端菜单目录一一对应（招标/投标五组结构）；新增菜单在此登记即可被配置。 */
     public static final List<MenuDef> MENUS = List.of(
-            new MenuDef("workbench-home", "工作台首页", "招标审查", "/workbench", true, false),
-            new MenuDef("my-reviews", "我的审查", "招标审查", "/workbench/reviews", true, false),
-            new MenuDef("new-review", "新建审查", "招标审查", "/workbench/reviews/new", true, false),
-            new MenuDef("issuer-rules", "审查规则库", "招标审查", "/issuer/rules", true, false),
-            new MenuDef("issuer-audit", "审查轨迹", "招标审查", "/issuer/audit", true, false),
-            new MenuDef("checklists", "标注清单", "招标审查", "/checklists", true, false),
-            new MenuDef("coverage", "覆盖率看板", "招标审查", "/coverage", true, false),
-            new MenuDef("price-match", "清单匹配", "投标报价", "/workbench/price-match", true, false),
-            new MenuDef("price-list", "价格清单", "投标报价", "/workbench/price-list", true, false),
-            new MenuDef("ingest-preview", "入库预览", "投标报价", "/workbench/ingest-preview", true, false),
-            new MenuDef("ontology", "物料本体", "投标报价", "/workbench/ontology", true, false),
-            new MenuDef("knowledge", "文档知识库", "知识资产", "/knowledge", true, false),
-            new MenuDef("videos", "视频知识", "知识资产", "/videos", true, false),
-            new MenuDef("agents", "数字员工", "知识资产", "/agents", true, false),
-            new MenuDef("app-workshop", "应用工坊", "知识资产", "/app-workshop", true, false),
-            new MenuDef("notice-sites", "公开公示", "知识资产", "/notice-sites", false, false),
-            new MenuDef("orgs", "组织管理", "系统管理", "/orgs", true, false),
-            new MenuDef("users", "用户管理", "系统管理", "/users", true, false),
-            new MenuDef("models", "模型配置", "系统管理", "/models", true, false),
+            new MenuDef("workbench-home", "工作台首页", "工作台", "/workbench", true, false),
+            new MenuDef("tender-projects", "招标项目", "招标", "/workbench/bid", true, false),
+            new MenuDef("tender-reviews", "审查与发布", "招标", "/workbench/reviews", true, false),
+            new MenuDef("issuer-rules", "审查规则库", "招标", "/issuer/rules", true, false),
+            new MenuDef("tender-eval", "评标定标", "招标", "/workbench/bid/stage/evaluation", true, false),
+            new MenuDef("bid-projects", "投标项目", "投标", "/workbench/bid", true, false),
+            new MenuDef("bid-writing", "标书撰写", "投标", "/workbench/bid/writing", true, false),
+            new MenuDef("bid-pricing", "报价", "投标", "/workbench/price-match", true, false),
+            new MenuDef("bid-materials", "企业资料", "投标", "/workbench/materials", true, false),
+            new MenuDef("checklists", "标注清单", "投标", "/checklists", true, false),
+            new MenuDef("knowledge", "知识库", "知识与助手", "/knowledge", true, false),
+            new MenuDef("agents", "数字员工", "知识与助手", "/agents", true, false),
+            new MenuDef("notice-sites", "公开公示", "知识与助手", "/notice-sites", false, false),
+            new MenuDef("org-users", "组织与用户", "系统管理", "/orgs", true, false),
+            new MenuDef("model-usage", "模型与用量", "系统管理", "/models", true, false),
             new MenuDef("flow-templates", "流程模板", "系统管理", "/flow-templates", true, false),
-            new MenuDef("usage", "用量统计", "系统管理", "/usage", true, false),
-            new MenuDef("branding", "品牌设置", "系统管理", "/branding", true, false),
-            new MenuDef("menu-admin", "菜单管理", "系统管理", "/menu-admin", true, true),
-            new MenuDef("audit", "审计日志", "系统管理", "/audit", true, false));
+            new MenuDef("system-settings", "系统设置", "系统管理", "/branding", true, true),
+            new MenuDef("hr-workbench", "人资工作台", "系统管理", "/workbench/hr", true, false));
 
     void ensureTable() {
         jdbc.execute("CREATE TABLE IF NOT EXISTS sys_menu_visibility ("

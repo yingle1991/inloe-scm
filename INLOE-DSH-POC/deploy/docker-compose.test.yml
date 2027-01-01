@@ -90,6 +90,7 @@ services:
       - ../db/migrations/20261265_ingest_row_edit.sql:/docker-entrypoint-initdb.d/60-20261265_ingest_row_edit.sql:ro
       - ../db/migrations/20261266_self_optimize.sql:/docker-entrypoint-initdb.d/61-20261266_self_optimize.sql:ro
       - ../db/migrations/20261267_issuer_model_call.sql:/docker-entrypoint-initdb.d/62-20261267_issuer_model_call.sql:ro
+      - ../db/migrations/20261268_menu_reorg.sql:/docker-entrypoint-initdb.d/63-20261268_menu_reorg.sql:ro
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-p${MYSQL_ROOT_PASSWORD:-inloe_poc}"]
       interval: 10s

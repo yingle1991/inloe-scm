@@ -16,20 +16,20 @@ class MenuVisibilityServiceTest {
     @Test
     void defaultsNoticeHiddenOthersVisible() {
         var items = new MenuVisibilityService(null).list(user("ADMIN"));
-        assertEquals(24, items.size());
+        assertEquals(18, items.size());
         var notice = items.stream().filter(i -> "notice-sites".equals(i.get("key")))
                 .findFirst().orElseThrow();
         assertEquals(false, notice.get("visible"));
-        var price = items.stream().filter(i -> "price-match".equals(i.get("key")))
+        var pricing = items.stream().filter(i -> "bid-pricing".equals(i.get("key")))
                 .findFirst().orElseThrow();
-        assertEquals(true, price.get("visible"));
+        assertEquals(true, pricing.get("visible"));
     }
 
     @Test
     void menuAdminCannotHideAndNonAdminRejected() {
         var svc = new MenuVisibilityService(null);
         assertThrows(IllegalArgumentException.class,
-                () -> svc.setVisible(user("ADMIN"), "menu-admin", false));
+                () -> svc.setVisible(user("ADMIN"), "system-settings", false));
         assertThrows(AccessDeniedException.class,
                 () -> svc.setVisible(user("SUBMITTER"), "notice-sites", true));
         assertThrows(IllegalArgumentException.class,

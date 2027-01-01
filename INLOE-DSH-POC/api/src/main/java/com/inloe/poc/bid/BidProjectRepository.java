@@ -78,11 +78,16 @@ public class BidProjectRepository {
 
     public BidProject create(String tenantId, String orgId, String name, String code, String buyer, String stage,
             String note) {
+        return create(tenantId, orgId, name, code, buyer, stage, note, "BIDDER");
+    }
+
+    public BidProject create(String tenantId, String orgId, String name, String code, String buyer, String stage,
+            String note, String bidderRole) {
         String projectId = newId();
         jdbc.update(
-                "INSERT INTO bid_project (project_id, tenant_id, org_id, name, code, buyer, stage, note)"
-                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                projectId, tenantId, orgId, name, code, buyer, stage, note);
+                "INSERT INTO bid_project (project_id, tenant_id, org_id, name, code, buyer, stage, note, bidder_role)"
+                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                projectId, tenantId, orgId, name, code, buyer, stage, note, bidderRole);
         return find(tenantId, projectId)
                 .orElseThrow(() -> new IllegalStateException("项目写入后读取失败：" + projectId));
     }

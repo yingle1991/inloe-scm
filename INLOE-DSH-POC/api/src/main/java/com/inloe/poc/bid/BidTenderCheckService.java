@@ -67,7 +67,7 @@ public class BidTenderCheckService {
             return state(out, "NO_DOCUMENT", "没有招标文件",
                     "项目里还没有招标文件。请先在「项目文件」上传并解析招标文件，再进行发布前检查。");
         }
-        BidDocumentView selected = selectDocument(tenderDocs, latest, checklist, documentId);
+        BidDocumentView selected = selectDocument(tenderDocs, documentId);
         out.put("selectedDocument", selected.toMap());
 
         if (checklist == null) {
@@ -652,8 +652,8 @@ public class BidTenderCheckService {
         };
     }
 
-    private BidDocumentView selectDocument(List<BidDocumentView> docs,
-            Map<String, Map<String, Object>> latest, Map<String, Object> checklist, String requestedId) {
+    /** 未指定时默认取项目当前（最新创建）招标文件；列表已按 created_at 倒序。 */
+    private BidDocumentView selectDocument(List<BidDocumentView> docs, String requestedId) {
         String wanted = requestedId == null ? "" : requestedId.trim();
         if (!wanted.isEmpty()) {
             for (BidDocumentView doc : docs) {
@@ -662,26 +662,6 @@ public class BidTenderCheckService {
                 }
             }
             throw new IllegalArgumentException("所选招标文件不在当前项目中");
-        }
-        if (checklist != null) {
-            String profileId = str(checklist.get("profileId"));
-            int version = intValue(checklist.get("version"));
-            for (BidDocumentView doc : docs) {
-                Map<String, Object> task = latest.get(doc.documentId());
-                if (task == null || !"COMPLETED".equals(task.get("state"))) {
-                    continue;
-                }
-                Map<String, Object> ck = map(map(task.get("result")).get("checklist"));
-                if (profileId.equals(str(ck.get("profileId"))) && version == intValue(ck.get("version"))
-                        && !mapList(ck.get("findings")).isEmpty()) {
-                    return doc;
-                }
-            }
-        }
-        for (BidDocumentView doc : docs) {
-            if ("PARSED".equalsIgnoreCase(doc.parseStatus())) {
-                return doc;
-            }
         }
         return docs.get(0);
     }

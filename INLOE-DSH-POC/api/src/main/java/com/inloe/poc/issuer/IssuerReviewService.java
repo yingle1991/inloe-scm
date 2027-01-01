@@ -97,6 +97,15 @@ public class IssuerReviewService {
         IssuerSupport.requireWritable(user);
         String reviewId = IssuerSupport.newId();
         String projectId = blankToNull(request.projectId());
+        if (projectId == null) {
+            throw IssuerApiException.validation("所属招标项目必填（projectId）");
+        }
+        Long projectCount = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM bid_project WHERE tenant_id = ? AND project_id = ? AND deleted_at IS NULL",
+                Long.class, user.tenantId(), projectId);
+        if (projectCount == null || projectCount == 0) {
+            throw IssuerApiException.validation("所属招标项目不存在：" + projectId);
+        }
         Map<String, Object> metadata = new LinkedHashMap<>();
         if (request.metadata() != null) {
             metadata.putAll(request.metadata());
@@ -121,7 +130,7 @@ public class IssuerReviewService {
     }
 
     public Page<ReviewView> listReviews(PilotUserPrincipal user, String status, String purchaseMethod,
-            Integer page, Integer size) {
+            String projectId, Integer page, Integer size) {
         IssuerSupport.requireWorkbench(user);
         int p = IssuerSupport.page(page);
         int s = IssuerSupport.size(size);
@@ -135,6 +144,10 @@ public class IssuerReviewService {
         if (purchaseMethod != null && !purchaseMethod.isBlank()) {
             where.append(" AND purchase_method = ?");
             args.add(purchaseMethod.trim());
+        }
+        if (projectId != null && !projectId.isBlank()) {
+            where.append(" AND project_id = ?");
+            args.add(projectId.trim());
         }
         Long total = jdbc.queryForObject("SELECT COUNT(*) FROM issuer_review" + where, Long.class, args.toArray());
         List<Object> pageArgs = new ArrayList<>(args);
@@ -206,6 +219,50 @@ public class IssuerReviewService {
         return toReviewView(reviewRow(user, reviewId));
     }
 
+    /**
+     * 绑定项目已有文件版本：复用 bid_document/bid_block 的解析结果，不重复上传与解析，
+     * 只把审查当前文件锁到所选版本；项目后续上传新版本不影响本审查。
+     */
+    @Transactional
+    public ReviewView bindDocument(PilotUserPrincipal user, String reviewId, String documentId) {
+        IssuerSupport.requireWritable(user);
+        Map<String, Object> review = reviewRow(user, reviewId);
+        if ("void".equals(IssuerSupport.str(review.get("status")))) {
+            throw IssuerApiException.conflict("审查任务已作废，不能绑定文件");
+        }
+        String projectId = blankToNull(IssuerSupport.str(review.get("project_id")));
+        if (projectId == null) {
+            throw IssuerApiException.validation("该审查未关联招标项目，请直接上传文件");
+        }
+        if (documentId == null || documentId.isBlank()) {
+            throw IssuerApiException.validation("请选择项目文件版本");
+        }
+        String targetDocumentId = documentId.trim();
+        Map<String, Object> document = documentRow(user, targetDocumentId);
+        if (!projectId.equals(IssuerSupport.str(document.get("project_id")))) {
+            throw IssuerApiException.validation("所选文件不属于该审查关联的项目");
+        }
+        if (!"tender".equalsIgnoreCase(IssuerSupport.str(document.get("kind")))) {
+            throw IssuerApiException.validation("只能绑定招标文件（tender）版本");
+        }
+        if (!"PARSED".equalsIgnoreCase(IssuerSupport.str(document.get("parse_status")))) {
+            throw IssuerApiException.validation("所选文件尚未解析完成，请先在项目中完成解析");
+        }
+        if (blocks.countByDocument(user.tenantId(), projectId, targetDocumentId) <= 0) {
+            throw IssuerApiException.validation("所选文件未解析出文本块，请先在项目中重新解析");
+        }
+        if (targetDocumentId.equals(IssuerSupport.str(review.get("current_document_id")))) {
+            return toReviewView(review);
+        }
+        int versionNo = IssuerSupport.intVal(review.get("current_version_no"), 0) + 1;
+        jdbc.update("""
+                UPDATE issuer_review SET current_document_id = ?, current_version_no = ?,
+                  status = CASE WHEN status IN ('draft', 'parsing') THEN 'pending' ELSE status END
+                WHERE tenant_id = ? AND review_id = ?
+                """, targetDocumentId, versionNo, user.tenantId(), reviewId);
+        return toReviewView(reviewRow(user, reviewId));
+    }
+
     /** 原件入对象存储；未启用存储时退回旧占位键（仅哈希留痕，明示于校验接口）。 */
     private String storeOriginal(PilotUserPrincipal user, String reviewId, String documentId,
             byte[] bytes, String contentType) {
@@ -234,8 +291,7 @@ public class IssuerReviewService {
                     "对象存储未启用，原件未保存");
         }
         try {
-            return storage.readIssuerAll(user.tenantId(),
-                    IssuerSupport.str(document.get("storage_key")), 200L * 1024 * 1024);
+            return readDocumentBytes(storage, user, document, 200L * 1024 * 1024);
         } catch (ObjectStorageException e) {
             throw new IssuerApiException(HttpStatus.BAD_GATEWAY, "STORAGE_ERROR",
                     "原件读取失败：" + e.getMessage());
@@ -267,7 +323,7 @@ public class IssuerReviewService {
                     registeredHash, null, false, sizeBytes);
         }
         try {
-            byte[] actual = storage.readIssuerAll(user.tenantId(), storageKey, 200L * 1024 * 1024);
+            byte[] actual = readDocumentBytes(storage, user, document, 200L * 1024 * 1024);
             String actualHash = IssuerSupport.sha256(actual);
             return new DocumentVerifyView(IssuerSupport.str(document.get("document_id")),
                     IssuerSupport.str(document.get("filename")), storageKey, true,
@@ -279,6 +335,22 @@ public class IssuerReviewService {
                     IssuerSupport.str(document.get("filename")), storageKey, false,
                     registeredHash, null, false, sizeBytes);
         }
+    }
+
+    /** 原件读取：审查自传原件走 _issuer 域，绑定项目文件走项目 incoming 域。 */
+    private byte[] readDocumentBytes(ObjectStorageService storage, PilotUserPrincipal user,
+            Map<String, Object> document, long maxBytes) {
+        String key = IssuerSupport.str(document.get("storage_key"));
+        String issuerPrefix = user.tenantId() + "/" + ObjectKeys.ISSUER_SEGMENT + "/";
+        if (key != null && key.startsWith(issuerPrefix)) {
+            return storage.readIssuerAll(user.tenantId(), key, maxBytes);
+        }
+        String projectId = blankToNull(IssuerSupport.str(document.get("project_id")));
+        if (projectId == null) {
+            throw new ObjectStorageException(ObjectStorageException.OBJECT_KEY_INVALID,
+                    "文件缺少项目归属，无法读取原件");
+        }
+        return storage.readAll(user.tenantId(), projectId, key, maxBytes);
     }
 
     private Map<String, Object> currentDocument(PilotUserPrincipal user, String reviewId) {
@@ -320,6 +392,15 @@ public class IssuerReviewService {
             throw IssuerApiException.validation("尚未上传采购文件，先上传再发起审查");
         }
         Map<String, Object> document = documentRow(user, documentId);
+        String reviewProjectId = blankToNull(IssuerSupport.str(review.get("project_id")));
+        if (reviewProjectId != null
+                && !reviewProjectId.equals(IssuerSupport.str(document.get("project_id")))) {
+            throw IssuerApiException.validation("所选文件不属于该审查关联的项目");
+        }
+        List<BidParsedBlock> docBlocks = loadBlocks(user, documentId);
+        if (docBlocks.isEmpty()) {
+            throw IssuerApiException.validation("所选文件尚未解析出文本内容，请先在项目中解析文件");
+        }
         String releaseId = request != null && blankToNull(request.ruleReleaseId()) != null
                 ? request.ruleReleaseId().trim()
                 : firstNonNull(IssuerSupport.str(review.get("locked_release_id")),
@@ -353,7 +434,6 @@ public class IssuerReviewService {
                 roundNo > 1 ? "rechecking" : "running", releaseId, user.tenantId(), reviewId);
 
         // 文本块 → 字段抽取（元数据为一等事实）→ A 类判定
-        List<BidParsedBlock> docBlocks = loadBlocks(user, documentId);
         String documentText = String.join("\n", docBlocks.stream().map(BidParsedBlock::text).toList());
         DocumentFacts facts = new DocumentFactExtractor().extract(documentText);
         facts.put(new FactValue("document_text", documentText, null, null, "text", 1.0, "rule", "原文"));

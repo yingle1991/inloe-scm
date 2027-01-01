@@ -404,6 +404,43 @@ class BidTenderCheckServiceTest {
     }
 
     @Test
+    void viewDefaultsToLatestTenderDocumentWhenNotSpecified() {
+        when(documents.list("t1", "p1", "tender", null, 50))
+                .thenReturn(List.of(tender("doc_new"), tender("doc_old")));
+        when(annotations.resolveForTask("t1", "p1", null, null, null)).thenReturn(null);
+        when(documentTasks.latestForTenderCheck("t1", "p1", List.of("doc_new", "doc_old")))
+                .thenReturn(Map.of());
+
+        Map<String, Object> view = service.view("t1", "p1", null);
+
+        assertThat(view.get("state")).isEqualTo("NO_CHECKLIST");
+        assertThat(map(view.get("selectedDocument")).get("documentId")).isEqualTo("doc_new");
+    }
+
+    @Test
+    void viewDefaultsToLatestAndReportsUnparsedDocument() {
+        when(documents.list("t1", "p1", "tender", null, 50)).thenReturn(List.of(
+                new BidDocumentView("doc_new", "t1", "p1", "招标文件.pdf", "tender", null, "V2.0",
+                        "application/pdf", 100L, "hash", "key", "READY", "PARSING", 0, null,
+                        LocalDateTime.of(2026, 12, 31, 9, 0)),
+                tender("doc_old")));
+
+        Map<String, Object> view = service.view("t1", "p1", null);
+
+        assertThat(view.get("state")).isEqualTo("DOCUMENT_NOT_PARSED");
+        assertThat(map(view.get("selectedDocument")).get("documentId")).isEqualTo("doc_new");
+    }
+
+    @Test
+    void viewRejectsRequestedDocumentOutsideProject() {
+        when(documents.list("t1", "p1", "tender", null, 50)).thenReturn(List.of(tender("doc_1")));
+
+        assertThatThrownBy(() -> service.view("t1", "p1", "doc_x"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("不在当前项目");
+    }
+
+    @Test
     void startRejectsUnparsedOrForeignDocument() {
         when(documents.findInTenant("t1", "doc_1")).thenReturn(Optional.of(new BidDocumentView(
                 "doc_1", "t1", "p1", "招标文件.pdf", "tender", null, "V1.0", "application/pdf",

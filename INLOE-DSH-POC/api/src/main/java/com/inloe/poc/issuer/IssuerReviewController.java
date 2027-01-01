@@ -92,10 +92,11 @@ public class IssuerReviewController {
     public Page<ReviewView> listReviews(
             @RequestParam(value = "status", required = false) String status,
             @RequestParam(value = "purchaseMethod", required = false) String purchaseMethod,
+            @RequestParam(value = "projectId", required = false) String projectId,
             @RequestParam(value = "page", required = false) Integer page,
             @RequestParam(value = "size", required = false) Integer size,
             @AuthenticationPrincipal PilotUserPrincipal user) {
-        return reviews.listReviews(user, status, purchaseMethod, page, size);
+        return reviews.listReviews(user, status, purchaseMethod, projectId, page, size);
     }
 
     @GetMapping("/reviews/{id}")
@@ -104,12 +105,20 @@ public class IssuerReviewController {
         return reviews.getReview(user, id);
     }
 
-    /** 上传新文件版本（multipart file）：直解析落 bid_block，版本链+1。 */
+    /** 上传新文件版本（multipart file）：直解析落 bid_block，版本链+1（兜底通道）。 */
     @PostMapping("/reviews/{id}/documents")
     public ReviewView uploadDocument(@PathVariable("id") String id,
             @RequestParam("file") MultipartFile file,
             @AuthenticationPrincipal PilotUserPrincipal user) {
         return reviews.uploadDocument(user, id, file);
+    }
+
+    /** 绑定项目已解析文件版本（复用 bid_block，不重复上传解析）：审查锁定该版本。 */
+    @PostMapping("/reviews/{id}/documents/{documentId}")
+    public ReviewView bindDocument(@PathVariable("id") String id,
+            @PathVariable("documentId") String documentId,
+            @AuthenticationPrincipal PilotUserPrincipal user) {
+        return reviews.bindDocument(user, id, documentId);
     }
 
     /** 当前文件版本原件下载（对象存储直读）。 */

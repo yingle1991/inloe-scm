@@ -5062,15 +5062,8 @@ public class BidWorkbenchController {
         }
         StringBuilder tcActions = new StringBuilder();
         String selectedDocId = str(tcDoc.get("documentId"));
-        if (selectedDocId.isBlank()) {
-            for (BidDocumentView doc : allDocs) {
-                if ("tender".equals(doc.kind()) && "PARSED".equalsIgnoreCase(doc.parseStatus())) {
-                    selectedDocId = doc.documentId();
-                    break;
-                }
-            }
-        }
-        if (canPrep(user) && !selectedDocId.isBlank() && !tcRunning) {
+        boolean selectedDocParsed = "PARSED".equalsIgnoreCase(str(tcDoc.get("parseStatus")));
+        if (canPrep(user) && !selectedDocId.isBlank() && selectedDocParsed && !tcRunning) {
             tcActions.append("<form class=\"inline-form\" method=\"post\" action=\"/workbench/bid/tender-check/run\">")
                     .append(csrf(token)).append(hidden("projectId", pid)).append(hidden("documentId", selectedDocId))
                     .append("<button class=\"btn primary small\" type=\"submit\">")
@@ -5081,6 +5074,8 @@ public class BidWorkbenchController {
             tcActions.append("<span class=\"hint\">当前角色只读查看阶段结果</span>");
         } else if (selectedDocId.isBlank()) {
             tcActions.append("<span class=\"hint\">上传并解析招标文件后可发起 AI 合规审查</span>");
+        } else {
+            tcActions.append("<span class=\"hint\">项目当前招标文件尚未解析完成，请先到「项目文件」完成解析后再发起 AI 合规审查</span>");
         }
         String tcCard = stageCard("1", "招标文件审查",
                 "审查项目招标文件是否合规：发布前标注清单 AI 合规审查 + 分值合计/前后表述等一般逻辑校验 + 文件解析与条款归口",
@@ -5096,6 +5091,8 @@ public class BidWorkbenchController {
                 tcActions.toString(),
                 stageLinks(user, pid, new String[][] {
                         {"进入阶段一", "/workbench/bid/stage/tender"},
+                        {"发起审查", "/workbench/reviews/new?projectId=" + pid},
+                        {"审查与发布", "/workbench/reviews?projectId=" + pid},
                         {"发布前检查", "/workbench/bid/tender-check"},
                         {"项目文件", "/workbench/bid/documents"},
                         {"条款归口", "/workbench/bid/clauses"},
@@ -5469,6 +5466,9 @@ public class BidWorkbenchController {
 
     private static String link(String path, PilotUserPrincipal user, String pid) {
         if (pid == null || pid.isBlank()) {
+            return path;
+        }
+        if (path.contains("projectId=")) {
             return path;
         }
         String bound = user == null ? null : user.projectId();
